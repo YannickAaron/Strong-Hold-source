@@ -45,7 +45,7 @@ fn attrs(s: &str) -> HashMap<String, String> {
 }
 
 /// csv.writer(delimiter="\t") field: quoted when it holds a tab, quote or line break.
-fn csv_field(s: &str) -> String {
+pub fn csv_field(s: &str) -> String {
     if s.contains(['\t', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
 }
 
@@ -67,6 +67,15 @@ fn parse_strings(path: &Path, secs: &[&str]) -> Result<(String, Vec<(String, Str
         out.push((format!("{s}_{n:03}"), l.to_string()));
     }
     Ok((lang, out))
+}
+
+/// One language file (a crusader.txt) as strings.tsv's rows hold it: its locale (the first line: enUS, deDE, ...)
+/// and key -> text, tabs as spaces, CSV-quoted like the export. The viewer adds a column from it at start (a German
+/// crusader.txt next to an English export).
+pub fn texts(path: &Path) -> Result<(String, HashMap<String, String>)> {
+    let secs: Vec<&str> = SECTIONS.lines().collect();
+    let (lang, t) = parse_strings(path, &secs)?;
+    Ok((lang, t.into_iter().map(|(k, v)| (k, csv_field(&v.replace('\t', " ")))).collect())) // dict: the last value wins, as `strings`
 }
 
 /// strings.tsv: key + one column per language file (crusader.txt, then crusader_*.txt sorted).

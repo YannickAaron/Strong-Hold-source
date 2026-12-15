@@ -189,6 +189,10 @@ mod sim {
             // FatControler's start: Options' "show planned moat" (Settings_ShowPlannedMoat) = GameAction ShowPlannedMoat
             // 1067 (1, 1); the draw pass then shows dug-to-be moat tiles (sim draw.rs)
             if crate::menu::opt("Moat", false) { shc_sim::frontend::game_action(&mut m, 1067, 1, 1, 0, 0); }
+            // and Options' "advisor speech" (Settings_GenieSpeech, default on) = GameAction GenieSpeech 1058 (1, 1) / (0, 0):
+            // the engine's flag 0x1836680ac gates the scribe's Genie_* lines (keep complete, enemy keep breached, fires)
+            let genie = crate::menu::opt("GenieSpeech", true) as i32;
+            shc_sim::frontend::game_action(&mut m, 1058, genie, genie, 0, 0);
             let me = m.i32(ma::LOCAL).max(1);
             Self { radar_n, m, last: vec![[0; 21]; 320_800], tiles, t0: std::time::Instant::now(), sent: false, view: None, preview: vec![],
                 mouse: [-1, -1], centre: [400, 400, 30, 30], pos: None, flattened: false, ret: vec![0; shc_sim::hudstate::RET_LEN], sel: vec![], held: None,
@@ -283,7 +287,13 @@ mod sim {
                 mouse_x: self.mouse[0], mouse_y: self.mouse[1], no_step: !step,
                 shift: self.troop.keys[0], ctrl: self.troop.keys[1], alt: self.troop.keys[2],
                 sh1_rts: crate::menu::sh1_rts(), // Options > Controls (ConfigSettings.Settings_SH1RTSControls, default on)
-                scr_left: l, scr_right: r, scr_top: t, scr_bottom: b, screen_zoom: 1, now_ms: self.t0.elapsed().as_millis() as u32,
+                scr_left: l, scr_right: r, scr_top: t, scr_bottom: b, screen_zoom: 1,
+                // timeGetTime() is ms since the system started (a large absolute value), not a per-session clock.
+                // The sim's UI animation counter 0x1860ab4d4 (FUN_18008b850) steps on `now - last > 0x46`; a
+                // session-relative clock leaves it 0 for the first 70 ms, and the fire marker (GM 85, (fr-1)%8+0xcb)
+                // and the alert marker (GM 172, fr+0x118) then pick their frame-0 images (202 / 280) that the DE
+                // sprite sheets don't contain. Start the clock past that step, as a booted system would.
+                now_ms: (self.t0.elapsed().as_millis() as u32).wrapping_add(1_000_000),
                 centre_tile_x: self.centre[0], centre_tile_y: self.centre[1], tiles_wide: self.centre[2], tiles_high: self.centre[3],
                 centre_pos_x: self.pos.map_or(0, |p| p[0]), centre_pos_y: self.pos.map_or(0, |p| p[1]), flattened: self.flattened,
                 radar_w: self.radar_n, radar_h: self.radar_n,
@@ -355,6 +365,8 @@ mod sim {
             h.available = (0..IDS).map(|id| shc_sim::hudstate::mapper_available(&self.m, id)).collect();
             h.costs = crate::hud::Table((0..IDS).map(|id| self.cost(id)).collect());
             h.coords = crate::hud::Table((0..IDS).map(|id| ma::mapper_coord(&self.m, id)).collect());
+            // the troops panel's siege build rollover: getStructureCosts(80..84, 54) gold (game_data_txt, as `cost`)
+            h.siege_gold = [80, 81, 82, 83, 84, 54].map(|kind: u64| self.m.i32(0x1867e2b7c + kind * 0x14 + 0x10));
             // ours: a Sassanid Stable's panel (Extended rules) and whether its recruit can go now
             h.sassanid = (h.app_mode == 16 && h.app_sub_mode == 34 && shc_sim::ext::is_sassanid_stable(&self.m, h.in_structure))
                 .then(|| shc_sim::ext::can_recruit(&self.m, self.me).err().unwrap_or(0));
@@ -433,7 +445,10 @@ mod sim {
         /// (hover 0 with the button up, drag 2 while held), so the last tool input is repeated before each tick.
         fn repeat_input(&mut self) {
             let Some((tool, state, x, y)) = self.held else { return };
-            if self.m.i32(ma::TOOL) != tool && !(ma::is_wall(tool) && ma::is_wall(self.m.i32(ma::TOOL))) { self.held = None; return; }
+            let cur = self.m.i32(ma::TOOL);
+            // the sim's own tool changes go on: a wall line's piece, the 2 s style step of gardens / statues / ... (worldtick::clock)
+            let cycled = std::iter::successors(shc_sim::worldtick::next_tool(tool), |&t| shc_sim::worldtick::next_tool(t)).take(8).any(|t| t == cur);
+            if cur != tool && !(ma::is_wall(tool) && ma::is_wall(cur)) && !cycled { self.held = None; return; }
             for &i in &self.preview { self.m.set_u32(ma::PREVIEW + i as u64 * 4, 0); }
             self.free_slots();
             match self.editor {
@@ -709,6 +724,45 @@ mod sim {
         let v = l.hover(54, x, y);
         assert!(!v.ok, "same spot again: {v:?}");
         println!("occupied: {v:?} {:?}", v.text());
+    }
+
+    /// Issue #8: the held hovel tool steps its style every 2 s of UI clock (FUN_18007aec0 in the tick), so two hovels
+    /// placed 2 s apart differ (+0x284, graphic +0 from table 0x1802e7048) and the ghost shows the next one; a garden
+    /// tool steps to the next garden and its ghost stays up.
+    #[test]
+    fn hovel_and_garden_styles_cycle() {
+        use shc_sim::buildings as b;
+        let p = crate::paths::test_save("Crater Lake-1test.sav");
+        if !std::path::Path::new(&p).exists() { return; }
+        let mut l = Live::load(&p);
+        l.records();
+        let later = |l: &mut Live| { l.t0 -= std::time::Duration::from_millis(2100); l.step(); };
+        let ctr = 0x18379b7b0 + l.me as u64 * b::PSTRIDE;
+        let (kx, ky) = l.keep().map(|(x, y)| (x as i32, y as i32)).unwrap();
+        let (mut styles, mut ghosts) = (vec![], vec![]);
+        for _ in 0..2 {
+            assert!(l.set_tool(54));
+            let (x, y) = (-30..=30).flat_map(|d| (-30..=30).map(move |e| (kx + d, ky + e))).find(|&(x, y)| l.hover(54, x, y).ok).expect("no hovel spot");
+            let style = l.m.i32(ctr);
+            // the ghost: the footprint's tiles come from the style's graphic
+            let g = l.m.i32(0x1802e7048 + style as u64 * 4);
+            let low = l.preview.iter().map(|&i| (l.m.u32(ma::PREVIEW + i as u64 * 4) & 0xffff) as i32).min().expect("no ghost");
+            ghosts.push(low - g);
+            let (v, n) = l.click(54, x, y);
+            assert!(v.ok && n == 1, "{v:?} {n}");
+            l.step();
+            let i = (1..b::SLOTS).rev().find(|&i| b::state(&l.m, i) != 0 && l.m.i16(b::rec(i) + 0xd2) == 1 && l.m.i16(b::rec(i) + 0xd6) as i32 == l.me).unwrap();
+            assert_eq!((l.m.i16(b::rec(i) + 0x284) as i32, l.m.i32(b::rec(i))), (style, g), "hovel {i}: placed with the shown style");
+            styles.push(style);
+            later(&mut l); // 2 s on: the next style
+        }
+        assert_eq!(styles[1], (styles[0] + 1) % 7, "hovel styles {styles:?}");
+        assert_eq!(ghosts[0], ghosts[1], "each ghost drawn from its own style's graphic");
+        assert!(l.set_tool(160)); // small garden 1
+        let (x, y) = (-30..=30).flat_map(|d| (-30..=30).map(move |e| (kx + d, ky + e))).find(|&(x, y)| l.hover(160, x, y).ok).expect("no garden spot");
+        later(&mut l);
+        assert_eq!(l.m.i32(ma::TOOL), 161, "garden tool after 2 s");
+        assert!(l.held.is_some() && !l.preview.is_empty(), "the ghost at {x},{y} stays up");
     }
 
     /// Campaign mission 1 is a 200-tile map: zoomed out, the radar is GameMap.getMaxRadarSize = 196 px (scaled up for

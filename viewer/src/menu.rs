@@ -164,7 +164,7 @@ pub enum Go { Load(PathBuf), Replay(PathBuf), Start(Lobby), Quit, Resume, ToMenu
 
 #[derive(Clone, Copy, PartialEq)]
 enum Act { Skirmish, LoadList, Quit, Back, Pick(usize), Fair(i32), Goods(i32), Outposts, AddAiOpen, AddAiClose, AddLord(usize), DelAi(usize), LordInfo(usize), LordInfoClose, LordTrailer, TeamsOpen, TeamsClose, TeamFace(usize), TeamCancel, Keep(usize), Restart, Campaigns, Campaign(usize), ToCampaigns, Mission(i32), PlayMission, Difficulty, BriefStart, BriefQuit, BriefTab(u8), Hint(usize), HelpBack, StoryAdvance, Sandbox, SoloOpen(bool), SoloNext, SoloPlay, SoloDifficulty, Advanced, Cycle(u8), Faction(i32), Flag(u8), Include(u8), Options, OptPage(u8), OptBack, OptFolder, ScreenMode, ApplyMode, Check(u8), Slider(u8), Group(u8, bool), Reset(u8), Colour(i32), HkRow(u16), HkSlot(u8), HkClose, HkApply, HkClear, HkCancel, HkPreset(bool), Nop, Tutorial, Start, Resume, ToMenu, Save, Trail(trail_menu::A), Mp(mp_menu::A), Help(help::A), Lobby(lobby::A), Update, GameFiles, Extras(extras::A),
-    WinSize, SaveGo, Delete(usize), Yes, No, Sort(u8), Credits, Ed(editor::A), Coa(coa::A), NameBox, Cheat(i32), Scribe(u8) }
+    WinSize, SaveGo, Delete(usize), Yes, No, Sort(u8), Credits, Ed(editor::A), Coa(coa::A), NameBox, Cheat(i32), Scribe(u8), Language }
 
 /// `Missions(c, m)`: campaign c (0..7) with mission m selected.
 /// `Load`: the save browser; `Save`: the Save Game dialog (the same list, own saves only, and a name box).
@@ -200,7 +200,7 @@ pub fn window_size() -> Option<[u32; 2]> {
 /// (`clock_overlay`), SH1 RTS controls (live.rs), Confirm Disband / Building Tooltips (`opt`, for the HUD), Compass
 /// (ost.rs), Sands Timer (trail_menu.rs). VSync is ours ("NativeVSync", on by default; the game's "VSync" key defaults
 /// off). Radar zoomed out (live.rs), Extra Zoom (gestures.rs), Moat (live.rs) and Custom Intros (audio.rs) too.
-const CHECKS: [(u8, &str, &str, bool, f32, f32); 19] = [
+const CHECKS: [(u8, &str, &str, bool, f32, f32); 20] = [
     (0, "LockCursor", "TEXT_NEW_TEXT_084", false, 373.5, 288.0), (0, "Compass", "TEXT_NEW_TEXT2_125", false, 373.5, 316.0),
     (0, crate::live::RADAR_WHOLE, "TEXT_NEW_TEXT2_127", true, 373.5, 344.0), (0, "ShowBuildingTooltips", "TEXT_NEW_TEXT2_081", true, 373.5, 372.0),
     // DE's "Use Steam overlay for help" (y 400) is left out: there is no overlay here, the box did nothing; the rows under it moved up
@@ -210,6 +210,8 @@ const CHECKS: [(u8, &str, &str, bool, f32, f32); 19] = [
     (1, "PlayUISFX", "TEXT_NEW_TEXT2_155", true, 373.5, 543.0), (1, "GenieSpeech", "TEXT_SKIRMISH_MISC_013", true, 373.5, 573.0),
     (1, "ReduceMusicVolumeForSpeech", "TEXT_NEW_TEXT2_165", true, 373.5, 603.0), (1, "!BackgroundAudio", "TEXT_NEW_CTEXT_242", false, 373.5, 633.0),
     (1, "MuteInsults", "TEXT_NEW_CTEXT_267", false, 373.5, 663.0), (1, "MuteInsultSpeech", "TEXT_NEW_CTEXT_268", false, 373.5, 693.0),
+    // EnglishSpeechCheck: only when the language has speech of its own (FatControler.UsesEnglishSpeechFolder; ours: German)
+    (1, "EnglishSpeech", "TEXT_NEW_CTEXT_241", false, 373.5, 723.0),
     (2, "Moat", "TEXT_NEW_CTEXT_204", false, 375.5, 623.48), (2, "Confirm_Disband_Troops", "TEXT_NEW_CTEXT_393", true, 375.5, 658.48),
     (4, "CustomIntros", "TEXT_NEW_TEXT2_143", true, 373.5, 163.8),
     (0, "NativeVSync", "TEXT_NEW_TEXT_085", true, 373.5, 221.0),
@@ -304,7 +306,7 @@ const GROUPS: [(&str, &str, &str, &str, bool, f32); 4] = [
     ("SH1CentreControls", "TEXT_NEW_TEXT2_076", "TEXT_NEW_TEXT2_077", "TEXT_NEW_TEXT2_078", true, 443.48),
 ];
 /// Page content heights (scrolled in a 504 high viewport from y 73): Video, Sound, Controls.
-const PAGE_H: [f32; 3] = [781.0, 688.0, 693.48];
+const PAGE_H: [f32; 3] = [781.0, 718.0, 693.48];
 
 /// FRONT_StandaloneMission: Custom Scenarios (`invasion`, at `difficulty` 0..3) or Free Build (options `fb`; `advanced`
 /// shows them); `sel` = the map in `files` / `solo`; `include` = the include boxes (user, built-in, Workshop).
@@ -491,7 +493,7 @@ impl Menu {
         *LAST_SAVE.lock().unwrap() = self.name.trim().to_string();
         crate::audio::speech(1, "General_Saving.wav");
         *self = self.home();
-        self.error = Some(format!("Saved {}", path.file_stem().unwrap_or_default().to_string_lossy()));
+        self.error = Some(crate::lang::trf("Saved {}", &[&path.file_stem().unwrap_or_default().to_string_lossy()]));
         Some(Go::Save(path))
     }
     /// Save dialog name box: a typed key (keys.rs Unity name with modifiers). Letters (Shift = capitals), digits,
@@ -722,6 +724,15 @@ impl Menu {
             }
             // Pick your Scribe (cases -15 / -17): ConfigSettings.Settings_Scribe 0 classic, 2 modern
             (Screen::Options(_), Act::Scribe(v)) => { self.cfg.set("Scribe", v); self.save_cfg(); }
+            // ours: Language cycles through lang::choices(), at once (the texts are looked up as they're drawn)
+            (Screen::Options(_), Act::Language) => {
+                let (c, cur) = (crate::lang::choices(), crate::lang::locale());
+                let next = c[(c.iter().position(|l| l.eq_ignore_ascii_case(&cur)).map_or(0, |k| k + 1)) % c.len()].clone();
+                crate::lang::set(&next);
+                self.cfg.set("NativeLanguage", next);
+                self.save_cfg();
+                return Some(Go::Settings(None)); // the speech (audio.rs speech_lang)
+            }
             (Screen::Options(_), Act::HkPreset(modern)) => {
                 self.cfg.keys = if modern { crate::keys::Keys::modern() } else { crate::keys::Keys::classic() }.text();
                 self.save_cfg();
@@ -1718,13 +1729,16 @@ impl Menu {
         let title = ["TEXT_GAME_OPTIONS_005", "TEXT_GAME_OPTIONS_006", "TEXT_NEW_TEXT_058", "TEXT_NEW_TEXT_077", "TEXT_GAME_OPTIONS_046", "TEXT_NEW_CTEXT_429", "", "TEXT_NEW_TEXT2_033"][op.page as usize];
         let ty = if matches!(op.page, 3 | 7) { 80.0 } else if op.page == 4 { 78.0 } else { 83.0 };
         if (vis(ty, 30.0) || op.page >= 3) && op.page != 6 { self.label(ui, out, &tx(ui, title), 548.5, ty + 15.0 - sc, 24.0, 0.5, BLACK); }
-        for (i, &(page, _, label, _, x, y)) in CHECKS.iter().enumerate() {
-            if page != op.page || !vis(y, 23.0) { continue; }
+        for (i, &(page, key, label, _, x, y)) in CHECKS.iter().enumerate() {
+            if page != op.page || !vis(y, 23.0) || key == "EnglishSpeech" && !crate::lang::german() { continue; }
             let (on, row, p) = (self.check_on(i), self.r(x, y - sc, 350.0, 23.0), self.r(x, y + 1.5 - sc, 20.0, 20.0));
             let hot = Self::inside(row, cursor); // the label is part of the box (CheckBox content)
             widget(out, |o| Ui::checkbox(o, p, on, hot, hot && ui.down));
             self.hits.push((row, Act::Check(i as u8)));
-            self.label(ui, out, &tx(ui, label), x + 26.0, y + 13.5 - sc, 20.0, 0.0, BLACK);
+            // ours: a longer translation (German "Schriftliche und vertonte Beleidigungen stummschalten") shrinks to the page
+            let (t, room) = (tx(ui, label), 720.0 - (x + 26.0));
+            let wide = ui.text(&mut vec![], &t, 0.0, 0.0, 20.0, 1.0, 0.0, 0.0, BLACK) / self.s;
+            self.label(ui, out, &t, x + 26.0, y + 13.5 - sc, if wide > room { 20.0 * room / wide } else { 20.0 }, 0.0, BLACK);
         }
         for (i, &(page, key, label, lo, hi, tick, bx, by)) in SLIDERS.iter().enumerate() {
             if page != op.page || !vis(by, 60.0) { continue; }
@@ -1761,7 +1775,10 @@ impl Menu {
                 if (op.mode != op.applied || op.size.is_some()) && vis(248.0, 28.0) { self.glow(ui, out, &tx(ui, "TEXT_GAME_OPTIONS_019"), 520.0, 248.0 - sc, 200.0, None, Some(Act::ApplyMode), cursor); }
                 if vis(703.0, 28.0) { self.glow(ui, out, &tx(ui, "TEXT_NEW_TEXT_088"), 470.0, 703.0 - sc, 250.0, None, Some(Act::Reset(0)), cursor); }
             }
-            1 => if vis(723.0, 28.0) { self.glow(ui, out, &tx(ui, "TEXT_NEW_TEXT_088"), 446.5, 723.0 - sc, 250.0, None, Some(Act::Reset(1)), cursor) },
+            1 => {
+                let y = if crate::lang::german() { 753.0 } else { 723.0 }; // under English Speech
+                if vis(y, 28.0) { self.glow(ui, out, &tx(ui, "TEXT_NEW_TEXT_088"), 446.5, y - sc, 250.0, None, Some(Act::Reset(1)), cursor) }
+            }
             // Controls: the four GlowSB pairs, game speed, checks, Reset
             2 => {
                 for (g, &(key, title, a, b, default, y)) in GROUPS.iter().enumerate() {
@@ -1836,8 +1853,18 @@ impl Menu {
                 if CHEATED.load(std::sync::atomic::Ordering::Relaxed) { self.label(ui, out, &tx(ui, "TEXT_NEW_TEXT2_045"), 548.5, 568.0, 19.0, 0.5, BLACK); }
                 if let Some(Confirm::Progress(unlock)) = self.confirm { self.progress_popup(ui, out, unlock, cursor); }
             }
-            // Player: the name box (click to type), Custom Intros, the single-player colour shields (front end only)
+            // Player: the name box (click to type), Custom Intros, the single-player colour shields (front end only);
+            // ours: Language (lang.rs), as the Video page's value boxes
             _ => {
+                let (y, l) = (420.0, crate::lang::locale());
+                self.label(ui, out, crate::lang::tr("Language"), 374.0, y + 16.0, 16.0, 0.0, BLACK);
+                let p = self.r(540.0, y, 182.0, 32.0);
+                Ui::fill(out, p, [0.25, 0.27, 0.29, 1.0]);
+                Ui::fill(out, [p[0] + self.s, p[1] + self.s, p[2] - self.s, p[3] - self.s], [0.125, 0.006, 0.0, 1.0]);
+                self.label(ui, out, crate::lang::name(&l), 546.0, y + 16.0, 16.0, 0.0, [0.905, 0.73, 0.402, 1.0]);
+                self.hits.push((p, Act::Language));
+                // the game's texts stay in the install's language without a crusader.txt in this one (lang.rs)
+                if !crate::lang::has_texts(&l) { self.para(ui, out, "Game texts need the game in this language (Steam).", 374.0, y + 40.0, 350.0, 14.0, BLACK); }
                 let name = coa::player_name();
                 let p = self.r(398.5, 108.5, 300.0, 35.0);
                 widget(out, |o| Ui::text_field(o, p, op.typing, self.s));
@@ -1875,20 +1902,20 @@ impl Menu {
         let k = (1050.0 / lw).min(202.0 / lh);
         pic(out, "logo", self.r(10.0 + (1050.0 - lw * k) / 2.0, 10.0, lw * k, lh * k), 1.0);
         // version TextBlock: bottom left, 14 px, white at 40 %
-        self.text(ui, out, &format!("native port {}", crate::update::VERSION), 4.0, 1074.0, 14.0, 0.0, [1.0, 1.0, 1.0, 0.4]);
+        self.text(ui, out, &crate::lang::trf("native port {}", &[&crate::update::VERSION]), 4.0, 1074.0, 14.0, 0.0, [1.0, 1.0, 1.0, 0.4]);
         // ours: a newer release on GitHub (update.rs), left of the door column, clear of the mode help panels (x 570)
         if let Some(tag) = crate::update::available() {
             self.button(ui, out, &crate::update::button(&tag), 40.0, 890.0, 500.0, 48.0, Act::Update, cursor);
         }
         // ours: a newer version of an installed custom lord in the `lords` release (lord_share.rs)
         if let n @ 1.. = crate::lord_share::updates() {
-            let what = if n == 1 { "A custom lord has an update".to_string() } else { format!("{n} custom lords have updates") };
+            let what = if n == 1 { crate::lang::tr("A custom lord has an update").to_string() } else { crate::lang::trf("{} custom lords have updates", &[&n]) };
             self.button(ui, out, &format!("{what} \u{2014} Extras"), 40.0, 778.0, 500.0, 48.0, Act::Extras(extras::A::Open), cursor);
         }
         // ours: steam_files.txt grew since the setup's Steam download (setup/mod.rs update_todo)
         if let Some(u) = crate::setup::pending() {
             let size = if u.bytes > 0 { format!(" ({} MB)", u.bytes.div_ceil(1_000_000)) } else { String::new() };
-            self.button(ui, out, &format!("New game files available{size} \u{2014} Download"), 40.0, 834.0, 500.0, 48.0, Act::GameFiles, cursor);
+            self.button(ui, out, &crate::lang::trf("New game files available{} \u{2014} Download", &[&size]), 40.0, 834.0, 500.0, 48.0, Act::GameFiles, cursor);
         }
         let mut help = None;
         for (i, &(label, shield, text, a)) in MAIN.iter().enumerate() {
@@ -1964,7 +1991,7 @@ impl Menu {
         if !title.is_empty() { lines.push((title.to_string(), 28.0, [1.0; 4])); }
         for (para, size, color) in [(text, 24.0, CREAM), (if soon { NOT_YET } else { "" }, 24.0, GOLD)] {
             let mut line = String::new();
-            for word in para.split_whitespace() {
+            for word in crate::lang::tr(para).split_whitespace() {
                 let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
                 if ui.text(&mut vec![], &next, 0.0, 0.0, size, 1.0, 0.0, 0.0, color) > (w - 20.0) * self.s && !line.is_empty() {
                     lines.push((std::mem::replace(&mut line, word.to_string()), size, color));
@@ -2038,7 +2065,7 @@ impl Menu {
     /// `para` showing only its first `shown` letters (typing text; the layout is the whole text's) and only the lines
     /// inside design rows `clip` (a scrolled box).
     fn para_n(&self, ui: &mut Ui, out: &mut Vec<HudTri>, s: &str, x: f32, top: f32, width: f32, size: f32, color: [f32; 4], mut shown: usize, clip: [f32; 2]) -> f32 {
-        let (mut y, mut line) = (top, String::new());
+        let (mut y, mut line, s) = (top, String::new(), crate::lang::tr(s)); // the app's own texts (lang.rs)
         let fits = |ui: &mut Ui, t: &str| ui.text(&mut vec![], t, 0.0, 0.0, size, 1.0, 0.0, 0.0, color) <= width * self.s;
         let mut emit = |ui: &mut Ui, out: &mut Vec<HudTri>, line: &str, y: f32| {
             let part: String = line.chars().take(shown).collect();

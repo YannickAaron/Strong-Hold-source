@@ -782,13 +782,13 @@ impl Menu {
         let (mut can_start, mut host) = (false, true);
         let status = match (&self.mp.net, ally) {
             (Some(net), _) => {
-                rows = net.lobby.humans.iter().enumerate().take(2).map(|(k, h)| (format!("{}{}", h.name, if k as i32 + 1 == net.me { " (you)" } else { "" }), Ok(h.coa.clone()))).collect();
+                rows = net.lobby.humans.iter().enumerate().take(2).map(|(k, h)| (format!("{}{}", h.name, if k as i32 + 1 == net.me { crate::lang::tr(" (you)") } else { "" }), Ok(h.coa.clone()))).collect();
                 host = net.is_host();
                 can_start = host && net.lobby.humans.len() >= 2;
                 match (host, can_start) { (true, false) => "Waiting for your partner (Multiplayer → join)", (true, true) => "Ready: Start the mission", _ => "Waiting for the host to start" }
             }
             (None, Some(l)) => {
-                rows = vec![(format!("{} (you)", player_name()), Ok(super::coa::mine().code())), (format!("{} (AI ally)", skirmish::LORDS[l as usize]), Err(l))];
+                rows = vec![(crate::lang::trf("{} (you)", &[&player_name()]), Ok(super::coa::mine().code())), (crate::lang::trf("{} (AI ally)", &[&skirmish::LORDS[l as usize]]), Err(l))];
                 can_start = true;
                 "Ready: Start the mission"
             }
@@ -1195,7 +1195,7 @@ impl Finale {
 /// `text` broken at spaces into lines at most `width` screen px wide at `size`.
 fn wrap(ui: &mut Ui, text: &str, width: f32, size: f32) -> Vec<String> {
     let mut lines: Vec<String> = vec![];
-    for word in text.split_whitespace() {
+    for word in crate::lang::tr(text).split_whitespace() {
         match lines.last_mut() {
             Some(l) if ui.text(&mut vec![], &format!("{l} {word}"), 0.0, 0.0, size, 1.0, 0.0, 0.0, WHITE) <= width => { l.push(' '); l.push_str(word) }
             _ => lines.push(word.to_string()),

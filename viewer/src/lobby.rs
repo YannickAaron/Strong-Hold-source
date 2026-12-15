@@ -249,7 +249,7 @@ impl Menu {
         // lobby (it travels with it), the clients read it
         let edit = self.mp.net.as_ref().is_none_or(|n| n.is_host());
         self.glow(ui, out, "", 657.0, 613.0, 345.0, None, Some(Act::Lobby(A::ModeOpen)), cursor);
-        self.label(ui, out, &format!("Mode: {}", crate::koth::mode_name(l.hill)), 669.0, 628.0, 16.0, 0.0, [0.905, 0.73, 0.402, 1.0]);
+        self.label(ui, out, &crate::lang::trf("Mode: {}", &[&crate::koth::mode_name(l.hill)]), 669.0, 628.0, 16.0, 0.0, [0.905, 0.73, 0.402, 1.0]);
         self.label(ui, out, if edit { "click to change" } else { "set by the host" }, 990.0, 628.0, 12.0, 1.0, [0.905, 0.73, 0.402, 0.7]);
         self.glow(ui, out, &ui.text_of("TEXT_NEW_CTEXT_396"), 1016.0, 589.0, 280.0, None, (!lan).then_some(Act::Lobby(A::AdvOpen)), cursor);
         // Extended rules (ours, shc_sim::ext): the host's to change in a LAN lobby, like the game mode. The label names
@@ -286,10 +286,10 @@ impl Menu {
             self.para(ui, out, how, x + 15.0, y + 100.0, w - 30.0, 16.0, BLACK);
             for (j, &t) in targets.iter().enumerate() {
                 let ry = y + 200.0 + 35.0 * j as f32;
-                let text = format!("{}: {t} points ({} min on the hill)", crate::koth::LENGTHS.get(j).copied().unwrap_or(""), t / 60);
+                let text = crate::lang::trf("{}: {} points ({} min on the hill)", &[&crate::lang::tr(crate::koth::LENGTHS.get(j).copied().unwrap_or("")), &t, &(t / 60)]);
                 self.glow_at(ui, out, &text, x + 15.0, ry, w - 30.0, Some((tick(l.hill == t), w - 70.0)), edit.then_some(Act::Lobby(A::ModePick(t))), 1.0, cursor);
                 if Self::inside(self.r(x + 15.0, ry - 1.5, w - 30.0, 31.0), cursor) {
-                    help = Some(format!("The first side to {t} points wins: at least {} minutes alone on the hill.", t / 60));
+                    help = Some(crate::lang::trf("The first side to {} points wins: at least {} minutes alone on the hill.", &[&t, &(t / 60)]));
                 }
             }
         }

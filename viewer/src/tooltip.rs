@@ -8,6 +8,12 @@ use super::*;
 #[derive(Clone, Debug, Default)]
 pub(super) struct Rollover { pub name: String, pub costs: Vec<(i32, i32, &'static str)>, pub structure: String }
 
+/// HUD_Troops' rollover (MainViewModel.ButtonTroopPanelMouseEnter): TroopsPanelRollover, the name (TEXT_BUBBLE_HELP_TEXT);
+/// a siege engine's build button adds its gold and (the gold you have); with a TEXT_TROOP_HELP line (`help`) it is
+/// TroopsPanelRollover2 instead.
+#[derive(Clone, Debug, Default)]
+pub(super) struct TroopTip { pub name: String, pub help: Option<String>, pub gold: Option<(i32, i32)> }
+
 /// One piece of a TextBlock line: text, or an inline image (sprite, box width; 18 high, Margin 0,4,0,-4).
 enum Seg<'a> { T(String), I(&'a str, Option<f32>) }
 
@@ -107,6 +113,72 @@ impl Ui {
             x += self.segs(Some(out), g, px, py, 17.0, DDD) / s + 20.0;
         }
     }
+
+    /// HUD_Troops.xaml's rollover in the 800×155 panel at `o` (both 16 px #DDDDDD on #55000000, padding 4,2,4,0, drop
+    /// shadow). TroopsPanelRollover: one line "name   gold [gold](have)" at margin 140,3. TroopsPanelRollover2: name,
+    /// LineBreak, the help in 12 px cream, wrapped at MaxWidth 380, its bottom at margin 127 (y 28), growing upward.
+    pub(super) fn draw_troop_tip(&mut self, out: &mut Vec<HudTri>, o: [f32; 2], t: &TroopTip) {
+        let s = self.s;
+        let lh = |ui: &Self, size: f32| ui.font.horizontal_line_metrics(size).map_or((size * 1.25, size), |m| (m.new_line_size, m.ascent));
+        let (lh16, asc16) = lh(self, 16.0);
+        let shade = [0.0, 0.0, 0.0, 0x55 as f32 / 255.0];
+        let Some(help) = &t.help else {
+            let mut line = vec![Seg::T(t.name.clone())];
+            if let Some((need, have)) = t.gold {
+                // AmountReq1 "   " + gold, GoodsImage1 = GameSprites[453], AmountGot1 "(" + resources[15] + ")"
+                line.extend([Seg::T(format!("   {need}")), Seg::I("UISprites E023", None), Seg::T(format!("({have})"))]);
+            }
+            let w = self.segs(None, &line, 0.0, 0.0, 16.0, DDD) / s + 8.0;
+            let [x, y] = self.br(o[0] + 140.0, o[1] + 3.0);
+            Self::fill(out, [x, y, x + w * s, y + (lh16 + 2.0) * s], shade);
+            self.segs(Some(out), &line, x + 4.0 * s, y + (2.0 + asc16) * s, 16.0, DDD);
+            return;
+        };
+        let (lh12, asc12) = lh(self, 12.0);
+        let names = self.wrap(&t.name, 16.0, 372.0);
+        let lines = self.wrap(help, 12.0, 372.0);
+        let sized: Vec<(&String, f32)> = names.iter().map(|l| (l, 16.0)).chain(lines.iter().map(|l| (l, 12.0))).collect();
+        let w = sized.iter().map(|&(l, size)| self.tw(l, size)).fold(0.0, f32::max) + 8.0;
+        let h = 2.0 + lh16 * names.len() as f32 + lh12 * lines.len() as f32;
+        let (x0, y0) = (o[0] + 140.0, o[1] + 28.0 - h);
+        let [x, y] = self.br(x0, y0);
+        Self::fill(out, [x, y, x + w * s, y + h * s], shade);
+        let mut ty = y0 + 2.0;
+        for (l, size, lh, asc, color) in names.iter().map(|l| (l, 16.0, lh16, asc16, DDD)).chain(lines.iter().map(|l| (l, 12.0, lh12, asc12, CREAM))) {
+            let [px, py] = self.br(x0 + 4.0, ty + asc);
+            self.text_sh(out, l, px, py, size, 0.0, color);
+            ty += lh;
+        }
+    }
+}
+
+/// ButtonTroopPanelMouseEnter for a picture button (HUD_Troops' `<Name>Selected`, by eChimps type): its
+/// TEXT_BUBBLE_HELP_TEXT / TEXT_NEW_CTEXT key; monks under an Arab lord (1, 2, 6, 7) are Temple Guards.
+pub(super) fn troop_pick_key(t: i32, lord_type: u8) -> Option<String> {
+    let (sec, v) = match t {
+        22 => ("TEXT_BUBBLE_HELP_TEXT", 235), 24 => ("TEXT_BUBBLE_HELP_TEXT", 234), 26 => ("TEXT_BUBBLE_HELP_TEXT", 238),
+        23 => ("TEXT_BUBBLE_HELP_TEXT", 240), 25 => ("TEXT_BUBBLE_HELP_TEXT", 237), 27 => ("TEXT_BUBBLE_HELP_TEXT", 239),
+        28 => ("TEXT_BUBBLE_HELP_TEXT", 241), 30 => ("TEXT_BUBBLE_HELP_TEXT", 236),
+        37 if matches!(lord_type, 1 | 2 | 6 | 7) => ("TEXT_NEW_CTEXT", 257), 37 => ("TEXT_BUBBLE_HELP_TEXT", 242),
+        29 => ("TEXT_BUBBLE_HELP_TEXT", 243), 5 => ("TEXT_BUBBLE_HELP_TEXT", 256),
+        39 => ("TEXT_BUBBLE_HELP_TEXT", 293), 40 => ("TEXT_BUBBLE_HELP_TEXT", 294), 59 => ("TEXT_BUBBLE_HELP_TEXT", 295),
+        58 => ("TEXT_BUBBLE_HELP_TEXT", 296), 60 => ("TEXT_BUBBLE_HELP_TEXT", 297), 41 => ("TEXT_BUBBLE_HELP_TEXT", 298),
+        61 => ("TEXT_BUBBLE_HELP_TEXT", 299),
+        70..=77 => ("TEXT_NEW_CTEXT", t - 70 + 7), // ArabBow .. ArabBallista: 7..14
+        78..=85 => ("TEXT_NEW_CTEXT", t - 78 + 186), // BedouinCamelLancer .. BedouinDemolisher: 186..193
+        _ => return None,
+    };
+    Some(format!("{sec}_{:03}", v + 1)) // lookUpText(section, value): key value + 1
+}
+
+#[test]
+fn troop_tip_keys() {
+    assert_eq!(troop_pick_key(22, 0).as_deref(), Some("TEXT_BUBBLE_HELP_TEXT_236")); // Select / Deselect Archers
+    assert_eq!(troop_pick_key(37, 0).as_deref(), Some("TEXT_BUBBLE_HELP_TEXT_243")); // Monks
+    assert_eq!(troop_pick_key(37, 6).as_deref(), Some("TEXT_NEW_CTEXT_258")); // Temple Guards
+    assert_eq!(troop_pick_key(77, 0).as_deref(), Some("TEXT_NEW_CTEXT_015")); // Fire Ballista
+    assert_eq!(troop_pick_key(85, 0).as_deref(), Some("TEXT_NEW_CTEXT_194")); // Demolisher
+    assert_eq!(troop_pick_key(55, 0), None);
 }
 
 #[test]

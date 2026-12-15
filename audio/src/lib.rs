@@ -218,6 +218,14 @@ impl Audio {
         self.ambient_sinks[ch].set_volume(self.ambient_gain(ch));
     }
 
+    /// The speech files: those of `dirs` in order, a later folder's line of the same name winning (English, then a
+    /// language's own: its folders lack some lines). `new` takes the export's `speech` (EnglishSpeech) alone.
+    pub fn set_speech(&mut self, dirs: &[PathBuf]) {
+        let mut m = HashMap::new();
+        for d in dirs { walk(d, &mut m); }
+        self.speech = m;
+    }
+
     /// `name` as the engine gives it (`fx\speech\abow_s3.wav`) or a bare file name; looked up in EnglishSpeech/**.
     pub fn play_speech(&mut self, channel: i32, name: &str, volume: f32) {
         let base = clip_file(name).to_lowercase();

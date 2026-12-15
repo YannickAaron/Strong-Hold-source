@@ -606,7 +606,7 @@ impl Hud {
 /// The editor's "Saved X" / "Can't save X: why" line for a `Cmd::SaveMap` result.
 fn save_note(r: Result<std::path::PathBuf, String>) -> String {
     let name = |p: &std::path::Path| p.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
-    match r { Ok(p) => format!("Saved {}", name(&p)), Err(e) => format!("Can't save: {e}") }
+    match r { Ok(p) => crate::lang::trf("Saved {}", &[&name(&p)]), Err(e) => crate::lang::trf("Can't save: {}", &[&e]) }
 }
 
 /// A map file into `m` for editing. On the UI thread: a sim panic on a bad map is an error, not the app's end.

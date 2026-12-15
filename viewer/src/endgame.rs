@@ -74,7 +74,7 @@ pub fn player_names(m: &shc_sim::mem::Mem, me: i32, lan: &[(i32, String)]) -> [S
             _ if kind != 0 => name(kind, m.i16(0x188571c58 + p as u64 * 4) as i32),
             Some(n) => n.1.clone(),
             None if p as i32 == me => crate::menu::coa::player_name(),
-            None => format!("Player {p}"),
+            None => crate::lang::trf("Player {}", &[&p]),
         }
     })
 }

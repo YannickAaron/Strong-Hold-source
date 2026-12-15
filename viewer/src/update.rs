@@ -131,12 +131,12 @@ fn set(i: Install) { *INSTALL.lock().unwrap() = i; }
 pub fn button(tag: &str) -> String {
     let v = tag.trim_start_matches('v');
     match install_state() {
-        Install::Busy(step, p) if p >= 0.0 => format!("{step} {v}\u{2026} {:.0} %", p * 100.0),
-        Install::Busy(step, _) => format!("{step} {v}\u{2026}"),
-        Install::Ready(t) => format!("Restart to update to {}", t.trim_start_matches('v')),
-        Install::Failed(_) => "Update failed \u{2014} open the download page".into(),
-        Install::Idle if bundle().is_some() => format!("Version {v} is available \u{2014} Update"),
-        Install::Idle => format!("Version {v} is available \u{2014} Download"),
+        Install::Busy(step, p) if p >= 0.0 => format!("{} {v}\u{2026} {:.0} %", crate::lang::tr(&step), p * 100.0),
+        Install::Busy(step, _) => format!("{} {v}\u{2026}", crate::lang::tr(&step)),
+        Install::Ready(t) => crate::lang::trf("Restart to update to {}", &[&t.trim_start_matches('v')]),
+        Install::Failed(_) => crate::lang::tr("Update failed \u{2014} open the download page").into(),
+        Install::Idle if bundle().is_some() => crate::lang::trf("Version {} is available \u{2014} Update", &[&v]),
+        Install::Idle => crate::lang::trf("Version {} is available \u{2014} Download", &[&v]),
     }
 }
 

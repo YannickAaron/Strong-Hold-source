@@ -1,0 +1,264 @@
+# The app's own texts in German (lang.rs): English as the code writes it, a tab, German. `{}` = a value, kept in order.
+# The game's own texts come from its German crusader.txt; the words here follow its German (Scharmützel, Karte, Zurück).
+# Options
+Language	Sprache
+Game texts need the game in this language (Steam).	Für die Spieltexte muss das Spiel in dieser Sprache installiert sein (Steam).
+No release notes yet: they come with the update check (online, once a day).	Noch keine Versionshinweise: Sie kommen mit der Update-Prüfung (online, einmal am Tag).
+ (this version)	 (diese Version)
+# main menu
+native port {}	Native Portierung {}
+Extras	Extras
+Check for updates, see this build's details and import custom lords.	Nach Updates suchen, Details zu dieser Version ansehen und eigene Lords importieren.
+Not in the native port yet.	Noch nicht in der nativen Portierung.
+New game files available{} — Download	Neue Spieldateien{} — Herunterladen
+A custom lord has an update	Für einen eigenen Lord gibt es ein Update
+{} custom lords have updates	Für {} eigene Lords gibt es Updates
+Restart to update to {}	Neu starten für Version {}
+Update failed — open the download page	Update fehlgeschlagen — Download-Seite öffnen
+Version {} is available — Update	Version {} ist verfügbar — Aktualisieren
+Version {} is available — Download	Version {} ist verfügbar — Herunterladen
+Downloading	Lade herunter
+Installing	Installiere
+# load / save
+Save Game	Spiel speichern
+Load Game	Spiel laden
+No saves found	Keine Spielstände gefunden
+No preview	Keine Vorschau
+Saving…	Speichere…
+Replay	Wiederholung
+Autosave	Automatisch
+Quick save	Schnellspeicherung
+Map	Karte
+Saved	Gespeichert
+Length	Länge
+Play time	Spielzeit
+Back	Zurück
+Type a name for the save	Gebt dem Spielstand einen Namen
+Saved {}	{} gespeichert
+Can't save: {}	Speichern nicht möglich: {}
+# Extras
+This build	Diese Version
+Strong Hold {} (native port)	Strong Hold {} (native Portierung)
+Game files	Spieldateien
+Player folder	Spielerordner
+Open player folder	Spielerordner öffnen
+Achievements	Errungenschaften
+Updates	Updates
+Not checked yet.	Noch nicht geprüft.
+Checking…	Prüfe…
+Version {} is available.	Version {} ist verfügbar.
+Couldn't reach GitHub. Offline?	GitHub nicht erreichbar. Offline?
+Up to date (latest release: {}).	Aktuell (neueste Version: {}).
+Check for updates	Nach Updates suchen
+Patch notes	Versionshinweise
+Custom lords	Eigene Lords
+Maps	Karten
+None installed yet.	Noch keine installiert.
+Get	Holen
+Update	Aktualisieren
+Up to date	Aktuell
+Yes, replace	Ja, ersetzen
+No	Nein
+Import lord (.zip)	Lord importieren (.zip)
+Or drop a lord's .zip on the window. Imported lords join the skirmish's lords.	Oder zieht die .zip eines Lords auf das Fenster. Importierte Lords stehen im Scharmützel zur Wahl.
+No maps published yet (or offline).	Noch keine Karten veröffentlicht (oder offline).
+Open maps folder	Kartenordner öffnen
+Maps there, or a .map dropped on the window, show in the skirmish's map list. In a LAN game the host sends its map to players who lack it.	Karten dort, oder eine auf das Fenster gezogene .map, erscheinen in der Kartenliste des Scharmützels. Im LAN-Spiel schickt der Host seine Karte an Spieler, denen sie fehlt.
+Achievement unlocked	Errungenschaft freigeschaltet
+# achievements
+Tutorial Complete	Tutorial abgeschlossen
+Complete the tutorial.	Schließt das Tutorial ab.
+Campaign 1 Complete	Feldzug 1 abgeschlossen
+Campaign 2 Complete	Feldzug 2 abgeschlossen
+Campaign 3 Complete	Feldzug 3 abgeschlossen
+Campaign 4 Complete	Feldzug 4 abgeschlossen
+Campaign 5 Complete	Feldzug 5 abgeschlossen
+Campaign 6 Complete	Feldzug 6 abgeschlossen
+Campaign 7 Complete	Feldzug 7 abgeschlossen
+Complete the first historical campaign.	Schließt den ersten historischen Feldzug ab.
+Complete the second historical campaign.	Schließt den zweiten historischen Feldzug ab.
+Complete the third historical campaign.	Schließt den dritten historischen Feldzug ab.
+Complete the fourth historical campaign.	Schließt den vierten historischen Feldzug ab.
+Complete the fifth historical campaign.	Schließt den fünften historischen Feldzug ab.
+Complete the sixth historical campaign.	Schließt den sechsten historischen Feldzug ab.
+Complete the seventh historical campaign.	Schließt den siebten historischen Feldzug ab.
+Crusader Trail Complete	Kreuzfahrerpfad abgeschlossen
+Warchest Trail Complete	Kriegskassenpfad abgeschlossen
+Extreme Trail Complete	Extrem-Pfad abgeschlossen
+Win all 50 missions of the Crusader Trail.	Gewinnt alle 50 Missionen des Kreuzfahrerpfads.
+Win all 30 missions of the Warchest Trail.	Gewinnt alle 30 Missionen des Kriegskassenpfads.
+Win all 20 missions of the Extreme Trail.	Gewinnt alle 20 Missionen des Extrem-Pfads.
+Sands of Time Trail 1	Sand der Zeit: Pfad 1
+Sands of Time Trail 2	Sand der Zeit: Pfad 2
+Sands of Time Trail 3	Sand der Zeit: Pfad 3
+Sands of Time Trail 4	Sand der Zeit: Pfad 4
+Sands of Time Trail 5	Sand der Zeit: Pfad 5
+Sands of Time Trail 6	Sand der Zeit: Pfad 6
+Sands of Time Trail 7	Sand der Zeit: Pfad 7
+Finish Sands of Time trail 1 at Warrior rank or better, no chicken.	Beendet Pfad 1 von Sand der Zeit mindestens im Rang Krieger, ohne Huhn.
+Finish Sands of Time trail 2 at Warrior rank or better, no chicken.	Beendet Pfad 2 von Sand der Zeit mindestens im Rang Krieger, ohne Huhn.
+Finish Sands of Time trail 3 at Warrior rank or better, no chicken.	Beendet Pfad 3 von Sand der Zeit mindestens im Rang Krieger, ohne Huhn.
+Finish Sands of Time trail 4 at Warrior rank or better, no chicken.	Beendet Pfad 4 von Sand der Zeit mindestens im Rang Krieger, ohne Huhn.
+Finish Sands of Time trail 5 at Warrior rank or better, no chicken.	Beendet Pfad 5 von Sand der Zeit mindestens im Rang Krieger, ohne Huhn.
+Finish Sands of Time trail 6 at Warrior rank or better, no chicken.	Beendet Pfad 6 von Sand der Zeit mindestens im Rang Krieger, ohne Huhn.
+Finish Sands of Time trail 7 at Warrior rank or better, no chicken.	Beendet Pfad 7 von Sand der Zeit mindestens im Rang Krieger, ohne Huhn.
+10,000 Kills	10.000 Gefallene
+100,000 Kills	100.000 Gefallene
+1,000,000 Kills	1.000.000 Gefallene
+Kill 10,000 units.	Tötet 10.000 Einheiten.
+Kill 100,000 units.	Tötet 100.000 Einheiten.
+Kill 1,000,000 units.	Tötet 1.000.000 Einheiten.
+Sands Warrior	Krieger des Sandes
+Sands Champion	Champion des Sandes
+Sands Prince	Prinz des Sandes
+Win a Sands of Time mission at Warrior rank.	Gewinnt eine Mission von Sand der Zeit im Rang Krieger.
+Win a Sands of Time mission at Champion rank.	Gewinnt eine Mission von Sand der Zeit im Rang Champion.
+Win a Sands of Time mission at Prince rank.	Gewinnt eine Mission von Sand der Zeit im Rang Prinz.
+Skirmish Victory	Sieg im Scharmützel
+Win a skirmish game.	Gewinnt ein Scharmützel.
+Victory vs 7	Sieg gegen 7
+Win a skirmish against 7 AI lords.	Gewinnt ein Scharmützel gegen 7 KI-Lords.
+Victory vs a Team of 7	Sieg gegen ein Team aus 7
+Win a skirmish against a team of 7 AI lords.	Gewinnt ein Scharmützel gegen ein Team aus 7 KI-Lords.
+Victory vs the New Lords	Sieg gegen die neuen Lords
+Win a skirmish against a team of four or more holding all four new lords.	Gewinnt ein Scharmützel gegen ein Team aus vier oder mehr Lords, darunter alle vier neuen.
+Beat Every Lord	Jeden Lord besiegt
+Beat each of the 20 AI lords in a won skirmish.	Besiegt jeden der 20 KI-Lords in einem gewonnenen Scharmützel.
+Victory Without Ranged	Sieg ohne Fernkämpfer
+Win a skirmish with melee troops only.	Gewinnt ein Scharmützel nur mit Nahkampftruppen.
+Victory With Ranged Only	Sieg nur mit Fernkämpfern
+Win a skirmish with ranged troops only.	Gewinnt ein Scharmützel nur mit Fernkampftruppen.
+Workshop Upload	Workshop-Upload
+Upload a map to the Steam Workshop (not available in this port).	Ladet eine Karte in den Steam Workshop hoch (in dieser Portierung nicht verfügbar).
+Scribe Unlocked	Schreiber freigeschaltet
+Sign up to the newsletter (not available in this port).	Abonniert den Newsletter (in dieser Portierung nicht verfügbar).
+1,000 Lions	1.000 Löwen
+Kill 1,000 lions.	Tötet 1.000 Löwen.
+Store 1,000 Food	1.000 Nahrung lagern
+Store 1,000 food in one game.	Lagert 1.000 Nahrung in einem Spiel.
+Store 1,000 Weapons	1.000 Waffen lagern
+Store 1,000 weapons in one game.	Lagert 1.000 Waffen in einem Spiel.
+Store 10,000 Wood	10.000 Holz lagern
+Store 10,000 wood in one game.	Lagert 10.000 Holz in einem Spiel.
+Amass Gold	Gold anhäufen
+Hold 50,000 gold at once.	Besitzt 50.000 Gold auf einmal.
+Population 300	Bevölkerung 300
+Reach a population of 300.	Erreicht eine Bevölkerung von 300.
+30 Dairy Farms	30 Milchbauernhöfe
+Place 30 dairy farms.	Baut 30 Milchbauernhöfe.
+# Multiplayer (LAN)
+Multiplayer (LAN)	Mehrspieler (LAN)
+Host a game	Spiel eröffnen
+Games on your network	Spiele in Eurem Netzwerk
+No games found yet. Ask the other player to host.	Noch keine Spiele gefunden. Bittet den anderen Spieler, ein Spiel zu eröffnen.
+Searching the network...	Durchsuche das Netzwerk...
+Or join by address	Oder über die Adresse beitreten
+Join	Beitreten
+Host	Host
+The host left the game.	Der Host hat das Spiel verlassen.
+Different game version.	Andere Spielversion.
+The game is full.	Das Spiel ist voll.
+The game is running: watch it instead.	Das Spiel läuft bereits: Schaut stattdessen zu.
+The saved game has no free player: watch it instead.	Der Spielstand hat keinen freien Spieler: Schaut stattdessen zu.
+No such player is missing in that game.	In diesem Spiel fehlt kein solcher Spieler.
+No pauses left (3 per game).	Keine Pausen mehr übrig (3 pro Spiel).
+# skirmish lobby, game modes
+Rules	Regeln
+Competitive Start	Wettkampfstart
+Mode: {}	Modus: {}
+Extended: Sassanid Knight	Erweitert: Sassanidischer Ritter
+Game Mode	Spielmodus
+The host picks the mode.	Der Host wählt den Modus.
+Conquest	Eroberung
+Last lord standing wins, together with his allies.	Der letzte verbliebene Lord gewinnt, zusammen mit seinen Verbündeten.
+King of the Hill	König des Hügels
+Hold the hill in the map's middle with soldiers: 1 point per second while nobody else is on it. Hold it alone for 20 seconds to take its fort. The first side to the target wins.	Haltet den Hügel in der Kartenmitte mit Soldaten: 1 Punkt pro Sekunde, solange kein anderer darauf steht. Haltet ihn 20 Sekunden allein, um sein Fort einzunehmen. Wer zuerst das Ziel erreicht, gewinnt.
+Short	Kurz
+Normal	Normal
+Long	Lang
+{} points	{} Punkte
+{}: {} points ({} min on the hill)	{}: {} Punkte ({} Min. auf dem Hügel)
+The first side to {} points wins: at least {} minutes alone on the hill.	Wer zuerst {} Punkte hat, gewinnt: mindestens {} Minuten allein auf dem Hügel.
+Contested!	Umkämpft!
+{} takes the fort in {} s	{} nimmt das Fort in {} s ein
+# end of a game
+Replay saved	Wiederholung gespeichert
+Save Replay	Wiederholung speichern
+Main Menu	Hauptmenü
+Keep Watching	Weiter zuschauen
+Continue	Weiter
+Play Again	Nochmal spielen
+Graphs	Diagramme
+Player {}	Spieler {}
+Gold	Gold
+Population	Bevölkerung
+Food	Nahrung
+Troops	Truppen
+Buildings	Gebäude
+Collecting data...	Sammle Daten...
+Score	Punkte
+Name	Name
+Time	Zeit
+# in the game
+Not ported in the sim yet	Noch nicht in der Simulation portiert
+Not enough resources	Nicht genug Ressourcen
+Can't build here	Hier kann nicht gebaut werden
+Too many buildings	Zu viele Gebäude
+Flattened view on: buildings hidden	Flache Ansicht an: Gebäude ausgeblendet
+Flattened view off	Flache Ansicht aus
+Sound off	Ton aus
+Sound on	Ton an
+Pause in background: on	Im Hintergrund pausieren: an
+Pause in background: off	Im Hintergrund pausieren: aus
+Trackpad scroll: pans	Trackpad-Scrollen: verschiebt
+Trackpad scroll: zooms	Trackpad-Scrollen: zoomt
+Replay: {}	Wiederholung: {}
+Seeking...	Springe...
+Play	Abspielen
+# the keyboard / trackpad sheet (F1)
+Game menu	Spielmenü
+Game	Spiel
+Save game	Spiel speichern
+Load game	Spiel laden
+Options	Optionen
+Full screen	Vollbild
+Minimize	Minimieren
+Hide	Ausblenden
+Bigger / smaller UI	Oberfläche größer / kleiner
+Normal UI size	Normale Oberflächengröße
+This sheet	Diese Übersicht
+Cmd+/ (F1 in menus)	Cmd+/ (F1 in Menüs)
+Ctrl+/ (F1 in menus)	Strg+/ (F1 in Menüs)
+Quit	Beenden
+Shortcuts	Tastenkürzel
+Trackpad & mouse	Trackpad & Maus
+Zoom	Zoomen
+Pinch / wheel	Zwei Finger / Mausrad
+Pan	Verschieben
+Two-finger scroll (View menu: or zoom)	Mit zwei Fingern scrollen (Menü Darstellung: oder zoomen)
+Middle-drag / edges	Mittlere Maustaste ziehen / Ränder
+Turn the map	Karte drehen
+Rotate two fingers	Zwei Finger drehen
+Cancel tool	Werkzeug abbrechen
+Right click	Rechtsklick
+# trails, co-op
+Host co-op game	Koop-Spiel eröffnen
+Play with an AI ally	Mit einem KI-Verbündeten spielen
+Swap keeps	Bergfriede tauschen
+Choose your AI ally	Wählt Euren KI-Verbündeten
+Waiting for your partner (Multiplayer → join)	Warte auf Euren Mitspieler (Mehrspieler → beitreten)
+Ready: Start the mission	Bereit: Startet die Mission
+Waiting for the host to start	Warte auf den Start durch den Host
+Play with a partner or an AI ally	Spielt mit einem Mitspieler oder einem KI-Verbündeten
+ (you)	 (Ihr)
+{} (you)	{} (Ihr)
+{} (AI ally)	{} (KI-Verbündeter)
+# map editor, custom lords, credits
+No maps found	Keine Karten gefunden
+New Map	Neue Karte
+A multiplayer map: the lobby sets the starting goods.	Eine Mehrspielerkarte: Die Lobby legt die Startwaren fest.
+Watch his story	Seine Geschichte ansehen
+Preparing his story...	Seine Geschichte wird vorbereitet...
+Version {}	Version {}
+Loading…	Lade…
+The game's coat of arms pictures (Assets/GUI/Avatars) are missing.	Die Wappenbilder des Spiels (Assets/GUI/Avatars) fehlen.

@@ -688,7 +688,7 @@ impl Controls {
         self.hits.push(([r[0], r[1] - 10.0 * s, r[2], r[3] + 10.0 * s], Btn::Bar));
         let label = if self.seeking.is_some() || self.ff.is_some() { "Seeking...".to_string() } else { time };
         ui.text_sh(&mut out, &label, x0 + bw - 14.0 * s, y0 + 30.0 * s, 20.0, 1.0, CREAM);
-        ui.text_sh(&mut out, &format!("Replay: {}", self.replay.map), x0 + bw - 14.0 * s, y0 + 54.0 * s, 14.0, 1.0, [0.8, 0.75, 0.6, 1.0]);
+        ui.text_sh(&mut out, &crate::lang::trf("Replay: {}", &[&self.replay.map]), x0 + bw - 14.0 * s, y0 + 54.0 * s, 14.0, 1.0, [0.8, 0.75, 0.6, 1.0]);
         out
     }
 }

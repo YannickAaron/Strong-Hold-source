@@ -33,7 +33,8 @@ impl Ux {
     /// Time between frames: None = every display refresh (vsync). 30 fps while the app is in the background but the
     /// window visible, 5 fps while it's hidden (the sim thread paces itself, so the game runs on at its speed).
     fn interval(&self) -> Option<Duration> {
-        if scripted() { None }
+        if crate::headless() { Some(Duration::from_micros(16_667)) } // no display to pace it: 60 fps, frame counts as on screen
+        else if scripted() { None }
         else if self.hidden { Some(Duration::from_millis(200)) }
         else if self.unfocused { Some(Duration::from_millis(33)) }
         else { None }
@@ -210,7 +211,7 @@ impl App {
         if let Some(g) = self.gfx.as_mut() {
             let pm = present_mode();
             // ponytail: on macOS winit paces redraws to the display either way; VSync off = Immediate presents (less latency)
-            if g.config.present_mode != pm { g.config.present_mode = pm; g.surface.configure(&g.device, &g.config); println!("present mode {pm:?}"); }
+            if g.config.present_mode != pm && g.offscreen.is_none() { g.config.present_mode = pm; g.surface.configure(&g.device, &g.config); println!("present mode {pm:?}"); }
         }
         self.lock_cursor();
         self.mute_in_background();

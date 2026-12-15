@@ -38,6 +38,12 @@ Env vars: `SHC_NOVSYNC=1` (uncapped frame rate), `SHC_SHOT=out.ppm` (save frame 
 `SHC_CACHE=dir` (other export dir), `SHC_ZOOM=6` (start zoomed in around the centre; mouse input is ignored while
 `SHC_SHOT` is set so shots are reproducible). Frame time is printed every 120 frames.
 
+Scripted runs (`SHC_SHOT` / `SHC_INPUT`) are headless: hidden window, no Dock icon, never the active app, silent,
+drawn into an offscreen texture at 60 fps (so frame numbers mean the same time as on screen). They run beside other
+work on the Mac without showing or taking the keys, e.g.
+`SHC_INPUT="200:m:1430,345;202:d;204:u" SHC_SHOT=/tmp/s.ppm SHC_SHOT_AT=260 cargo run --release -- --live <save>`.
+`SHC_VISIBLE=1` brings back the visible (unfocused) window; `SHC_FULL=1` runs full screen and in front, as players do.
+
 ## Mac app (double-click to play)
 
 ```bash

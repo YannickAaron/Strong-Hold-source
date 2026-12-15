@@ -91,7 +91,7 @@ impl Menu {
         // ---- this build
         let x = 380.0;
         self.text(ui, out, "This build", x, 270.0, 34.0, 0.0, GOLD);
-        self.text(ui, out, &format!("Strong Hold {} (native port)", crate::update::VERSION), x, 320.0, 24.0, 0.0, CREAM);
+        self.text(ui, out, &crate::lang::trf("Strong Hold {} (native port)", &[&crate::update::VERSION]), x, 320.0, 24.0, 0.0, CREAM);
         self.text(ui, out, &format!("{} \u{b7} {}", match std::env::consts::OS { "macos" => "macOS", "windows" => "Windows", o => o }, std::env::consts::ARCH), x, 354.0, 20.0, 0.0, DIM);
         let mut y = 380.0;
         for (label, p) in [("Game files", crate::paths::game()), ("Player folder", skirmish::profile_dir())] {
@@ -106,8 +106,8 @@ impl Menu {
         let (line, color) = match crate::update::status() {
             crate::update::Status::Idle => ("Not checked yet.".to_string(), DIM),
             crate::update::Status::Checking => ("Checking\u{2026}".to_string(), DIM),
-            crate::update::Status::Latest(t) => (format!("Up to date (latest release: {}).", t.trim_start_matches('v')), OK),
-            crate::update::Status::Newer(t) => (format!("Version {} is available.", t.trim_start_matches('v')), GOLD),
+            crate::update::Status::Latest(t) => (crate::lang::trf("Up to date (latest release: {}).", &[&t.trim_start_matches('v')]), OK),
+            crate::update::Status::Newer(t) => (crate::lang::trf("Version {} is available.", &[&t.trim_start_matches('v')]), GOLD),
             crate::update::Status::Offline => ("Couldn't reach GitHub. Offline?".to_string(), BAD),
         };
         self.para(ui, out, &line, x, 632.0, 540.0, 22.0, color);

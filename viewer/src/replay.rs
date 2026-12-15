@@ -276,13 +276,18 @@ impl World {
                     // the front neighbours' cliff sides depend on this tile's height (see Gm::chevron)
                     dirty.extend([y * N + x, y * N + x.saturating_sub(1), (y + 1).min(N - 1) * N + x]);
                 }
-                // orgs, chimps, flies / projectiles, building anims, pixies (8 on walls, 9 on the ground: order markers)
+                // orgs, chimps, flies / projectiles, building anims, pixies (8 on walls, 9 on the ground: order markers).
+                // Pixies 8 and 9 share one id space (GameMap.pixies, one dictionary; 9 only sets hiMode) and the engine
+                // deletes both with a type-8 record (FUN_18019c3e0), so they are kept under 8 (the record keeps its type).
                 1 | 2 | 3 | 4 | 8 | 9 => {
                     let id = if r[0] == 4 { r[10] as i32 + r[19] as i32 * 10000 } else { r[10] as i32 };
+                    // GameMap keeps 8 and 9 in one `pixies` dictionary by objectID: the engine deletes a hi-mode (9)
+                    // pixie with a type 8 record (the build tools' hover markers: tower engines, siege tent flag)
+                    let key = (if r[0] == 9 { 8 } else { r[0] }, id);
                     if r[3] == 0 {
-                        self.objs.remove(&(r[0], id));
+                        self.objs.remove(&key);
                         if r[0] == 2 { self.drawn.remove(&id); self.turns.remove(&id); }
-                    } else { self.objs.insert((r[0], id), *r); }
+                    } else { self.objs.insert(key, *r); }
                 }
                 // whitecaps (k4 < 0 deletes) and wall fill-ins (k3 == 0 deletes): one per tile
                 6 | 7 if x < N && y < N => {
@@ -507,6 +512,13 @@ fn apply_incremental() {
     unit[3] = 0; // file 0 = delete
     w.apply(&[unit], &mut d);
     assert!(w.objs.is_empty());
+    // GameMap.cs case 8 / 9: one pixie per objectID, whichever type adds or deletes it
+    let mut pixie = [0i16; 21];
+    pixie[0] = 9; pixie[3] = 0x53; pixie[10] = 1;
+    w.apply(&[pixie], &mut d);
+    pixie[0] = 8; pixie[3] = 0;
+    w.apply(&[pixie], &mut d);
+    assert!(w.objs.is_empty(), "a type 8 delete removes the hi-mode pixie");
 }
 
 /// The bundled Sassanid art (loader::BUNDLED) without any export: every body_knight frame number the sim draws

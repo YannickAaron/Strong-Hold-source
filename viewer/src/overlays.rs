@@ -148,6 +148,12 @@ impl Ui {
             let [x, y] = self.br(1920.0 - 220.0 - 19.0, 1080.0 - 130.0 - 19.0);
             self.button(out, [x, y, x + 19.0 * self.s, y + 19.0 * self.s], "UI-Buttons R003", "UI-Buttons R004", false, cursor, Some(Hit::Act(1035, 0, 0)));
         }
+        // MainHUD's keep icon (UI-Buttons L028, 19×19, margin 0,0,187,130 bottom-right, no hit test) while the keep is
+        // walled in (FatControler Show_KeepEnclosed = keep_enclosed > 0); the scribe's line is the sim's (sound::advisor)
+        if st.keep_enclosed {
+            let [x, y] = self.br(1920.0 - 187.0 - 19.0, 1080.0 - 130.0 - 19.0);
+            self.img(out, "UI-Buttons L028", [x, y, x + 19.0 * self.s, y + 19.0 * self.s], [1.0; 4]);
+        }
         self.extreme_bar(st, out, cursor);
         if st.lords.free_build {
             let [x0, y0] = self.bl(0.0, 1080.0 - 68.0); // the objectives button's place (IngameUIScreens extras, margin 0,0,0,34)

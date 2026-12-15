@@ -450,7 +450,7 @@ impl Menu {
 /// `s` broken into lines at most `w` screen px wide (centred text).
 fn wrap(ui: &mut Ui, s: &str, w: f32, size: f32) -> Vec<String> {
     let mut lines = vec![String::new()];
-    for word in s.split_whitespace() {
+    for word in crate::lang::tr(s).split_whitespace() {
         let cur = lines.last_mut().unwrap();
         let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
         if !cur.is_empty() && ui.text(&mut vec![], &next, 0.0, 0.0, size, 1.0, 0.0, 0.0, BLACK) > w { lines.push(word.to_string()); } else { *cur = next; }

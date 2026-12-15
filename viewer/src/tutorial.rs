@@ -176,7 +176,7 @@ fn body_text(ui: &Ui, section: i32, line: i32) -> String {
 /// Word wrap to `width` window px at `size`.
 fn wrap(ui: &mut Ui, s: &str, width: f32, size: f32) -> Vec<String> {
     let mut lines = vec![String::new()];
-    for word in s.split_whitespace() {
+    for word in crate::lang::tr(s).split_whitespace() {
         let last = lines.last_mut().unwrap();
         let next = if last.is_empty() { word.to_string() } else { format!("{last} {word}") };
         if !last.is_empty() && ui.text(&mut vec![], &next, 0.0, 0.0, size, 1.0, 0.0, 0.0, [1.0; 4]) > width { lines.push(word.to_string()) } else { *last = next }

@@ -322,7 +322,7 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
             st
         };
         let start_dl = |login: steam::Login, pinned: bool| -> Result<steam::Download, String> {
-            steam::Download::start(&dl_dir, &filelist, login, pinned).map_err(|e| format!("Couldn't start Valve's DepotDownloader ({}): {e}", steam::tool().display()))
+            steam::Download::start(&dl_dir, &filelist, login, pinned, crate::lang::steam(&crate::lang::locale())).map_err(|e| format!("Couldn't start Valve's DepotDownloader ({}): {e}", steam::tool().display()))
         };
 
         if let Some(&b) = auto.last() { if !dirty && unsafe { !ui.buttons[b].isHidden() } { auto.pop(); CLICKS.lock().unwrap().push(b as isize); } }

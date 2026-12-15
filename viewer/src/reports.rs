@@ -68,9 +68,11 @@ const SKETCH_LIST: [u8; 110] = [
 ];
 
 /// HUD_Buildings.GetBuildingSketchImage(type, panel): the sketch's image file, if any. `arab`: an Arab lord's church /
-/// statue sketches. ponytail: the people panel (70: by in_chimp_type) isn't drawn by the port, so not here either.
+/// statue sketches. On the people panel (70) `ty` is the unit's eChimps (in_chimp_type): its portrait (none for troops,
+/// the lord, siege engines).
 pub(super) fn sketch_file(ty: i32, panel: i32, arab: bool) -> Option<&'static str> {
     let k = match panel {
+        70 => chimp_sketch(ty),
         71 => 0,
         72 | 69 => 78,
         73 => 64,
@@ -89,6 +91,16 @@ pub(super) fn sketch_file(ty: i32, panel: i32, arab: bool) -> Option<&'static st
         },
     };
     Some(IMAGES[k]).filter(|f| k > 0 && !f.is_empty())
+}
+/// GetBuildingSketchImage's people-panel switch: eChimps → eImages (the peasant is the cess pit's nose-holder, the
+/// miller the child, the camel the dancing bear, as in the C#; 127 = the Arab lords' imam).
+fn chimp_sketch(ty: i32) -> usize {
+    match ty {
+        1 => 45, 3 => 93, 4 => 95, 6 => 70, 7 | 8 => 85, 9 | 51 => 14, 10 => 76, 11..=14 => 63, 15 | 64 => 60, 16 => 57,
+        17 => 94, 18 => 77, 19 => 91, 20 => 21, 21 => 92, 31 | 32 => 72, 33 => 80, 34 => 69, 35 => 62, 36 => 71, 42 => 86,
+        43 => 35, 45 | 67 => 52, 47 => 54, 52 => 101, 53 => 65, 54 => 67, 56 => 90, 57 => 73, 62 => 59, 63 => 74, 65 => 106,
+        66 => 105, 127 => 99, _ => 0,
+    }
 }
 /// Army pages (76, 68, 67, 66): troop index i (troop_counts[i − 1]), sprite, width (0 = from the height), height,
 /// image right / bottom margin, count right margin (HorizontalAlignment Center inside the 800 px panel).
@@ -145,7 +157,8 @@ impl Ui {
         let (d, sub) = (&st.report, st.app_sub_mode);
         let title = match sub { 72 | 69 => 2, 73 => 3, 74 => 4, 75 => 5, 76 | 66..=68 => 6, 77 => 7, 78 => 8, 79 => 9, _ => 0 };
         if title > 0 { let t = self.text_of(&format!("TEXT_REPORT_BUTTONS_{title:03}")); self.label(out, &t, o, 20.0, 24.0, 32.0, 0.0, BLACK); }
-        self.sketch(st, out, o, 0); // the page's sketch (the overview's shield is its own)
+        // the page's sketch (the overview's shield is its own); the people panel's is the unit's (setUpInbuilding)
+        self.sketch(st, out, o, if sub == 70 { st.in_chimp_type } else { 0 });
         match sub {
             71 => self.overview(st, out, o, cursor),
             72 | 69 => self.popularity(d, out, o, sub == 69, cursor),
@@ -161,7 +174,7 @@ impl Ui {
             79 => self.religion(st, out, o),
             _ => {}
         }
-        if sub != 71 { self.back(out, o, 140.0, Hit::Mode(71), cursor); }
+        if !matches!(sub, 70 | 71) { self.back(out, o, 140.0, Hit::Mode(71), cursor); } // the people panel has none
     }
 
     /// A 26×26 G020 / G021 button at x 518 (right margin 256), top `y`.
@@ -410,4 +423,15 @@ fn sketches() {
     let dir = crate::paths::game().join("Assets/GUI/Images");
     if !dir.is_dir() { return; }
     for f in IMAGES.iter().skip(12).filter(|f| !f.is_empty()) { assert!(dir.join(f).is_file(), "{f}"); }
+}
+
+/// The people panel (70) picks by the unit's eChimps, not the building table: workers' portraits, the imam (127), and
+/// none for troops (22 archer), the lord (55) or a building type's number.
+#[test]
+fn chimp_sketches() {
+    let s = |t| sketch_file(t, 70, false);
+    assert_eq!((s(1), s(3), s(15), s(19)), (Some("cess_pit_sketch.png"), Some("woodcutter_char_sketch.png"), Some("child_sketch.png"), Some("blacksmith_char_sketch.png")));
+    assert_eq!((s(11), s(14), s(56), s(127)), (Some("farmer_sketch.png"), Some("farmer_sketch.png"), Some("lady_sketch.png"), Some("imam_sketch.png")));
+    assert_eq!((s(22), s(55), s(30), s(0)), (None, None, None, None));
+    assert_eq!(sketch_file(3, 13, false), Some("woodcutter_sketch.png"), "elsewhere 3 is still the woodcutter's hut");
 }

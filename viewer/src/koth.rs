@@ -45,9 +45,9 @@ pub const MODES: [(&str, &str, &str, &[i32]); 2] = [
 /// Game mode `hill`'s name: "Conquest", "King of the Hill · Normal".
 pub fn mode_name(hill: i32) -> String {
     match TARGETS.iter().position(|&t| t == hill) {
-        Some(k) => format!("{} · {}", MODES[1].0, LENGTHS[k]),
-        None if hill > 0 => format!("{} · {hill} points", MODES[1].0),
-        None => MODES[0].0.to_string(),
+        Some(k) => format!("{} · {}", crate::lang::tr(MODES[1].0), crate::lang::tr(LENGTHS[k])),
+        None if hill > 0 => format!("{} · {}", crate::lang::tr(MODES[1].0), crate::lang::trf("{} points", &[&hill])),
+        None => crate::lang::tr(MODES[0].0).to_string(),
     }
 }
 /// `Hill::holder` while only the hill's guards are on it.
@@ -546,7 +546,7 @@ pub fn bar(ui: &mut Ui, out: &mut Vec<HudTri>, b: &Board, w: f32, h: f32) {
     let side_name = |t: i32| sides.iter().find(|x| x.0 == t).map_or(String::new(), |x| names[x.1[0] as usize].clone());
     let note = match (hill.holder, hill.taking) {
         (-1, _) => Some(("Contested!".to_string(), [1.0, 0.35, 0.3, 1.0])),
-        (_, t) if t > 0 => Some((format!("{} takes the fort in {} s", side_name(t), (TAKE - (b.tick - hill.since) / SECOND).max(0)), CREAM)),
+        (_, t) if t > 0 => Some((crate::lang::trf("{} takes the fort in {} s", &[&side_name(t), &(TAKE - (b.tick - hill.since) / SECOND).max(0)]), CREAM)),
         _ => None,
     };
     let (bw, row) = (210.0, 17.0);

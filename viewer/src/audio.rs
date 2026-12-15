@@ -91,7 +91,11 @@ mod imp {
         let mut q = FWD.lock().unwrap();
         if q.len() < 1024 { q.extend(v) } // ponytail: nobody plays while no game frame runs (menus), so cap like the sim
     }
-    fn sounds() -> Vec<Sound> { [std::mem::take(&mut *FWD.lock().unwrap()), drain()].concat() }
+    fn sounds() -> Vec<Sound> {
+        let v = [std::mem::take(&mut *FWD.lock().unwrap()), drain()].concat();
+        for s in &v { if let Sound::Named(n) = s { crate::trace(|w, t| { let _ = writeln!(w, "V {t} {n}"); }) } } // SHC_TRACE: speech asked for (also muted / headless)
+        v
+    }
 
     /// DLL_RunTick's musicPlaying / musicAboutToLoop as of the last `tick` (read on the sim thread).
     static MUSIC: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
@@ -309,16 +313,31 @@ mod imp {
     #[cfg(test)]
     pub(super) fn queued() -> Vec<Req> { UI.take() }
 
+    fn dir() -> std::path::PathBuf {
+        std::env::var_os("SHC_AUDIO").map(std::path::PathBuf::from) // the .app's bundled copy
+            .unwrap_or_else(|| crate::paths::cache("shc-audio"))
+    }
+    /// Speech folders for the language in use: the export's English, then in German the German depot's own
+    /// (MyAudioManager.PlaySpeech: Assets/GUI/Speech unless Settings_EnglishSpeech or UsesEnglishSpeechFolder), which
+    /// lacks a few lines (the extra days' greetings, some scribe lines): those stay English.
+    fn speech_dirs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let own = crate::paths::game().join(shc_extract::GAME_DATA).join("Assets/GUI/Speech");
+        let local = crate::lang::german() && !crate::menu::opt("EnglishSpeech", false) && own.is_dir();
+        std::iter::once(dir.join("speech")).chain(local.then_some(own)).collect()
+    }
+    /// Options changed the language or English Speech: the speech files again.
+    pub fn speech_lang() { with(|st| st.a.set_speech(&speech_dirs(&dir()))) }
+
     fn open() -> Option<St> {
-        if std::env::var_os("SHC_MUTE").is_some() { return None; }
-        let dir = std::env::var_os("SHC_AUDIO").map(std::path::PathBuf::from) // the .app's bundled copy
-            .unwrap_or_else(|| crate::paths::cache("shc-audio"));
+        if std::env::var_os("SHC_MUTE").is_some() || crate::headless() { return None; }
+        let dir = dir();
         if !dir.join("sounds.tsv").exists() {
             eprintln!("audio: no {} (run re/scripts/export_audio.py), sound off", dir.display());
             return None;
         }
         // shc_audio panics without an output device
-        let st = std::panic::catch_unwind(|| St { a: shc_audio::Audio::new(&dir), speech_ch: 1, music: 0, greet: None, story: None, later: None }).map_err(|_| eprintln!("audio: no output device")).ok();
+        let mut st = std::panic::catch_unwind(|| St { a: shc_audio::Audio::new(&dir), speech_ch: 1, music: 0, greet: None, story: None, later: None }).map_err(|_| eprintln!("audio: no output device")).ok();
+        if let Some(st) = st.as_mut().filter(|_| crate::lang::german()) { st.a.set_speech(&speech_dirs(&dir)); }
         ON.store(st.is_some(), Relaxed);
         st
     }
@@ -395,7 +414,7 @@ mod imp {
 }
 
 #[cfg(feature = "live")]
-pub use imp::{custom_line, forward, game_over, genie_add, genie_kick, genie_team, hover, menu, music, music_state, set_volumes, speech, speech_state, startup, story, tick, ui, video};
+pub use imp::{custom_line, forward, game_over, genie_add, genie_kick, genie_team, hover, menu, music, music_state, set_volumes, speech, speech_lang, speech_state, startup, story, tick, ui, video};
 #[cfg(not(feature = "live"))]
 pub fn tick(_: impl Fn(i32, i32) -> [f32; 2], _: f32, _: f32) {}
 #[cfg(not(feature = "live"))]
@@ -418,6 +437,8 @@ pub fn story(_: Option<&str>, _: Option<&str>) {}
 pub fn set_volumes(_: f32, _: f32, _: f32, _: f32, _: f32, _: bool) {}
 #[cfg(not(feature = "live"))]
 pub fn speech(_: i32, _: &str) {}
+#[cfg(not(feature = "live"))]
+pub fn speech_lang() {}
 #[cfg(not(feature = "live"))]
 pub fn genie_add(_: usize) {}
 #[cfg(not(feature = "live"))]

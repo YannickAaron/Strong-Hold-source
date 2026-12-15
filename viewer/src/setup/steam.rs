@@ -60,13 +60,16 @@ pub fn tool() -> PathBuf {
 }
 
 impl Download {
-    /// `pinned`: the build we support (`DEPOTS`' manifests); false = Steam's current one.
-    pub fn start(dir: &Path, filelist: &Path, login: Login, pinned: bool) -> std::io::Result<Download> {
+    /// `pinned`: the build we support (`DEPOTS`' manifests); false = Steam's current one. `language`: the Steam
+    /// language name DepotDownloader's `-language` takes (default "english": only language-specific files, e.g. the
+    /// German `Assets/Text/crusader.txt`, are that language; the game has English voice only).
+    pub fn start(dir: &Path, filelist: &Path, login: Login, pinned: bool, language: &str) -> std::io::Result<Download> {
         std::fs::create_dir_all(dir)?;
         let mut c = Command::new(tool());
         c.args(["-app", APP, "-os", "windows", "-osarch", "64", "-max-downloads", "8", "-depot"]).args(DEPOTS.map(|d| d.0));
         if pinned { c.arg("-manifest").args(DEPOTS.map(|d| d.1)); }
         c.arg("-dir").arg(dir).arg("-filelist").arg(filelist);
+        if !language.is_empty() && !language.eq_ignore_ascii_case("english") { c.arg("-language").arg(language); }
         match &login { Login::Qr => { c.arg("-qr"); } Login::Password(u) => { c.args(["-username", u]); } }
         let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (tx, rx) = channel();

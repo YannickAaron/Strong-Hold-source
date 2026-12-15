@@ -602,6 +602,42 @@ mod tests {
         assert!(kept.iter().any(|&(px, py, _)| (px - gx).abs() <= 3 && (py - gy).abs() <= 3), "no marker kept at the target");
     }
 
+    /// Attack here (GameAction 1012, then a click on the ground): FUN_1801213c0 rings the target with torches (FUN_180062d80:
+    /// GM 172 images 0xe5..=0xf4, ground pixies, draw record 9) only while the archers are selected; the engine deletes
+    /// them with type-8 records (FUN_18019c3e0), so replay::World drops them on a deselect and gets them back on a reselect.
+    #[test]
+    fn attack_here_ring_follows_selection() {
+        let Some(mut l) = save("Crater Lake-1test.sav") else { return };
+        l.step();
+        let ids = own(l.mem(), 0x16);
+        let mut wd = replay::World::new();
+        wd.apply(&l.records(), &mut vec![]);
+        let mut run = |l: &mut Live, wd: &mut replay::World, n: usize| for _ in 0..n { let r = l.step(); wd.apply(&r, &mut vec![]); };
+        let ring = |wd: &replay::World| wd.objs.values().filter(|r| r[0] == 9 && r[3] == 172 && (0xe5..=0xf4).contains(&r[4])).count();
+        let w = at(&l, ids[0]);
+        click(&mut l, w);
+        assert!(!selected(l.mem()).is_empty(), "archer not selected");
+        l.game_action(1012, 0, 0);
+        let (x, y) = tile(l.mem(), ids[0]);
+        l.mouse = [x + 8, y + 4];
+        click(&mut l, [-1e6, -1e6]);
+        run(&mut l, &mut wd, 4);
+        let on = ring(&wd);
+        l.troop_event(TroopIn::Right(true));
+        run(&mut l, &mut wd, 1);
+        l.troop_event(TroopIn::Right(false));
+        run(&mut l, &mut wd, 4);
+        let (sel, off) = (selected(l.mem()), ring(&wd));
+        let w = at(&l, ids[0]);
+        click(&mut l, w);
+        run(&mut l, &mut wd, 4);
+        let again = ring(&wd);
+        println!("ring torches: ordered {on}, deselected {off} (selection {sel:?}), reselected {again}");
+        assert!(on > 0, "no torch ring after the attack-here order");
+        assert!(sel.is_empty() && off == 0, "ring kept after the deselect");
+        assert!(again > 0, "no ring after reselecting");
+    }
+
     /// GameAction 1007 MakeTroop (as the barracks / mercenary / guild panels send it, s = 1) queues chore 0x1f, and
     /// it turns a free peasant into the troop (paid at once, the unit appears once the peasant reached the post).
     #[test]
@@ -672,6 +708,75 @@ mod tests {
         for _ in 0..3 { l.step(); }
         println!("tent at {good:?}; tents {n0} -> {}", tents(&mut l));
         assert!(tents(&mut l) > n0, "no siege tent placed");
+    }
+
+    /// Issue #4: a tool's hover marker goes away with the tool. The tower Mangonel / Ballista (0xd2 / 0xd3, files
+    /// 0x53 / 0x78) and the siege tents' flag (0x52) are hi-mode pixies (type 9) the engine deletes with a type 8
+    /// record; the viewer's world (GameMap's one `pixies` dictionary) must drop them on the next tick after the
+    /// cancel (DLL_StartMapAction(0): StopAllPlacement on a right click, CancelPlacement on the sim's -50).
+    #[test]
+    fn tool_marker_gone_after_cancel() {
+        let Some(mut l) = save("asd2.sav") else { return };
+        let mut wd = replay::World::new();
+        wd.apply(&l.records(), &mut vec![]);
+        wd.apply(&l.step(), &mut vec![]);
+        let e = *own(l.mem(), 0x1e).iter().find(|i| l.troop.units.contains_key(i)).expect("no engineer drawn");
+        let w = at(&l, e);
+        click(&mut l, w);
+        let (kx, ky) = l.keep().map(|(x, y)| (x as i32, y as i32)).unwrap();
+        let spots: Vec<_> = (-20..=20).step_by(3).flat_map(|d| (-20..=20).step_by(3).map(move |e| (kx + d, ky + e))).collect();
+        for (tool, action, file) in [(0xd2, 0, 0x53), (0xd3, 0, 0x78), (0xbe, 1014, 0x52), (0xc2, 1017, 0x52), (0x166, 1060, 0x52)] {
+            if action != 0 { assert_eq!(l.game_action(action, 0, 0), tool); }
+            assert!(l.set_tool(tool), "tool {tool:#x} refused");
+            let s = spots.iter().copied().find(|&(x, y)| l.hover(tool, x, y).ok).expect("no spot");
+            wd.apply(&l.step(), &mut vec![]); // the search's markers go
+            let marker = |wd: &replay::World| wd.objs.iter().filter(|((t, _), r)| *t == 8 && r[3] == file).count();
+            l.mouse = [s.0, s.1];
+            l.hover(tool, s.0, s.1);
+            wd.apply(&l.step(), &mut vec![]);
+            assert_eq!(marker(&wd), 1, "tool {tool:#x}: no marker at {s:?}");
+            l.set_tool(0);
+            wd.apply(&l.step(), &mut vec![]);
+            assert_eq!(marker(&wd), 0, "tool {tool:#x}: the marker stays after the cancel");
+        }
+    }
+
+    /// Issue #16: hovering a tower Mangonel / Ballista draws exactly ONE transparent marker. The original's
+    /// FUN_18008ff30 has a single FUN_180040b90 call for the tower-engine branch (re/decomp/subsystems/J_mp/
+    /// FUN_18008ff30.c, the 0xd2 / 0xd3 arms), so the port must emit one type-9 pixie (file 0x53 mangonel /
+    /// 0x78 ballista), whatever the tile's verdict (a tower that already carries an engine draws it "can't", not
+    /// a second marker).
+    #[test]
+    fn tower_engine_single_marker() {
+        let Some(mut l) = save("asd2.sav") else { return };
+        let mut wd = replay::World::new();
+        wd.apply(&l.records(), &mut vec![]);
+        wd.apply(&l.step(), &mut vec![]);
+        // an own big tower (0x4d / 0x4e) and its tiles (BLD == the tower's id)
+        let m = l.mem();
+        let tid = (1..b::SLOTS).find(|&i| matches!(b::state(m, i), 1 | 2) && b::owner(m, i) == 1 && matches!(b::kind(m, i), 0x4d | 0x4e))
+            .expect("asd2.sav has no own big tower");
+        let r = b::rec(tid);
+        let (bx, by) = (m.i16(r + 0xee) as i32, m.i16(r + 0xf0) as i32);
+        let tiles: Vec<(i32, i32)> = (by - 8..=by + 8).flat_map(|y| (bx - 8..=bx + 8).map(move |x| (x, y)))
+            .filter(|&(x, y)| { let j = shc_sim::terrain::row_off(&l.mem_ref(), y) + x; l.mem_ref().i16(shc_sim::terrain::at(shc_sim::terrain::BLD, 2, j)) as i32 == tid })
+            .collect();
+        assert!(!tiles.is_empty(), "no tiles carry the tower's building id");
+        let (tx, ty) = tiles[0];
+        for (tool, file) in [(0xd2, 0x53), (0xd3, 0x78)] {
+            assert!(l.set_tool(tool), "tool {tool:#x} refused");
+            l.mouse = [tx, ty];
+            l.hover(tool, tx, ty);
+            let recs = l.step();
+            // the raw draw list (before the World's pixie dictionary): exactly one marker of this tool's file
+            let markers: Vec<_> = recs.iter().filter(|r| (r[0] == 8 || r[0] == 9) && r[3] == file).collect();
+            assert_eq!(markers.len(), 1, "tool {tool:#x} at ({tx},{ty}): expected one marker, got {}: {markers:?}", markers.len());
+            wd.apply(&recs, &mut vec![]);
+            // GameMap's pixies dictionary keeps one pixie per id; the viewer's world must end with exactly one
+            let in_world = wd.objs.values().filter(|r| r[0] == 9 && r[3] == file).count();
+            assert_eq!(in_world, 1, "tool {tool:#x}: the world holds {in_world} markers");
+            l.set_tool(0);
+        }
     }
 
     /// Extended rules: a Sassanid Knight's draw records name our art (gm 1044), a DE knight beside it keeps 44.

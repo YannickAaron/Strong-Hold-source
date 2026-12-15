@@ -14,6 +14,7 @@ mod saves; // save browser, quick / auto saves (saves.rs)
 mod hud;
 mod keys;
 mod lan;
+mod lang; // the UI language: Options > Language, the app's own texts in German (lang.rs, de.tsv)
 mod live;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -159,6 +160,7 @@ fn split_frame(name: &str) -> Option<(String, u32)> {
 struct Gfx {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
+    offscreen: Option<wgpu::Texture>, // headless runs draw here instead of the (never configured) surface
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -950,9 +952,13 @@ impl App {
                 self.keys = keys::Keys::load();
                 if let (Some(mode), Some(g)) = (mode, &self.gfx) { ux::set_mode(&g.window, mode); }
                 self.apply_options(); // VSync, cursor lock, background mute (ux.rs)
+                audio::speech_lang(); // Language / English Speech (lang.rs)
                 // HUD_Options.ShowMoat_ValueChanged: GameAction ShowPlannedMoat 1067 (1, 1) / (0, 0)
                 let moat = menu::opt("Moat", false) as i32;
                 if let Some(l) = self.play.as_ref().and_then(|p| p.live.as_ref()) { l.send(live::Cmd::Action([1067, moat, moat])); }
+                // HUD_Options.GenieSpeech_ValueChanged: GameAction GenieSpeech 1058 (1, 1) / (0, 0)
+                let genie = menu::opt("GenieSpeech", true) as i32;
+                if let Some(l) = self.play.as_ref().and_then(|p| p.live.as_ref()) { l.send(live::Cmd::Action([1058, genie, genie])); }
             }
             // Options > Cheats in a game (HUD_Options 104..106): DLL_GameAction
             menu::Go::Action(a) => if let Some(l) = self.play.as_ref().and_then(|p| p.live.as_ref()) { l.send(live::Cmd::Action(a)); },
@@ -1911,6 +1917,9 @@ pub(crate) fn thread_cpu_us() -> u64 {
 fn scripted() -> bool { std::env::var_os("SHC_SHOT").is_some() || std::env::var_os("SHC_INPUT").is_some() }
 /// A scripted run that isn't asked to be full screen: its window opens without taking the keyboard focus.
 fn quiet_start() -> bool { scripted() && std::env::var_os("SHC_FULL").is_none() }
+/// A quiet scripted run (unless SHC_VISIBLE=1): hidden window, no Dock icon, silent, drawn offscreen at 60 fps, so
+/// shots and SHC_INPUT scripts run beside the user's work without showing, sounding or taking the keys.
+pub(crate) fn headless() -> bool { quiet_start() && std::env::var_os("SHC_VISIBLE").is_none() }
 
 /// Borderless fullscreen, or a window of Options' Resolution (menu::window_size), else 80 % of the screen.
 fn set_windowed(window: &Window, windowed: bool) {
@@ -1926,7 +1935,7 @@ impl ApplicationHandler for App {
         if self.gfx.is_some() { return; }
         // like the original's first run (Unity): fullscreen at the screen's size. SHC_SHOT runs and --sheet keep the old
         // 1684×784 window (scripted SHC_INPUT coordinates assume it); SHC_WINDOW=WxH (logical px) or =full overrides.
-        let attrs = Window::default_attributes().with_title("Strong Hold").with_active(!quiet_start());
+        let attrs = Window::default_attributes().with_title("Strong Hold").with_active(!quiet_start()).with_visible(!headless());
         // full screen like a game: the menu bar and the dock stay hidden (AppKit's default auto-hides them, sliding
         // the menu bar and the window title in whenever the cursor reaches the top edge, where edge scrolling lives)
         #[cfg(target_os = "macos")]
@@ -2036,7 +2045,7 @@ impl App {
                 let sz = crate::win_size(&g.window); // iOS: Resized carries the safe area, the surface is the whole screen
                 g.config.width = sz.width.max(1);
                 g.config.height = sz.height.max(1);
-                g.surface.configure(&g.device, &g.config);
+                if g.offscreen.is_some() { g.offscreen = Some(offscreen_target(&g.device, &g.config)) } else { g.surface.configure(&g.device, &g.config) }
             },
             // screenshots must not depend on whatever the real mouse does over the window
             WindowEvent::CursorMoved { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::MouseInput { .. }
@@ -2493,7 +2502,8 @@ async fn init_gfx(window: Arc<Window>, atlases: &[Atlas], with_hud: bool) -> Gfx
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, format, width: size.width, height: size.height,
         present_mode, alpha_mode: caps.alpha_modes[0], view_formats: vec![], desired_maximum_frame_latency: 2,
     };
-    surface.configure(&device, &config);
+    let offscreen = headless().then(|| offscreen_target(&device, &config));
+    if offscreen.is_none() { surface.configure(&device, &config); }
 
     let t0 = Instant::now();
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -2619,7 +2629,16 @@ async fn init_gfx(window: Arc<Window>, atlases: &[Atlas], with_hud: bool) -> Gfx
         println!("uploaded UI atlas in {:.2}s", t0.elapsed().as_secs_f32());
         HudGfx { screen_buf, buf, groups, font, radar, video, screen, small, coa }
     });
-    Gfx { window, surface, device, queue, config, pipeline, screen_buf, inst_buf, groups, static_buf: None, hud, loading: Some(loading) }
+    Gfx { window, surface, offscreen, device, queue, config, pipeline, screen_buf, inst_buf, groups, static_buf: None, hud, loading: Some(loading) }
+}
+
+/// A headless run's frame: a texture of the surface's size and format (shots read it back like a drawable).
+fn offscreen_target(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("offscreen"), size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
+        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: config.format,
+        usage: config.usage, view_formats: &[],
+    })
 }
 
 fn draw(g: &Gfx, cam: &Cam, tris: &[Tri], rows: &[i32], hud: &[hud::HudTri], shot: Option<&str>) {
@@ -2637,9 +2656,13 @@ fn draw(g: &Gfx, cam: &Cam, tris: &[Tri], rows: &[i32], hud: &[hud::HudTri], sho
         if j >= dynamic.len() || (i < stat.len() && stat[i].0 <= dynamic[j].0) { cmds.push((true, &stat[i])); i += 1; } else { cmds.push((false, &dynamic[j])); j += 1; }
     }
     let t_acq = Instant::now();
-    let Ok(frame) = g.surface.get_current_texture() else { return };
+    let frame = match &g.offscreen {
+        Some(_) => None,
+        None => match g.surface.get_current_texture() { Ok(f) => Some(f), Err(_) => return },
+    };
+    let target = frame.as_ref().map_or_else(|| g.offscreen.as_ref().unwrap(), |f| &f.texture);
     TRACE_ACQ.store(t_acq.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
-    let view = frame.texture.create_view(&Default::default());
+    let view = target.create_view(&Default::default());
     let mut enc = g.device.create_command_encoder(&Default::default());
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2679,9 +2702,9 @@ fn draw(g: &Gfx, cam: &Cam, tris: &[Tri], rows: &[i32], hud: &[hud::HudTri], sho
         let buf = g.device.create_buffer(&wgpu::BufferDescriptor {
             label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
         });
-        enc.copy_texture_to_buffer(frame.texture.as_image_copy(),
+        enc.copy_texture_to_buffer(target.as_image_copy(),
             wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
-            frame.texture.size());
+            target.size());
         buf
     });
     g.queue.submit([enc.finish()]);
@@ -2699,7 +2722,7 @@ fn draw(g: &Gfx, cam: &Cam, tris: &[Tri], rows: &[i32], hud: &[hud::HudTri], sho
         std::fs::write(path, ppm).unwrap();
         println!("saved {path}");
     }
-    frame.present();
+    if let Some(f) = frame { f.present(); }
 }
 
 fn main() {
@@ -2718,6 +2741,9 @@ fn main() {
     // a scripted run (shots, SHC_INPUT) stays behind whatever the user works in: it would take their typing otherwise
     #[cfg(target_os = "macos")]
     if quiet_start() { use winit::platform::macos::EventLoopBuilderExtMacOS; el.with_activate_ignoring_other_apps(false); }
+    // headless: no Dock icon, no menu bar of ours, never the active app
+    #[cfg(target_os = "macos")]
+    if headless() { use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS}; el.with_activation_policy(ActivationPolicy::Accessory); }
     el.build().unwrap().run_app(&mut app).unwrap();
 }
 

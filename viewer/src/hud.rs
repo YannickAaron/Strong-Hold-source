@@ -49,6 +49,7 @@ pub struct HudState {
     pub turned_off: i16,
     pub working: i16,
     pub inchimp_n_text: i16,
+    pub in_chimp_type: i32, // +960: the selected unit's eChimps on the people panel (sub 70; 127 = imam)
     pub lord_type: u8, // +2816: the local player's lord kind (1, 2, 6, 7 = Arab, FUN_18001ce50)
     pub available: Vec<bool>, // by eMappers id: DLL_IsMapperAvailable (--live only; empty = all)
     pub in_structure: i32, // selected building id (GameAction `s` of the panel buttons)
@@ -71,6 +72,8 @@ pub struct HudState {
     // troops panel: build menu, catapult, trebuchet, siege tower, ram, shield (+1025..1030), Arab ballista (+2609)
     pub siege: [u8; 7],
     pub patrol_mode: u8,      // +1037 troops_patrol_mode
+    pub stance: u8,           // +1035 troops_show_stance: 0 stand, 1 defensive, 2 aggressive (the selection's, FatControler)
+    pub siege_gold: [i32; 6], // gold of catapult, trebuchet, siege tower, ram, shield, Arab ballista (getStructureCosts; --live)
     pub get_ammo: u8,         // +1031 troops_show_get_ammo (AmmoRecharge button)
     pub cows: u8,             // +1032 troops_show_launch_cow_and_num_cows (1..249: the cow button + its count)
     pub attack_here: u8,      // +1033 troops_show_attack_here_and_type: 1 pour oil, 2 tunnel, else attack here
@@ -108,6 +111,7 @@ pub struct HudState {
     pub lords: Lords,                // the allies panel's lord table
     pub hill: Option<crate::koth::Board>, // --live: King of the Hill (koth.rs); None = conquest
     pub action_points: i32,          // +1280 action_point_count: camera spots (ally pings, events) the HUD button jumps to
+    pub keep_enclosed: bool,         // +2596 keep_enclosed: the local keep is walled in (FUN_1800ce6b0), MainHUD's keep icon
 }
 
 /// The lords' part of PlayStateReturnData (+2612.., written in skirmish / multiplayer; C# CopyPlayStateStruct moves the
@@ -150,6 +154,10 @@ impl Lords {
 /// The last DLL_GameAction the sim thread ran from a HUD button: (action, result, serial). `military::after_action`
 /// sets it (the C# side reads the result straight from the call, e.g. the market's trade errors).
 pub static ACTION_RET: std::sync::Mutex<(i32, i32, u32)> = std::sync::Mutex::new((0, 0, 0));
+/// Serializes the tests that drive `ACTION_RET` (a shared static whose serial counts up): in the parallel test
+/// runner a second test's write would otherwise land between a first test's write and its `draw` read, so the
+/// first read a different action and failed. The tests take it for their whole body.
+static ACTION_RET_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The engine's UI events (render records `frontend::run_tick` appends to the draw list) as the C# GameMap keeps
 /// them. `Live` scans each tick's records into one of these and hands a copy over with every HudState, so drawing
@@ -225,7 +233,7 @@ impl HudState {
             rationing: i(904), rationing_popularity: i(128), food_clock: i(908), total_food: i(912),
             months_of_food: i(916), food_types_eaten: i(920), foods_eaten_popularity: i(132),
             building_type_sleeping: s(990), have_building_stats: s(992), workers_have: s(994), job_vacancies: s(996),
-            got_keep_access: s(1000), turned_off: s(1002), working: s(1004), inchimp_n_text: s(970),
+            got_keep_access: s(1000), turned_off: s(1002), working: s(1004), inchimp_n_text: s(970), in_chimp_type: i(960),
             lord_type: b.get(2816).copied().unwrap_or(0), available: vec![],
             in_structure: i(944), repairs_allowed: s(980), sleep_allowed: s(988),
             trade_buy: std::array::from_fn(|k| s(1056 + k * 2)), trade_sell: std::array::from_fn(|k| s(1106 + k * 2)),
@@ -233,7 +241,7 @@ impl HudState {
             trading: std::array::from_fn(|k| s(1422 + k * 2)),
             peasants: s(892), horses: s(1278), troop_avail: std::array::from_fn(|k| u(2188 + k)), merc_avail: std::array::from_fn(|k| u(2600 + k)),
             bed_avail: std::array::from_fn(|k| u(2796 + k)), guild_avail: std::array::from_fn(|k| u(2817 + k)), ladderman_cost: u(2832),
-            eunuch_cost: u(2833), siege: std::array::from_fn(|k| if k < 6 { u(1025 + k) } else { u(2609) }), patrol_mode: u(1037), get_ammo: u(1031), cows: u(1032), attack_here: u(1033), rocks: u(1034), weapon_avail: std::array::from_fn(|k| u(1047 + k)), costs: Table::default(), coords: Table::default(), sassanid: None,
+            eunuch_cost: u(2833), siege: std::array::from_fn(|k| if k < 6 { u(1025 + k) } else { u(2609) }), patrol_mode: u(1037), stance: u(1035), siege_gold: [0; 6], get_ammo: u(1031), cows: u(1032), attack_here: u(1033), rocks: u(1034), weapon_avail: std::array::from_fn(|k| u(1047 + k)), costs: Table::default(), coords: Table::default(), sassanid: None,
             keep_storage: std::array::from_fn(|k| i32::from_le_bytes(std::array::from_fn(|j| u(1436 + 4 * k + j)))),
             left: std::array::from_fn(|k| s2(1984 + 2 * k)), got_market: u(2587), lord_only_selected: u(2586),
             game_paused: b.get(2200).copied().unwrap_or(0), free_cheat: u(2196), report: reports::Data::decode(b), mouse_selector_state: u(2812), speed: 0.0, end: None, ev: Events::default(),
@@ -244,7 +252,7 @@ impl HudState {
             trade_sell_fixed: std::array::from_fn(|k| s(1372 + k * 2)),
             autotrade: [std::array::from_fn(|k| s2(2356 + k * 2)), std::array::from_fn(|k| s2(2304 + k * 2))],
             autotrade_on: std::array::from_fn(|k| u(2408 + k)),
-            extreme: (u(2809), s2(2810)), action_points: i(1280),
+            extreme: (u(2809), s2(2810)), action_points: i(1280), keep_enclosed: u(2596) != 0,
             cg_total: std::array::from_fn(|k| s2(2446 + 2 * k)),
             cg: std::array::from_fn(|g| std::array::from_fn(|j| (u(2466 + 4 * g + j), s2(2506 + 2 * (4 * g + j))))),
             lords: {
@@ -288,16 +296,36 @@ fn bound(k: &str) -> String {
     k.strip_prefix("{Binding UIBuildings").and_then(|r| r.strip_suffix('}')).map_or(k.to_string(), |r| format!("UI-Buildings {r}"))
 }
 
-/// Our texts (Extended rules), English only: the game's strings.tsv has none of them. ponytail: one language until the
-/// app gets translations of its own.
-const EXT_TEXT: [(&str, &str); 6] = [
-    ("EXT_SASSANID_KNIGHT", "Sassanid Knight"),
-    ("EXT_SASSANID_STABLE", "Sassanid Stable"),
-    ("EXT_RULES", "Extended: Sassanid Knight"),
-    ("EXT_NEEDS_BARRACKS", "You need a barracks to train Sassanid Knights."),
-    ("EXT_SASSANID_KNIGHT_HELP", "Sassanid Knight: a lancer, lighter than a knight. After riding 6 tiles in one order its first blow strikes twice as hard. Strong against archers and horse archers, weak against pikemen."),
-    ("EXT_SASSANID_STABLE_HELP", "Sassanid Stable: breeds horses like a stables and trains Sassanid Knights (60 gold, a pike, metal armour and a horse; needs a barracks)."),
+/// Our texts (Extended rules): the game's strings.tsv has none of them. English, German (lang.rs).
+const EXT_TEXT: [(&str, &str, &str); 6] = [
+    ("EXT_SASSANID_KNIGHT", "Sassanid Knight", "Sassanidischer Ritter"),
+    ("EXT_SASSANID_STABLE", "Sassanid Stable", "Sassanidischer Stall"),
+    ("EXT_RULES", "Extended: Sassanid Knight", "Erweitert: Sassanidischer Ritter"),
+    ("EXT_NEEDS_BARRACKS", "You need a barracks to train Sassanid Knights.", "Ihr benötigt eine Kaserne, um Sassanidische Ritter auszubilden."),
+    ("EXT_SASSANID_KNIGHT_HELP", "Sassanid Knight: a lancer, lighter than a knight. After riding 6 tiles in one order its first blow strikes twice as hard. Strong against archers and horse archers, weak against pikemen.",
+        "Sassanidischer Ritter: ein Lanzenreiter, leichter als ein Ritter. Reitet er 6 Felder in einem Zug, trifft sein erster Hieb doppelt so hart. Stark gegen Bogenschützen und berittene Bogenschützen, schwach gegen Pikeniere."),
+    ("EXT_SASSANID_STABLE_HELP", "Sassanid Stable: breeds horses like a stables and trains Sassanid Knights (60 gold, a pike, metal armour and a horse; needs a barracks).",
+        "Sassanidischer Stall: züchtet Pferde wie ein Stall und bildet Sassanidische Ritter aus (60 Gold, eine Pike, eine Metallrüstung und ein Pferd; benötigt eine Kaserne)."),
 ];
+
+/// Language columns beyond the export's: a crusader.txt in a language strings.tsv lacks (the game folder's, Steam's
+/// copy, SHC_TEXT), e.g. CrossOver's German install next to the setup's English download. No re-export needed.
+fn more_langs(langs: &mut Vec<String>, strings: &mut HashMap<String, Vec<String>>) {
+    let text = |g: std::path::PathBuf| g.join("Assets/Text/crusader.txt");
+    let files = std::env::var_os("SHC_TEXT").map(std::path::PathBuf::from).into_iter()
+        .chain([Some(text(crate::paths::game())), crate::paths::steam_game().map(text)].into_iter().flatten());
+    for f in files {
+        // the locale first: a file in a language we have isn't parsed
+        let first = std::fs::read(&f).ok().and_then(|b| String::from_utf8_lossy(&b).lines().next().map(|l| l.trim().to_string()));
+        if first.as_ref().is_none_or(|l| l.is_empty() || langs.iter().any(|h| h.eq_ignore_ascii_case(l))) { continue; }
+        let Ok((lang, mut t)) = shc_extract::ui::texts(&f) else { continue };
+        let n = langs.len();
+        for (k, v) in strings.iter_mut() { v.resize(n, String::new()); v.push(t.remove(k).unwrap_or_default()); }
+        for (k, v) in t { let mut row = vec![String::new(); n]; row.push(v); strings.insert(k, row); }
+        println!("texts: {lang} from {}", f.display());
+        langs.push(lang);
+    }
+}
 
 /// Ours: the Military row with the Sassanid Stable has seven buttons where DE's six end at the frame (x 475 of the ~490 px
 /// the frame leaves visible): every button but the Return arrow is drawn at this scale, its x from the engineers' guild.
@@ -398,7 +426,7 @@ const PRESSED: [f32; 4] = [0.8, 0.8, 0.8, 1.0]; // a held button's bar (ours: Is
 pub(crate) struct Button { pub(crate) screen: usize, pub(crate) name: String, pub(crate) structure: String, pub(crate) s1: String, pub(crate) s2: String, pub(crate) x: f32, pub(crate) y: f32, pub(crate) w: f32, pub(crate) h: f32, pub(crate) help: String, pub(crate) mapper: i32 }
 struct Glyph { uv: [f32; 4], m: fontdue::Metrics }
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Hit { Tab(usize), Build(usize), Stance(usize), Order(usize), Panel, Act(i32, i32, i32), Delete(i32), Flag(i32), TradeType(i32), TradeGood(i32, i32), Trade(i32, i32), Radar, Engi(bool), Recruit(i32, Option<&'static str>), Goals, Goods, Options, Mode(i32), Help(i32),
+enum Hit { Tab(usize), Build(usize), Stance(usize), Order(usize), Panel, Act(i32, i32, i32), Delete(i32), Flag(i32), TradeType(i32), TradeGood(i32, i32), Trade(i32, i32), Stored(i32), Radar, Engi(bool), Recruit(i32, Option<&'static str>), Goals, Goods, Options, Mode(i32), Help(i32),
     Workshop(i32, i32), Slider(u8, i32), Auto(u8, i32, i32), Confirm(u8), Briefing,
     Ally(u8, i32), Fb(i32), Cg(u8, i32), Merit(u8, i32) } // overlays.rs: allies panel, Free Build menu, control groups, standings
 
@@ -446,6 +474,14 @@ const TUNNELLER: [Recruit; 1] = [(5, 300.0, 20.0, 103.0, 47.0, 28)];
 const SASSANID_KNIGHT: i32 = 0x5a;
 const SASSANID: [Recruit; 1] = [(SASSANID_KNIGHT, 430.0, 20.0, 125.0, 0.0, 19)];
 const MONK: [Recruit; 1] = [(37, 310.0, 20.0, 113.0, 0.0, 55)];
+
+/// HUD_Buildings.xaml StockpilePanel / ArmouryPanel goods buttons: (eGoods, `UISprites I{n}` normal, hover, left, the
+/// count TextBlock's centre x). The stockpile's columns 51* / 749* put all but the planks 51 px further right.
+type Stored = (usize, u32, u32, f32, f32);
+const STOCKPILE: [Stored; 8] = [(2, 1, 2, 30.0, 51.5), (3, 3, 4, 87.0, 110.5), (4, 5, 6, 146.0, 167.5), (6, 7, 8, 204.0, 225.5),
+    (7, 9, 10, 263.0, 284.5), (9, 11, 12, 321.0, 341.5), (14, 21, 22, 378.0, 400.5), (16, 25, 26, 439.0, 460.5)];
+const ARMOURY: [Stored; 8] = [(17, 27, 27, 30.0, 51.0), (19, 31, 32, 86.0, 110.0), (21, 35, 36, 144.0, 167.0), (18, 29, 30, 204.0, 225.0),
+    (20, 33, 34, 260.0, 284.0), (22, 37, 38, 318.0, 341.0), (23, 39, 40, 377.0, 400.0), (24, 41, 42, 437.0, 460.0)];
 
 /// HUD_Buildings.xaml "assembly points": 19×19 flag Buttons (`UI-Buttons L018`, hover L019), ButtonCreateTroop with
 /// MAPPER_PLACE_ASSEMBLY_POINT* → EditorDirector.placeBuildingInteraction (the flag tool, held like a build tool).
@@ -556,7 +592,8 @@ pub struct Ui {
     pub(crate) rects: HashMap<String, [f32; 4]>, // x, y, w, h (TexturePacker, top-left origin)
     colour_rects: HashMap<String, (u32, [f32; 4], f32)>, // the colour atlases' sprites: HUD texture, rect, atlas size
     pub colour: u8, // UpdateUITroopSprites' colour (1 = default): the player's colour variants of the sprites it sets
-    strings: HashMap<String, String>,
+    strings: HashMap<String, Vec<String>>, // key -> text per language column (`langs`)
+    pub(crate) langs: Vec<String>,          // strings.tsv's locales (enUS, deDE, ...), the first the install's
     goods: Vec<(usize, f32, f32, String)>, // resource index, left, bottom, icon
     pub(crate) build: Vec<Button>,
     pub(crate) tabs: Vec<([String; 4], f32)>,
@@ -590,7 +627,6 @@ pub struct Ui {
     pub help: Option<String>,    // a building panel's help button: the page main.rs opens (menu/help.rs)
     pub ctrl: bool,              // Ctrl held (main.rs): recruit as many as possible
     pub paused: bool,            // the game is paused (main.rs, before a click): EditorDirector.placeBuildingInteraction does nothing
-    stance: Option<usize>, // troops panel: last clicked stance / order button (display only, no chore sent)
     engi: bool,            // troops panel: the engineers' siege build buttons are up (HUD_Troops.SelectedEngiBuild)
     order: Option<usize>,
     ost: ost::OstUi, // OnScreenText's state (ost.rs)
@@ -625,7 +661,12 @@ impl Ui {
         let rects = tsv("rects.tsv")?.into_iter().map(|c| (c[0].clone(), [num(&c[1]), num(&c[2]), num(&c[3]), num(&c[4])])).collect();
         let colour_rects = shc_extract::ui::ATLASES[1..].iter().zip(COLOUR_TEX..).filter_map(|(a, t)| colour_atlas(dir, a).map(|(w, _, r)| (t, w, r)))
             .flat_map(|(t, w, r)| r.into_iter().map(move |(k, r)| (k, (t, r, w as f32)))).collect();
-        let strings = tsv("strings.tsv")?.into_iter().filter(|c| c.len() > 1).map(|c| (c[0].clone(), c[1].clone())).collect();
+        // the header row: "key", then one locale per column (the export's language files)
+        let mut rows = tsv("strings.tsv")?.into_iter();
+        let mut langs: Vec<String> = rows.next().map_or(vec![], |h| h.into_iter().skip(1).collect());
+        let mut strings: HashMap<String, Vec<String>> = rows.filter(|c| c.len() > 1).map(|mut c| (c.remove(0), c)).collect();
+        more_langs(&mut langs, &mut strings);
+        crate::lang::init(&langs);
         let goods = tsv("goods.tsv")?.into_iter().map(|c| (c[0].parse().unwrap(), num(&c[1]), num(&c[2]), c[3].clone())).collect();
         let build = tsv("build.tsv")?.into_iter().map(|c| Button {
             screen: c[0].parse().unwrap(), name: c[2].clone(), structure: c[3].clone(), s1: bound(&c[4]), s2: bound(&c[5]), // Ballista: "{Binding UIBuildingsM005}"
@@ -645,14 +686,18 @@ impl Ui {
         let font = fontdue::Font::from_bytes(std::fs::read(dir.join("font.ttf")).ok()?, Default::default()).ok()?;
         let mut font_rgba = vec![0u8; (FONT_PX * FONT_PX * 4) as usize];
         white_block(&mut font_rgba);
-        Some(Self { rects, colour_rects, colour: 1, strings, goods, build, tabs, troops, titles, font, glyphs: HashMap::new(), font_rgba, pen: (4, 0, 0), font_dirty: true,
-            hits: vec![], screen: 1, selected: None, tent: None, radar: false, actions: vec![], actions4: vec![], drag: None, allies: None, merit: None, fb: None, cg: false, lords: Lords::default(), delete: None, radar_click: None, radar_at: [0.0; 4], message: None, sub_mode: None, shift: false, open_menu: false, help: None, ctrl: false, paused: false, stance: None, engi: false, order: None, ost: Default::default(), bar: None, seen: (0, 0), goals: false, goods_on: true, edge_mask: 0.0, rclick: None, hidden: false, flat: false,
+        Some(Self { rects, colour_rects, colour: 1, strings, langs, goods, build, tabs, troops, titles, font, glyphs: HashMap::new(), font_rgba, pen: (4, 0, 0), font_dirty: true,
+            hits: vec![], screen: 1, selected: None, tent: None, radar: false, actions: vec![], actions4: vec![], drag: None, allies: None, merit: None, fb: None, cg: false, lords: Lords::default(), delete: None, radar_click: None, radar_at: [0.0; 4], message: None, sub_mode: None, shift: false, open_menu: false, help: None, ctrl: false, paused: false, engi: false, order: None, ost: Default::default(), bar: None, seen: (0, 0), goals: false, goods_on: true, edge_mask: 0.0, rclick: None, hidden: false, flat: false,
             open_briefing: false, confirm: None, auto: None, auto_goods: ([[0; 25]; 2], [0; 25]), prev_trade: 0, trade_err: None, seen_ret: 0, last_panel: (0, 0), panel_tip: None, down: false, extreme_help: (false, None), s: 1.0, w: 0.0, h: 0.0 })
     }
 
+    /// Text `key` in the language in use (lang.rs): its strings.tsv column, English (the first column) where that one
+    /// is empty; a key it lacks as it is, through `lang::tr` (our own texts: "Extras").
     pub(crate) fn text_of(&self, key: &str) -> String {
-        if let Some(&(_, t)) = EXT_TEXT.iter().find(|e| e.0 == key) { return t.to_string(); }
-        let s = self.strings.get(key).map_or(key, |s| s.as_str());
+        if let Some(&(_, en, de)) = EXT_TEXT.iter().find(|e| e.0 == key) { return (if crate::lang::german() { de } else { en }).to_string(); }
+        let loc = crate::lang::locale();
+        let col = self.langs.iter().position(|l| l.eq_ignore_ascii_case(&loc)).unwrap_or(0);
+        let s = self.strings.get(key).and_then(|v| v.get(col).filter(|s| !s.is_empty()).or(v.first())).map_or(crate::lang::tr(key), |s| s.as_str());
         // strings.tsv keeps CSV quoting: """No taxes""" is "No taxes"
         match s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) { Some(q) => q.replace("\"\"", "\""), None => s.to_string() }
     }
@@ -737,6 +782,7 @@ impl Ui {
     /// Text with its baseline at `y`. `size` in design px, `sx` horizontal scale, `skew` = tan(-SkewTransform.AngleX).
     /// `align`: 0 left of x, 0.5 centred, 1 right of x. Returns the width.
     pub(crate) fn text(&mut self, out: &mut Vec<HudTri>, s: &str, x: f32, y: f32, size: f32, sx: f32, skew: f32, align: f32, color: [f32; 4]) -> f32 {
+        let s = crate::lang::tr(s); // the app's own literals (lang.rs); the game's texts come translated
         let px = (size * self.s * crate::ux::dpr()).round().max(4.0) as u32; // rasterised at the screen's device px (2 on Retina)
         let k = size * self.s / px as f32;
         let width: f32 = s.chars().map(|c| self.glyph(c, px).m.advance_width * k * sx).sum();
@@ -840,8 +886,9 @@ impl Ui {
                 None if self.paused => {} // ButtonBuildingSelect → placeBuildingInteraction: nothing while paused
                 None => (self.selected, self.tent) = (Some(b), None),
             },
-            // Troops_ChangeStance (1020, v = 287..289); Troops_Disband 1011 / Stop 1010 / Patrol 1019
-            Hit::Stance(k) => { self.stance = Some(k); self.actions.push([1020, -1, 287 + k as i32]); }
+            // Troops_ChangeStance (1020, v = 287..289; the checked button follows troops_show_stance next tick);
+            // Troops_Disband 1011 / Stop 1010 / Patrol 1019
+            Hit::Stance(k) => self.actions.push([1020, -1, 287 + k as i32]),
             Hit::Order(k) => { self.order = Some(k); self.actions.push([[1011, 1010, 1019][k], 0, 0]); }
             Hit::Panel => {}
             Hit::Act(a, s, v) => {
@@ -859,6 +906,9 @@ impl Ui {
             Hit::TradeGood(id, g) => { self.sub_mode = Some(57); self.actions.push([1027, id, g]); }
             // ButtonBuySell 1 / 2: BuyGoods 1024 / SellGoods 1025, one lot (Shift: five), v = trading_current_goods
             Hit::Trade(a, g) => self.actions.push([a, self.shift as i32, g]),
+            // ButtonExtendedFeaturesFunction(good), a stockpile / armoury good: previousTradePanel = -10 (the trading
+            // panel's back arrow then goes to the post), SelectBuildingType (1047, market 26, good); the engine opens 57
+            Hit::Stored(g) => { self.prev_trade = 0; self.actions.push([1047, 26, g]); }
             Hit::Delete(id) => self.delete = Some(id),
             Hit::Flag(_) if self.paused => {} // placeBuildingInteraction: nothing while paused
             Hit::Flag(t) => self.hold_flag(t),
@@ -942,13 +992,26 @@ impl Ui {
         let bg = self.pr(o, 0.0, 0.0, 800.0, 155.0);
         self.img(out, "UI-HUD 006", bg, white);
         self.hits.extend([(pad, Hit::Panel), (bg, Hit::Panel)]);
-        // ToggleControlGroups (519, 11, 35×35): HUD_ControlGroups.ToggleMenu
-        self.button(out, self.pr(o, 519.0, 11.0, 35.0, 35.0), "Control_Group", "Control_Group_Highlight", self.cg, cursor, Some(Hit::Cg(9, 0)));
-        // StanceTabs: StackPanel at (0, 5) of 46×65, 40×46 (+18), 43×50 (+14)
-        for (k, (x, y, w, h, s1, s2)) in [(0.0, 5.0, 46.0, 65.0, "I001", "I002"), (46.0, 23.0, 40.0, 46.0, "I004", "I005"),
-            (86.0, 19.0, 43.0, 50.0, "I007", "I008")].into_iter().enumerate() {
+        // the button under the cursor's rollover (ButtonTroopPanelMouseEnter): (TEXT_BUBBLE_HELP_TEXT key, its
+        // TEXT_TROOP_HELP line, siege build index for the gold); lookUpText(section, v) is key v + 1
+        let mut tip: Option<(String, Option<String>, Option<usize>)> = None;
+        let bub = |v: i32| format!("TEXT_BUBBLE_HELP_TEXT_{:03}", v + 1);
+        let help = |v: i32| Some(format!("TEXT_TROOP_HELP_{:03}", v + 1));
+        // ToggleControlGroups (519, 11, 35×35): HUD_ControlGroups.ToggleMenu; rollover TEXT_NEW_TEXT2 149
+        let p = self.pr(o, 519.0, 11.0, 35.0, 35.0);
+        if Self::inside(p, cursor) { tip = Some(("TEXT_NEW_TEXT2_150".into(), None, None)); }
+        self.button(out, p, "Control_Group", "Control_Group_Highlight", self.cg, cursor, Some(Hit::Cg(9, 0)));
+        // StanceTabs: StackPanel at (0, 5) of 46×65, 40×46 (+18), 43×50 (+14). BTN_RADIO_Image: Sprite1, Sprite2 under
+        // the cursor, Sprite3 (the white frame) checked = the selection's troops_show_stance (FatControler: 0 Guard,
+        // 1 Defensive, 2 Aggressive; also after the R / T / Y keys and a new selection). Rollover BHELP_TEXT_STANCE_*
+        // 287..289 over TEXT_TROOP_HELP 1..3
+        for (k, (x, y, w, h, s)) in [(0.0, 5.0, 46.0, 65.0, 1), (46.0, 23.0, 40.0, 46.0, 4), (86.0, 19.0, 43.0, 50.0, 7)].into_iter().enumerate() {
             let p = self.pr(o, x, y, w, h);
-            self.button(out, p, &format!("UI-Buttons {s1}"), &format!("UI-Buttons {s2}"), self.stance == Some(k), cursor, Some(Hit::Stance(k)));
+            let hover = Self::inside(p, cursor);
+            let s = if st.stance as usize == k { s + 2 } else if hover { s + 1 } else { s };
+            self.img_fit(out, &format!("UI-Buttons I{s:03}"), p, white);
+            self.hits.push((p, Hit::Stance(k)));
+            if hover { tip = Some((bub(287 + k as i32), help(1 + k as i32), None)); }
         }
         // UnitControls (130×88 grid, bottom-left): two rows of three slots (buttons centred in their margins) and a
         // Back arrow. Normal: Disband (troops_show_disband), Stop, Patrol / PatrolActive, Build siege kit
@@ -956,32 +1019,42 @@ impl Ui {
         // Arab ballista as troops_show_make_* allow, EngBuild_* 1014..1018 / 1060 (the next map click places the tent)
         const SLOT: [(f32, f32, f32); 6] = [(6.0, 4.0, 37.0), (47.0, 4.0, 37.0), (87.0, 4.0, 36.0), (6.0, 44.0, 37.0), (46.5, 44.0, 36.0), (87.0, 44.0, 37.0)];
         let gy = 155.0 - 88.0;
+        // (true when the cursor is on it: its rollover)
         let slot = |ui: &mut Self, out: &mut Vec<HudTri>, k: usize, j: (u32, u32), hit: Hit| {
             let (x, y, w) = SLOT[k];
             let p = ui.pr(o, x, gy + y, w, 37.0);
             ui.button(out, p, &format!("UI-Buttons J{:03}", j.0), &format!("UI-Buttons J{:03}", j.1), false, cursor, Some(hit));
+            Self::inside(p, cursor)
         };
         if self.engi {
-            for (k, j, a) in [(0, 31, 1014), (1, 34, 1015), (2, 37, 1016), (3, 40, 1018), (4, 43, 1017), (5, 46, 1060)] {
-                if st.siege[[1, 2, 3, 4, 5, 6][k]] > 0 { slot(self, out, k, (j, j + 1), Hit::Act(a, 0, 0)); }
+            // rollover: TEXT_SCN_ACTION7..11 / BHELP_TEXT_ARAB_BALLISTA and getStructureCosts(80..84, 54)'s gold
+            for (k, j, a, v) in [(0, 31, 1014, 134), (1, 34, 1015, 135), (2, 37, 1016, 136), (3, 40, 1018, 137), (4, 43, 1017, 138), (5, 46, 1060, 322)] {
+                if st.siege[[1, 2, 3, 4, 5, 6][k]] > 0 && slot(self, out, k, (j, j + 1), Hit::Act(a, 0, 0)) { tip = Some((bub(v), None, Some(k))); }
             }
             let p = self.pr(o, 91.0 + (89.0 - 15.0) / 2.0, gy + (85.0 - 17.0) / 2.0, 15.0, 17.0);
+            if Self::inside(p, cursor) { tip = Some((bub(292), None, None)); } // UnitBack: BHELP_TEXT_BUILD_BACK
             self.button(out, p, "UI-Buttons J028", "UI-Buttons J029", false, cursor, Some(Hit::Engi(false)));
         } else {
-            if st.troops_show_disband != 0 { slot(self, out, 0, (4, 5), Hit::Order(0)); }
-            slot(self, out, 1, (10, 11), Hit::Order(1));
-            slot(self, out, 2, if st.patrol_mode != 0 { (3, 2) } else { (1, 2) }, Hit::Order(2));
-            if st.siege[0] > 0 { slot(self, out, 4, (13, 14), Hit::Engi(true)); }
+            // rollovers: Disband TEXT_SCN_EVENT_CONDITION30 / help 4, Stop BHELP_TEXT_STOP / 5, Patrol CONDITION29 / 6,
+            // Build BHELP_TEXT_BUILD / 8. ponytail: UnitPatrolActive has no case in the switch (the original shows the
+            // last name, one line); we show Patrol's name on one line
+            if st.troops_show_disband != 0 && slot(self, out, 0, (4, 5), Hit::Order(0)) { tip = Some((bub(200), help(4), None)); }
+            if slot(self, out, 1, (10, 11), Hit::Order(1)) { tip = Some((bub(290), help(5), None)); }
+            if slot(self, out, 2, if st.patrol_mode != 0 { (3, 2) } else { (1, 2) }, Hit::Order(2)) {
+                tip = Some((bub(199), if st.patrol_mode != 0 { None } else { help(6) }, None));
+            }
+            if st.siege[0] > 0 && slot(self, out, 4, (13, 14), Hit::Engi(true)) { tip = Some((bub(291), help(8), None)); }
             // ShownAttackHereOrder: slot 3 is pour oil (1), tunnel here (2) or attack here (the rocks left for 3), all
             // Troops_AttackHere 1012; ShowAmmoOrders: reload (AmmoRecharge 1041) in slot 4, launch cow (Troops_Cow 1013,
-            // 1..249 cows, their count right-aligned) in slot 5
+            // 1..249 cows, their count right-aligned) in slot 5. Rollovers: pour oil CONDITION28 / 11, tunnel
+            // CONDITION31 / 12, attack here CONDITION32 / 7, reload BHELP_TEXT_AMMO / 9, cow CONDITION33 / 10
             let tl = |k: usize| (SLOT[k].0, gy + SLOT[k].1);
             match st.attack_here {
                 0 => {}
-                1 => slot(self, out, 3, (19, 20), Hit::Act(1012, 0, 0)),
-                2 => slot(self, out, 3, (22, 23), Hit::Act(1012, 0, 0)),
+                1 => if slot(self, out, 3, (19, 20), Hit::Act(1012, 0, 0)) { tip = Some((bub(198), help(11), None)); },
+                2 => if slot(self, out, 3, (22, 23), Hit::Act(1012, 0, 0)) { tip = Some((bub(201), help(12), None)); },
                 _ => {
-                    slot(self, out, 3, (16, 17), Hit::Act(1012, 0, 0));
+                    if slot(self, out, 3, (16, 17), Hit::Act(1012, 0, 0)) { tip = Some((bub(202), help(7), None)); }
                     if st.attack_here == 3 {
                         let t = if st.rocks == 255 { "250+".to_string() } else { st.rocks.to_string() };
                         let (x, y) = tl(3);
@@ -989,9 +1062,9 @@ impl Ui {
                     }
                 }
             }
-            if st.get_ammo > 0 { slot(self, out, 4, (25, 26), Hit::Act(1041, 0, 0)); }
+            if st.get_ammo > 0 && slot(self, out, 4, (25, 26), Hit::Act(1041, 0, 0)) { tip = Some((bub(308), help(9), None)); }
             if (1..250).contains(&st.cows) {
-                slot(self, out, 5, (7, 8), Hit::Act(1013, 0, 0));
+                if slot(self, out, 5, (7, 8), Hit::Act(1013, 0, 0)) { tip = Some((bub(203), help(10), None)); }
                 let (x, y) = tl(5);
                 self.label(out, &st.cows.to_string(), o, x + 35.5, y, 16.0, 1.0, BLACK);
             }
@@ -1004,12 +1077,18 @@ impl Ui {
                 // LeftClickSelectedTroopCommand: Troops_DeSelectExceptType (1022) keeps only this type; a right click
                 // drops it (`rclick`)
                 let p = self.pr(o, 142.0 + (408.0 - 45.0) / 2.0 - 181.0 + x, 33.0 + 17.0 - 13.0, 45.0, 86.0);
+                if Self::inside(p, cursor) { tip = tooltip::troop_pick_key(t, st.lord_type).map(|k| (k, None, None)); }
                 self.button(out, p, &s1, &s2, false, cursor, Some(Hit::Act(1022, 0, t)));
             }
             // TroopSelectionNumbers 820×30 at (132, bottom 8): 64 px centred TextBlocks, 22 px #DDDDDD, drop shadow
             let asc = self.font.horizontal_line_metrics(22.0).map_or(17.6, |m| m.ascent);
             let [cx, cy] = self.br(o[0] + 132.0 + x + 32.0, o[1] + 155.0 - 8.0 - 30.0 + asc);
             self.text_sh(out, &n.to_string(), cx, cy, 22.0, 0.5, [0xdd as f32 / 255.0, 0xdd as f32 / 255.0, 0xdd as f32 / 255.0, 1.0]);
+        }
+        // the rollover (Panel.ZIndex 1) over the panel's buttons, shown while the cursor is on one (MouseEnter / Leave)
+        if let Some((name, help, siege)) = tip {
+            let t = tooltip::TroopTip { name: self.text_of(&name), help: help.map(|k| self.text_of(&k)), gold: siege.map(|k| (st.siege_gold[k], st.resources[15])) };
+            self.draw_troop_tip(out, o, &t);
         }
     }
 
@@ -1050,8 +1129,8 @@ impl Ui {
                 let arab = matches!(st.lord_type, 1 | 2 | 6 | 7);
                 self.one_recruit(st, out, o, &MONK, if arab { "TEXT_NEW_CTEXT_259" } else { "TEXT_IN_CATHEDRAL_002" }, cursor);
             }
-            11 => self.goods_row(st, out, o, &[2, 3, 4, 6, 7, 9, 16, 14], 150.0),
-            12 => self.goods_row(st, out, o, &[17, 18, 19, 20, 21, 22, 23, 24], 150.0),
+            11 => self.goods_row(st, out, o, &STOCKPILE, cursor),
+            12 => self.goods_row(st, out, o, &ARMOURY, cursor),
             25 | 53..=57 => self.trade(st, out, o, cursor),
             3 => self.inn(st, out, o),
             13..=15 => self.workshop(st, out, o, cursor),
@@ -1069,6 +1148,7 @@ impl Ui {
             45 => self.outpost(st, out, o, cursor),
             _ => {}
         }
+        self.market_button(st, out, o, cursor); // granary / stockpile / armoury
         // ShowInfoPanel: BuildingLine3Text, 18 px wrapped in 380×60 at (140, bottom 40)
         if let Some(t) = self.info_text(st, sub, ty) {
             let w = if st.sassanid.is_some() { 280.0 } else { 380.0 }; // ours: room for the Sassanid recruit button
@@ -1083,10 +1163,10 @@ impl Ui {
         // ShowRepairPanel (GetBuildingShowRepair: towers, gatehouses): Repair (RepairBuilding 1002) + the HP bar
         if plain && sub != 53 && matches!(ty, 45..=48 | 74..=78) { self.repair(st, out, o, cursor); }
         // Delete (ours: the original panels have none, only the SideTabs demolish tool): that tool's sprite in the
-        // ZZZ / help column. Not for the keep or the trading post's pages. The stockpile / armoury goods row (x 150..540,
-        // y 60..112) fills that column: there above the icons, clear of the 8th good's count.
+        // ZZZ / help column (`delete_at`). Not for the keep or the trading post's pages.
         if plain && !matches!(sub, 2 | 25 | 53..=57) {
-            let p = self.pr(o, 511.0, delete_y(sub), 30.0, 32.0);
+            let [x, y] = delete_at(sub, got_market_vis(st));
+            let p = self.pr(o, x, y, 30.0, 32.0);
             if Self::inside(p, cursor) { self.panel_tip = Some(self.text_of("TEXT_BUBBLE_HELP_TEXT_146")); }
             self.button(out, p, "UI-Buttons A041", "UI-Buttons A042", false, cursor, Some(Hit::Delete(id)));
         }
@@ -1571,14 +1651,32 @@ impl Ui {
         self.hits.push(([b[0], b[1], lx + lw * s, b[3]], Hit::Confirm(2)));
     }
 
-    /// Stockpile / armoury / granary contents (read-only): goods-bar icons with their counts from panel-local x.
-    fn goods_row(&mut self, st: &HudState, out: &mut Vec<HudTri>, o: [f32; 2], goods: &[usize], x0: f32) {
-        for (k, &g) in goods.iter().enumerate() {
-            let Some(icon) = self.goods.iter().find(|e| e.0 == g).map(|e| e.3.clone()) else { continue };
-            let x = x0 + 50.0 * k as f32;
-            self.img_fit(out, &icon, self.pr(o, x, 60.0, 40.0, 40.0), [1.0; 4]);
-            self.label(out, &st.resources[g].to_string(), o, x + 20.0, 102.0, 18.0, 0.5, BLACK);
+    /// HUD_Buildings.xaml StockpilePanel / ArmouryPanel: a 50 px wide BTN_BuildingNoFade per good (bottom 52, height
+    /// by the sprite's aspect), its AllStoredGoods count under it (22 px, bottom 16). A click is
+    /// ButtonExtendedFeaturesFunction(good): SelectBuildingType (1047, 26 = market, good), which opens the trading
+    /// panel (57) on that good at the player's first market and does nothing without one (DLL_GameAction 0x417).
+    /// IsEnabled = AllStoredGoodsVisible (the map trades it); a disabled one looks the same (DisabledOpacity 1).
+    fn goods_row(&mut self, st: &HudState, out: &mut Vec<HudTri>, o: [f32; 2], goods: &[Stored], cursor: [f32; 2]) {
+        for &(g, s1, s2, x, cx) in goods {
+            let (k1, k2) = (format!("UISprites I{s1:03}"), format!("UISprites I{s2:03}"));
+            let h = self.sprite(&k1).map_or(50.0, |(_, r, _)| 50.0 * r[3] / r[2]);
+            let on = st.trade_buy_n[g] >= 0;
+            self.button(out, self.pr(o, x, 170.0 - 52.0 - h, 50.0, h), &k1, &k2, false, cursor, on.then_some(Hit::Stored(g as i32)));
+            self.label(out, &st.resources[g].to_string(), o, cx, 170.0 - 16.0 - 28.0, 22.0, 0.5, BLACK);
         }
+    }
+
+    /// The granary / stockpile / armoury's market button (J008, hover J009): ButtonNewTradeType 1 / 2 / 3, that
+    /// category's trading page (54..56), with GotoToTradeFood / Raw / Weapons' rollover (TEXT_IN_TRADEPOST 2..4).
+    /// Granary 40×40 at (505, bottom 40), the others 50×50 at (490, bottom 90). Shown while GotMarketVis: FatControler
+    /// wants a market (gotMarket & 1) and a map that doesn't trade every good (yes, only then). ponytail: ShowAllHudVis
+    /// (the goods popup's Trading toggle, not ported) is always on.
+    fn market_button(&mut self, st: &HudState, out: &mut Vec<HudTri>, o: [f32; 2], cursor: [f32; 2]) {
+        if !got_market_vis(st) { return; }
+        let (n, p) = match st.app_sub_mode { 4 => (1, self.pr(o, 505.0, 90.0, 40.0, 40.0)), 11 => (2, self.pr(o, 490.0, 30.0, 50.0, 50.0)),
+            12 => (3, self.pr(o, 490.0, 30.0, 50.0, 50.0)), _ => return };
+        if Self::inside(p, cursor) { self.panel_tip = Some(self.text_of(&format!("TEXT_IN_TRADEPOST_{:03}", n + 2))); }
+        self.button(out, p, "UISprites J008", "UISprites J009", false, cursor, Some(Hit::TradeType(n)));
     }
 
     /// The trading post (HUD_Buildings.xaml, 800×170): 25 = TradepostPanel (food / resources / weapons / prices), 54..56 =
@@ -1852,7 +1950,7 @@ impl Ui {
     /// TextWrapping=Wrap at `max` design px.
     fn wrap(&mut self, s: &str, size: f32, max: f32) -> Vec<String> {
         let mut lines: Vec<String> = vec![];
-        for w in s.split_whitespace() {
+        for w in crate::lang::tr(s).split_whitespace() {
             let joined = lines.last().map(|l| format!("{l} {w}"));
             match joined {
                 Some(j) if self.tw(&j, size) <= max => *lines.last_mut().unwrap() = j,
@@ -2592,6 +2690,7 @@ fn troop_orders_and_recruit_amounts() {
 /// auto-trade view (open, slider, leaving applies it), the trade error line from the action's result, the briefing tab.
 #[test]
 fn building_panel_buttons() {
+    let _g = ACTION_RET_TESTS.lock().unwrap(); // serializes with engineer_tent_is_the_build_tool (the shared ACTION_RET serial)
     let Some(mut u) = Ui::load(&crate::cache_dir().join("ui")) else { return };
     let press = |u: &mut Ui, st: &HudState, want: Hit| -> Vec<[i32; 3]> {
         u.draw(st, 1684.0, 784.0, [0.0; 2], 0, None);
@@ -2648,6 +2747,7 @@ fn building_panel_buttons() {
 /// click, the sim's -50) lets it go.
 #[test]
 fn engineer_tent_is_the_build_tool() {
+    let _g = ACTION_RET_TESTS.lock().unwrap(); // serializes with building_panel_buttons (the shared ACTION_RET serial)
     let Some(mut u) = Ui::load(&crate::cache_dir().join("ui")) else { return };
     let st = HudState { app_mode: 14, app_sub_mode: 61, ..HudState::default() };
     let ret = |u: &mut Ui, a: i32, r: i32| {
@@ -2667,16 +2767,55 @@ fn engineer_tent_is_the_build_tool() {
     assert_eq!(u.selected_mapper(), Some(m), "a build hotkey replaces the tent");
 }
 
-/// Our building panel's Delete button: y in the panel, above the goods row on the stockpile (11) / armoury (12).
-fn delete_y(sub: i32) -> f32 { if matches!(sub, 11 | 12) { 22.0 } else { 88.0 } }
+/// FatControler's GotMarketVis (ShowAllHudVis on): a market (gotMarket & 1) and some good the map doesn't trade
+/// (AllStoredGoodsVisible = trade_buy_amounts >= 0; pitch counts as traded when 7 or 8 is).
+fn got_market_vis(st: &HudState) -> bool {
+    let t = |g: usize| st.trade_buy_n[g] >= 0;
+    let all = [2, 3, 4, 6, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24].into_iter().all(t) && (t(7) || t(8));
+    st.got_market & 1 != 0 && !all
+}
 
-/// The Delete button clears the stockpile / armoury goods row (8 goods from x 150, 50 apart, icon 40 + count to y 112).
+/// Our building panel's Delete button: its top-left in the panel. The stockpile (11) / armoury (12) goods end at x 489
+/// and their market button sits above it (y 30..80); the granary's (4, x 505.., y 90..130) puts it left of that, under
+/// the rations face.
+fn delete_at(sub: i32, market: bool) -> [f32; 2] { if sub == 4 && market { [468.0, 94.0] } else { [511.0, 88.0] } }
+
+/// A stockpile / armoury good is a button: SelectBuildingType (1047, 26, good), the trading panel's back arrow then
+/// going to the post; a good the map doesn't trade has none. With a market and an untraded good the granary /
+/// stockpile / armoury show the market button (ButtonNewTradeType 1 / 2 / 3 → 54..56). Delete overlaps none of them.
 #[test]
-fn delete_clears_goods_row() {
-    let last = [150.0 + 50.0 * 7.0, 60.0, 150.0 + 50.0 * 7.0 + 40.0, 112.0];
-    for sub in [11, 12] {
-        let d = [511.0, delete_y(sub), 541.0, delete_y(sub) + 32.0];
-        assert!(d[3] <= last[1] || d[1] >= last[3] || d[2] <= last[0] || d[0] >= last[2], "sub {sub}: Delete over the 8th good");
+fn stored_goods_open_the_market() {
+    let Some(mut u) = Ui::load(&crate::cache_dir().join("ui")) else { return };
+    let mut st = HudState { app_mode: 16, in_structure: 7, ..Default::default() };
+    let draw = |u: &mut Ui, st: &HudState| { u.draw(st, 1684.0, 784.0, [0.0; 2], 0, None); u.hits.clone() };
+    let at = |hits: &[([f32; 4], Hit)], want: Hit| hits.iter().rev().find(|(_, h)| *h == want).map(|e| e.0);
+    let overlap = |a: [f32; 4], b: [f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    for (sub, goods) in [(11, &STOCKPILE), (12, &ARMOURY)] {
+        st.app_sub_mode = sub;
+        let hits = draw(&mut u, &st);
+        for &(g, ..) in goods.iter() {
+            let p = at(&hits, Hit::Stored(g as i32)).unwrap_or_else(|| panic!("sub {sub}: good {g} not a button"));
+            (u.prev_trade, u.actions) = (2, vec![]);
+            assert!(u.click([(p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0]));
+            assert_eq!((u.actions.clone(), u.prev_trade), (vec![[1047, 26, g as i32]], 0), "sub {sub}: good {g}");
+        }
+        assert!(at(&hits, Hit::TradeType(sub - 9)).is_none(), "no market: no market button");
+    }
+    st.got_market = 1;
+    assert!(at(&draw(&mut u, &st), Hit::TradeType(3)).is_none(), "every good traded: no market button (GotMarketVis)");
+    st.trade_buy_n[24] = -1; // the map doesn't trade armour
+    let hits = draw(&mut u, &st);
+    assert!(at(&hits, Hit::Stored(24)).is_none(), "untraded: disabled");
+    for (sub, n) in [(4, 1), (11, 2), (12, 3)] {
+        st.app_sub_mode = sub;
+        let hits = draw(&mut u, &st);
+        let p = at(&hits, Hit::TradeType(n)).unwrap_or_else(|| panic!("sub {sub}: no market button"));
+        let d = at(&hits, Hit::Delete(7)).expect("no Delete");
+        for (q, h) in &hits {
+            if matches!(h, Hit::Stored(_) | Hit::TradeType(_) | Hit::Act(1005, ..) | Hit::Help(_)) { assert!(!overlap(d, *q), "sub {sub}: Delete over {h:?}"); }
+        }
+        u.click([(p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0]);
+        assert_eq!((u.sub_mode.take(), u.prev_trade), (Some(53 + n), n), "sub {sub}");
     }
 }
 
