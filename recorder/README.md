@@ -99,6 +99,11 @@ n × { i16 type_id, u32 crc }
 - `dump` prints engine tick, µs, RNG / units / buildings CRCs on its per-100-tick lines, a cost
   summary (median / p90 / max µs) and which ids ever changed. `-s <tick>` lists every hash of one tick.
 
+**Raw section bytes** (`SHC_REC_BYTES`): blob 4 of a RunTick, `n × {i16 type_id, u32 size, bytes}` of the
+requested sections every tick (`SHC_REC_BYTES=1013` = the buildings, comma-separated for more, `all` for every
+section). This is the byte-level reference the state CRCs can't give (multi-field divergences); `crcdiff` diffs
+it with `BYTEDIFF_SHOW=n`. Large sections make big logs: dump only what a divergence needs, over a short game.
+
 ## ABI notes
 - Built against game V2.8.2, where `DLL_RunTick` has `bool troopModeMode` after `SH1RtsControls`. If an update changes a signature, re-decompile `EngineInterface` and diff the `static extern` lines.
 - x64 Windows has one calling convention, so `extern "C"` matches.

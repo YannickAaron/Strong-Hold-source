@@ -13,7 +13,7 @@ pub struct Ost { pub data: [i32; 5], pub added: u32, pub removed: u32 }
 /// Slot ids (Enums.eOnScreenText).
 const FEEDBACK_1: usize = 4;
 const STARTING_GOODS: usize = 12;
-const KEEP_MESSAGE: usize = 20;
+pub(crate) const KEEP_MESSAGE: usize = 20; // 1 = "place a keep" (Free Build, no keep yet), 2 = keep destroyed
 const WHO_OWNS: usize = 21;
 const WIN_TIMER: usize = 26;
 const TIMETODEFEAT: usize = 27;

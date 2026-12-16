@@ -383,8 +383,11 @@ const KEEPS_MENU: i32 = 343;
 /// drawn as BTN_Building's SpriteLocked (Sprite1 at BuildingButtonDisabledOpacity 0.5), without hover or click. The
 /// Keeps sub-menu is locked although the engine allows it: SetupNewBuildScreen enables buildButtons[80] only in the
 /// map editor (IsMapEditorMode), which draws its own buttons (editor.rs); a keep placed in a game moves the keep.
+/// Exception (our fix): Free Build without a keep asks you to "place a keep to site your castle" (KEEP_MESSAGE
+/// value 1) and must be able to — the sub-menu and its keep tools open then, and lock again once a keep stands.
 fn mapper_on(mapper: i32, st: &HudState) -> bool {
-    mapper != KEEPS_MENU && (mapper <= 0 || st.available.get(mapper as usize).copied().unwrap_or(true))
+    let keeps = mapper != KEEPS_MENU || (st.lords.free_build && st.ev.ost[ost::KEEP_MESSAGE].data[0] == 1);
+    keeps && (mapper <= 0 || st.available.get(mapper as usize).copied().unwrap_or(true))
 }
 
 /// Opaque white 4×2 texels at (0, 0) of the font atlas for solid fills: `Ui::fill` samples uv (1, 1) / FONT_PX, the
@@ -2908,6 +2911,23 @@ fn keeps_row_unreachable() {
             .filter(|b| b.screen == 0 && b.mapper != 0x27 || submenu(&b.name) == Some(0)).map(|b| b.name.as_str()).collect();
         assert!(open.is_empty(), "screen {screen} reaches the Keeps row: {open:?}");
     }
+}
+
+/// Free Build without a keep opens the Keeps sub-menu while it asks you to "place a keep to site your castle"
+/// (KEEP_MESSAGE value 1), so the first keep can go down; it stays locked in Skirmish, in the map editor, and once a
+/// keep stands (the keep-destroyed prompt, value 2, does not open it: a moved keep would wreck the castle).
+#[test]
+fn keeps_open_to_place_first_keep() {
+    let mut st = HudState::default();
+    assert!(!mapper_on(KEEPS_MENU, &st), "locked without Free Build");
+    st.lords.free_build = true;
+    assert!(!mapper_on(KEEPS_MENU, &st), "still locked without the keep prompt");
+    st.ev.ost[ost::KEEP_MESSAGE].data[0] = 1;
+    assert!(mapper_on(KEEPS_MENU, &st), "Free Build + place-a-keep opens the keeps");
+    st.ev.ost[ost::KEEP_MESSAGE].data[0] = 2;
+    assert!(!mapper_on(KEEPS_MENU, &st), "keep-destroyed does not open it");
+    st.lords.free_build = false;
+    assert!(!mapper_on(KEEPS_MENU, &st), "Skirmish stays locked");
 }
 
 /// A new skirmish (Crater Lake, 1 AI) offers DE's build buttons: the engine allows the keeps and their sub-menu

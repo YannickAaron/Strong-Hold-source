@@ -10,6 +10,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 pub const APP: &str = "3024040";
 /// Build 24816905 (V2.8.2, 2026-10-17): the build extract/data/crusaderde.delta was made from.
 pub const DEPOTS: [(&str, &str); 2] = [("3024041", "5418660808748515994"), ("3024042", "8845825763831995554")];
+/// The German language depot (German `Assets/Text/crusader.txt` + `Assets/GUI/Speech`), V2.8.2: used instead of the
+/// English 3024042 when the app's language is German.
+pub const GERMAN: (&str, &str) = ("3024043", "2394700362195335195");
 pub const STORE: &str = "https://store.steampowered.com/app/3024040/";
 
 #[derive(Debug, PartialEq)]
@@ -47,6 +50,12 @@ impl Fail {
     }
 }
 
+/// The depots for `language` (Steam language name): German swaps the English depot for the German one (which holds
+/// the German text and speech); every other language keeps the shared + English depots.
+fn deps(language: &str) -> Vec<(&'static str, &'static str)> {
+    if language.eq_ignore_ascii_case("german") { vec![DEPOTS[0], GERMAN] } else { DEPOTS.to_vec() }
+}
+
 pub enum Login { Qr, Password(String) }
 
 pub struct Download { child: Child, stdin: Option<ChildStdin>, pub rx: Receiver<Ev> }
@@ -61,15 +70,16 @@ pub fn tool() -> PathBuf {
 
 impl Download {
     /// `pinned`: the build we support (`DEPOTS`' manifests); false = Steam's current one. `language`: the Steam
-    /// language name DepotDownloader's `-language` takes (default "english": only language-specific files, e.g. the
-    /// German `Assets/Text/crusader.txt`, are that language; the game has English voice only).
+    /// language name (`lang::steam`): German swaps the English depot 3024042 for the German 3024043, which holds the
+    /// German `Assets/Text/crusader.txt` and the German speech (`Assets/GUI/Speech`); the shared depot carries the
+    /// English speech. Other languages keep the English depot (their texts just aren't downloaded).
     pub fn start(dir: &Path, filelist: &Path, login: Login, pinned: bool, language: &str) -> std::io::Result<Download> {
         std::fs::create_dir_all(dir)?;
+        let deps = deps(language);
         let mut c = Command::new(tool());
-        c.args(["-app", APP, "-os", "windows", "-osarch", "64", "-max-downloads", "8", "-depot"]).args(DEPOTS.map(|d| d.0));
-        if pinned { c.arg("-manifest").args(DEPOTS.map(|d| d.1)); }
+        c.args(["-app", APP, "-os", "windows", "-osarch", "64", "-max-downloads", "8", "-depot"]).args(deps.iter().map(|d| d.0));
+        if pinned { c.arg("-manifest").args(deps.iter().map(|d| d.1)); }
         c.arg("-dir").arg(dir).arg("-filelist").arg(filelist);
-        if !language.is_empty() && !language.eq_ignore_ascii_case("english") { c.arg("-language").arg(language); }
         match &login { Login::Qr => { c.arg("-qr"); } Login::Password(u) => { c.args(["-username", u]); } }
         let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (tx, rx) = channel();
@@ -163,6 +173,13 @@ fn classify(lines: &[String]) -> Result<(), Fail> {
     if has("Total downloaded:") && !has("was not completely downloaded") { return Ok(()); }
     let last = lines.iter().rev().find(|l| !l.trim().is_empty() && !l.contains('█')).cloned().unwrap_or_else(|| "no output".into());
     Err(Fail::Other(last))
+}
+
+#[test]
+fn german_swaps_the_english_depot() {
+    assert_eq!(deps("english"), vec![("3024041", "5418660808748515994"), ("3024042", "8845825763831995554")]);
+    assert_eq!(deps("german"), vec![("3024041", "5418660808748515994"), ("3024043", "2394700362195335195")]);
+    assert_eq!(deps("GERMAN"), deps("german"));
 }
 
 #[test]

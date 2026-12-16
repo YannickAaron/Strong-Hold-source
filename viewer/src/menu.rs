@@ -1864,7 +1864,11 @@ impl Menu {
                 self.label(ui, out, crate::lang::name(&l), 546.0, y + 16.0, 16.0, 0.0, [0.905, 0.73, 0.402, 1.0]);
                 self.hits.push((p, Act::Language));
                 // the game's texts stay in the install's language without a crusader.txt in this one (lang.rs)
-                if !crate::lang::has_texts(&l) { self.para(ui, out, "Game texts need the game in this language (Steam).", 374.0, y + 40.0, 350.0, 14.0, BLACK); }
+                if !crate::lang::has_texts(&l) {
+                    self.para(ui, out, "The game's texts for this language aren't downloaded.", 374.0, y + 40.0, 350.0, 14.0, BLACK);
+                    // ours: the game-file download picks the language's depot (text + speech) — Steam login needed
+                    self.button(ui, out, crate::lang::tr("Download the game files in this language"), 374.0, y + 66.0, 350.0, 30.0, Act::GameFiles, cursor);
+                }
                 let name = coa::player_name();
                 let p = self.r(398.5, 108.5, 300.0, 35.0);
                 widget(out, |o| Ui::text_field(o, p, op.typing, self.s));

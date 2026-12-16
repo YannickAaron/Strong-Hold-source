@@ -45,6 +45,9 @@ struct State {
     /// Index into `secs` of the engine tick counter (section 1046), if present.
     tick_sec: Option<usize>,
     full: bool,
+    /// SHC_REC_BYTES: section type-ids whose raw bytes are dumped every tick as RunTick blob 4 (empty = none;
+    /// -1 = all sections). For byte-level diffs the state CRCs can't resolve.
+    bytes: Vec<i16>,
 }
 
 /// Sections hashed every tick: the classic-size / object arrays (type id < 3000) up to 3 MB,
@@ -99,6 +102,17 @@ fn hash_state(s: &State, tick: u32, r: &mut Rec) {
     }
     b[4..8].copy_from_slice(&(t0.elapsed().as_micros() as u32).to_le_bytes());
     r.blob(&b);
+    // SHC_REC_BYTES: blob 4, the raw bytes of the requested sections (or all): n × {i16 type_id, u32 size, bytes}
+    // — the byte-level reference the state CRCs can't give (multi-field divergences).
+    if !s.bytes.is_empty() {
+        let mut b = Vec::new();
+        for sec in s.secs.iter().filter(|x| s.bytes.contains(&-1) || s.bytes.contains(&x.type_id)) {
+            b.extend_from_slice(&sec.type_id.to_le_bytes());
+            b.extend_from_slice(&sec.size.to_le_bytes());
+            b.extend_from_slice(unsafe { slice::from_raw_parts(sec.addr as *const u8, sec.size as usize) });
+        }
+        r.blob(&b);
+    }
 }
 static STATE: OnceLock<State> = OnceLock::new();
 
@@ -172,7 +186,8 @@ fn state() -> &'static State {
             let secs = secs.clone();
             std::thread::spawn(move || log::writer_loop(f, CALLS, secs, rx));
         }
-        State { procs, tx, secs, tick_sec, full: std::env::var_os("SHC_REC_FULL").is_some_and(|v| v == "1") }
+        State { procs, tx, secs, tick_sec, full: std::env::var_os("SHC_REC_FULL").is_some_and(|v| v == "1"),
+            bytes: std::env::var("SHC_REC_BYTES").map(|v| if v == "all" { vec![-1] } else { v.split(',').filter_map(|x| x.parse().ok()).collect() }).unwrap_or_default() }
     })
 }
 
