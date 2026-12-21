@@ -5,9 +5,10 @@
 //! with an exec tick, every peer runs the same chores at the same tick in id order, and the original's own sync check
 //! (FUN_180021ff0, `mp::sync_check`) compares the peers. Around it everything is ours (modern, not wire-compatible):
 //! - Lockstep: each peer promises "every chore of mine with exec ≤ P is sent" (`Turn.through`). A peer runs the RunTick
-//!   at tick T only when every other player's P ≥ T + 2: each chore that can run by T + 1 is then in its inbox before
-//!   the parse at the end of RunTick T (FUN_180023ee0 counts exec ≤ tick as late).
-//! - Adaptive input delay: exec = tick + delay, the delay from the measured round trips (≥ 3 ticks; 4 on a LAN). It
+//!   at tick T only when every other player's P ≥ T + 1: each chore that can run by T + 1 is then in its inbox before
+//!   the parse at the end of RunTick T, which files it for the next RunTick (FUN_180023ee0 counts exec ≤ tick as late
+//!   there, the tick already stepped, but a chore due at T + 1 still runs at T + 1: only exec ≤ T is late, `before`).
+//! - Adaptive input delay: exec = tick + delay, the delay from the measured round trips (≥ 2 ticks; 4 on a LAN). It
 //!   may shrink because a new chore never gets an exec tick below the last promise (`mp::set_timing_min`).
 //! - Hold + state transfer: the host stops everyone before a tick and sends the peers that need it the 4 KB pages of
 //!   its engine memory that differ from theirs (page hashes first, lz4). Used for: resync after a desync, a player
@@ -25,11 +26,11 @@ use std::time::{Duration, Instant};
 
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
-const VERSION: u32 = 9; // 7: custom lords (Lobby.customs, Human.missing, Msg::Have); 8: Extended rules (Lobby.extended, one more memory page); 9: Lobby.competitive, custom maps (map_sum, MapFile)
+const VERSION: u32 = 10; // 7: custom lords (Lobby.customs, Human.missing, Msg::Have); 8: Extended rules (Lobby.extended, one more memory page); 9: Lobby.competitive, custom maps (map_sum, MapFile); 10: the gate at T + 1 (MIN_DELAY 2)
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
-/// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 2 with P = tick + delay − 1.
-pub const MIN_DELAY: i32 = 3;
+/// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.
+pub const MIN_DELAY: i32 = 2;
 pub const MAX_DELAY: i32 = 40;
 /// Ticks between two sync checks in a game (5 s at speed 40; each costs a few ms).
 pub const HASH_EVERY: i32 = 200;
@@ -1077,6 +1078,8 @@ pub struct Status {
     pub cfg_speed: i32,
     pub delay: i32,
     pub rtt_ms: f32,
+    /// Round trips (ms) to the peers we ping: a client's only peer is the host, the host's are all the others.
+    pub pings: Vec<(i32, f32)>,
     /// The players' colours (`replay::colours`, from the engine after each tick; 0 = the default).
     pub colours: [u8; 9],
 }
@@ -1300,8 +1303,8 @@ impl Lockstep {
         }
     }
 
-    /// Host: stop everyone before the RunTick at `at` (no peer can be past it: they stop at our promise − 2), the
-    /// peers in `state` get our state. Joins a hold that is already on.
+    /// Host: stop everyone before the RunTick at `at` (no peer can be past it: they stop before the RunTick at our
+    /// promise), the peers in `state` get our state. Joins a hold that is already on.
     fn start_hold(&mut self, at: i32, why: &str, state: Vec<i32>) {
         let h = self.hold.get_or_insert_with(|| Hold { at, why: why.into(), ..Default::default() });
         h.state.extend(state);
@@ -1352,13 +1355,13 @@ impl Lockstep {
         self.log(if by != 0 { format!("paused by player {by} ({left} left)") } else { "resumed".into() });
     }
 
-    /// Host: player `who`'s connection dropped: everyone stops at its promise − 1 (the last tick the gate lets anyone
+    /// Host: player `who`'s connection dropped: everyone stops at its promise (the last tick the gate lets anyone
     /// reach without it) and waits up to `rejoin_wait`. A spectator's: a hold no longer waits for its Synced.
     fn lost_player(&mut self, who: i32) {
         if who >= SPECTATOR { if let Some(h) = &mut self.hold { h.state.remove(&who); } }
         if !self.active.contains(&who) { return; }
         self.lost.insert(who, Instant::now() + self.rejoin_wait);
-        let at = self.through.get(&who).copied().unwrap_or(self.promised) - 1;
+        let at = self.through.get(&who).copied().unwrap_or(self.promised);
         self.start_hold(at, &format!("waiting for player {who} to come back"), vec![]);
     }
 
@@ -1386,7 +1389,7 @@ impl Lockstep {
         self.delay = if target > self.delay { target } else if target < self.delay { self.delay - 1 } else { self.delay };
         if std::env::var_os("SHC_LAN_DEBUG").is_some() { eprintln!("lan {}: rtt {:?} max {} tick_ms {tick_ms} target {target} delay {}", self.me, self.rtt, self.max_rtt, self.delay); }
         let mut s = self.status.lock().unwrap();
-        (s.delay, s.rtt_ms) = (self.delay, path * 2.0);
+        (s.delay, s.rtt_ms, s.pings) = (self.delay, path * 2.0, self.rtt.iter().map(|(&p, &r)| (p, r)).collect());
     }
 
     /// Before the RunTick at `tick` (see the module doc); runs holds and host migration. Takes the engine memory
@@ -1420,7 +1423,7 @@ impl Lockstep {
             self.status.lock().unwrap().holding = self.hold.as_ref().map(|h| h.why.clone());
             return false;
         }
-        let waiting: Vec<i32> = self.active.iter().copied().filter(|&p| p != self.me && self.through.get(&p).is_none_or(|&t| t < tick + 2)).collect();
+        let waiting: Vec<i32> = self.active.iter().copied().filter(|&p| p != self.me && self.through.get(&p).is_none_or(|&t| t < tick + 1)).collect();
         let ok = self.error.is_none() && waiting.is_empty() && self.kicks.iter().all(|&(_, at)| at >= tick);
         let mut s = self.status.lock().unwrap();
         s.waiting_since = if waiting.is_empty() { None } else { s.waiting_since.or(Some(Instant::now())) };
@@ -1594,10 +1597,14 @@ impl Lockstep {
     /// promise). A spectator drops anything its own UI queued.
     pub fn before(&mut self, m: &mut shc_sim::mem::Mem) {
         self.poll();
+        let tick = m.i32(shc_sim::core::TICK_COUNTER);
         for (p, pk) in std::mem::take(&mut self.inbox) {
+            // filed by the parse after this RunTick, for the next: one due by now would run late (exec: u24 at 1)
+            if pk.len() >= 4 && i32::from_le_bytes([pk[1], pk[2], pk[3], 0]) <= tick && self.error.is_none() {
+                self.error = Some(format!("Lockstep error: a chore arrived after its tick ({tick})"));
+            }
             shc_sim::mp::receive_chore(m, p, &pk);
         }
-        let tick = m.i32(shc_sim::core::TICK_COUNTER);
         let due: Vec<i32> = self.kicks.iter().filter(|&&(_, at)| at <= tick).map(|&(p, _)| p).collect();
         for p in due {
             shc_sim::mp::kick(m, p);
@@ -1612,9 +1619,6 @@ impl Lockstep {
     pub fn after(&mut self, m: &mut shc_sim::mem::Mem) {
         let tick = m.i32(shc_sim::core::TICK_COUNTER);
         self.status.lock().unwrap().colours = crate::replay::colours(m);
-        if shc_sim::mp::late(m) > 0 && self.error.is_none() {
-            self.error = Some(format!("Lockstep error: a chore arrived after its tick ({tick})"));
-        }
         let packets: Vec<Vec<u8>> = shc_sim::mp::take_outgoing(m).into_iter().map(|(_, p)| p).collect();
         // during a hold whose state replaces ours, what we queued is gone with it: not sent
         let replaced = self.hold.as_ref().is_some_and(|h| h.state.contains(&self.me) && !h.applied);
@@ -1844,7 +1848,33 @@ pub(crate) fn overlay(u: &mut crate::hud::Ui, cursor: [f32; 2]) -> Vec<crate::hu
         _ => None,
     };
     if let Some(t) = centre { u.text_sh(&mut out, &t, w / 2.0, 220.0 * s, 32.0, 0.5, CREAM); }
+    // our ping chip, top centre: the slowest round trip we measure (a client's to the host); hover = each peer's + the delay
+    if let Some(ms) = st.pings.iter().map(|p| p.1).reduce(f32::max) {
+        let (c, word) = ping_quality(ms);
+        let t = format!("Ping {} ms", ms.round());
+        let tw = u.text(&mut vec![], &t, 0.0, 0.0, 14.0, 1.0, 0.0, 0.0, CREAM);
+        let r = [w / 2.0 - tw / 2.0 - 6.0 * s, 4.0 * s, w / 2.0 + tw / 2.0 + 6.0 * s, 24.0 * s];
+        crate::hud::Ui::fill(&mut out, r, [0.0, 0.0, 0.0, 0.4]);
+        u.text_sh(&mut out, &t, w / 2.0, r[3] - 6.0 * s, 14.0, 0.5, c);
+        if cursor[0] >= r[0] && cursor[0] < r[2] && cursor[1] >= r[1] && cursor[1] < r[3] {
+            let mut lines = vec![(word.to_string(), c)]; // (Ui::text translates it)
+            lines.extend(st.pings.iter().map(|&(p, ms)| (format!("{}: {} ms", name(p), ms.round()), ping_quality(ms).0)));
+            lines.push((crate::lang::trf("Input delay: {} ticks", &[&st.delay]), CREAM));
+            let lw = lines.iter().map(|l| u.text(&mut vec![], &l.0, 0.0, 0.0, 14.0, 1.0, 0.0, 0.0, CREAM)).fold(0.0, f32::max);
+            let b = [w / 2.0 - lw / 2.0 - 8.0 * s, r[3] + 4.0 * s, w / 2.0 + lw / 2.0 + 8.0 * s, r[3] + (8.0 + 20.0 * lines.len() as f32) * s];
+            crate::hud::Ui::fill(&mut out, b, [0.0, 0.0, 0.0, 0.6]);
+            for (k, (l, c)) in lines.iter().enumerate() { u.text_sh(&mut out, l, b[0] + 8.0 * s, b[1] + (18.0 + 20.0 * k as f32) * s, 14.0, 0.0, *c); }
+        }
+    }
     out
+}
+
+/// The ping chip's colour and word: under 80 ms green (orders feel immediate), under 200 ms yellow (a lag you notice),
+/// else red (the input delay climbs to 10+ ticks, orders feel sluggish).
+fn ping_quality(ms: f32) -> ([f32; 4], &'static str) {
+    if ms < 80.0 { ([0.4, 0.9, 0.35, 1.0], "Connection: good") }
+    else if ms < 200.0 { ([1.0, 0.82, 0.25, 1.0], "Connection: fair") }
+    else { ([1.0, 0.35, 0.3, 1.0], "Connection: poor") }
 }
 
 #[cfg(feature = "live")]
@@ -2031,6 +2061,14 @@ mod tests {
         assert_eq!(parse_addr(" 10.0.0.7:5000 "), Some(SocketAddr::from(([10, 0, 0, 7], 5000))));
         assert_eq!(parse_addr(""), None);
         assert_eq!(parse_addr("not an address:x"), None);
+    }
+
+    #[test]
+    fn ping_quality_bands() {
+        let words: Vec<&str> = [0.0, 79.9, 80.0, 199.9, 200.0, 5000.0].iter().map(|&ms| ping_quality(ms).1).collect();
+        assert_eq!(words, ["Connection: good", "Connection: good", "Connection: fair", "Connection: fair", "Connection: poor", "Connection: poor"]);
+        assert_ne!(ping_quality(10.0).0, ping_quality(100.0).0);
+        assert_ne!(ping_quality(100.0).0, ping_quality(300.0).0);
     }
 
     /// Host and client on localhost: discovery finds the host, the client joins, the lobby and chat reach both.
@@ -2458,7 +2496,7 @@ mod tests {
     #[cfg(feature = "live")]
     use crate::live::Live;
 
-    /// Adaptive delay + compact messages: on localhost the delay drops from the start's 10 to ≤ 5 ticks; the peers stay
+    /// Adaptive delay + compact messages: on localhost the delay drops from the start's 10 to ≤ 4 ticks; the peers stay
     /// in sync; a quiet tick costs few bytes.
     #[cfg(feature = "live")]
     #[test]
@@ -2475,7 +2513,7 @@ mod tests {
         println!("delay {} / {}, rtt {:.2} ms, host sent {:.1} B/tick (sync check every tick: 70 B of it), checks {}", n.delay,
             ls[1].net.as_ref().unwrap().delay, n.status.lock().unwrap().rtt_ms, per_tick, n.hashes_checked);
         assert_eq!(a, b);
-        // localhost: 5 when idle. A loaded machine (parallel builds) raises the round trip and with it the delay, rightly,
+        // localhost: 4 when idle. A loaded machine (parallel builds) raises the round trip and with it the delay, rightly,
         // so the drop is checked only when both measured < 20 ms (target ≤ 5 at 25 ms ticks).
         // ponytail: skips under load; a pure-fn test of timing() if this needs coverage on busy CI
         let rtts: Vec<f32> = ls.iter().map(|l| l.net.as_ref().unwrap().status.lock().unwrap().rtt_ms).collect();
@@ -2538,6 +2576,60 @@ mod tests {
         assert_eq!((stables(&mut ls[0]), stables(&mut ls[1])), (1, 1), "the stable on both");
         assert_eq!((knights(&mut ls[0]), knights(&mut ls[1])), (1, 1), "the Sassanid Knight on both");
         assert_eq!(ls[1].net.as_ref().unwrap().resyncs, 0, "no resync needed");
+    }
+
+    /// A placement shows at once, on the placer's screen only: the original's MP ghost (mapaction::f583e0, drawn by
+    /// frontend::f63220) until its chore puts the building there, the ghost gone in that same tick. A ghost whose
+    /// chore builds nothing goes at its expiry tick (FUN_18007a840). The peers stay in sync (checked every tick). At
+    /// the shortest delay (MIN_DELAY), where the chore reaches the other peer just before the parse that files it.
+    #[cfg(feature = "live")]
+    #[test]
+    fn placement_ghost_until_built() {
+        use shc_sim::buildings as b;
+        if !maps() { return; }
+        let mut ls = start(1, 1);
+        for l in &mut ls { let n = l.net.as_mut().unwrap(); (n.adaptive, n.delay) = (false, MIN_DELAY); }
+        let t0 = ls[0].tick();
+        let mut ls = run_all(ls, t0 + 150);
+        let ghost = |l: &Live| std::array::from_fn::<i32, 6, _>(|f| l.mem_ref().i32(0x1832d9e20 + f as u64 * 4)); // slot 0
+        let woodcutters = |l: &Live| { let m = l.mem_ref(); (1..b::SLOTS).filter(|&i| b::state(m, i) != 0 && b::kind(m, i) == 3).count() };
+        let spot = |l: &mut Live| {
+            let (kx, ky) = l.keep().map(|(x, y)| (x as i32, y as i32)).unwrap();
+            assert!(l.set_tool(0x33), "woodcutter tool");
+            let s = (8..40).step_by(3).flat_map(|d| [(kx + d, ky), (kx - d, ky), (kx, ky + d), (kx, ky - d)]).find(|&(x, y)| l.hover(0x33, x, y).ok).expect("a spot");
+            l.set_tool(0);
+            s
+        };
+        let before = woodcutters(&ls[0]);
+        let (x, y) = spot(&mut ls[0]);
+        assert!(ls[0].set_tool(0x33));
+        let (v, n) = ls[0].click(0x33, x, y);
+        assert!(n > 0, "placed");
+        ls[0].set_tool(0);
+        assert_eq!(ghost(&ls[0])[..3], [v.x, v.y, 0x33], "the placer's ghost, at the footprint's corner");
+        let t = ls[0].tick();
+        let mut built = false;
+        for until in t + 1..t + 60 {
+            ls = run_all(ls, until);
+            built = woodcutters(&ls[0]) > before;
+            assert_eq!(woodcutters(&ls[1]) > before, built, "tick {until}: the same on both");
+            assert_eq!(ghost(&ls[0])[2] != 0, !built, "tick {until}: the ghost until the building, not both");
+            assert_eq!(ghost(&ls[1])[2], 0, "tick {until}: no ghost on the other peer");
+            if built { println!("built {} ticks after the click; chores in just in time on the client: {}", until - t, shc_sim::mp::late(ls[1].mem_ref())); break; }
+        }
+        assert!(built, "the chore built it");
+        // the client's ghost of a placement its chore refused (written as f583e0 does): drawn until it expires
+        let (x, y) = spot(&mut ls[1]);
+        let now = ls[1].tick();
+        for (f, v) in [x, y, 0x33, 3, now + 3, 0].into_iter().enumerate() { ls[1].mem().set_i32(0x1832d9e20 + f as u64 * 4, v); }
+        ls = run_all(ls, now + 2);
+        assert_eq!(ghost(&ls[1])[2], 0x33, "before its expiry");
+        let mut ls = run_all(ls, now + 3);
+        assert_eq!(ghost(&ls[1])[2], 0, "expired");
+        let mut ls = run_all(ls, now + 20);
+        assert_eq!(sums(&mut ls[0]), sums(&mut ls[1]), "in sync");
+        assert!(ls.iter().all(|l| l.net.as_ref().unwrap().resyncs == 0), "no resync: {} / {}", log(&ls[0]), log(&ls[1]));
+        assert!(ls[0].net.as_ref().unwrap().hashes_checked >= 150, "checked every tick");
     }
 
     /// A desync (one building byte changed on the client) is found by the original's sync check and repaired from the

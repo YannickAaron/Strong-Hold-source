@@ -22,6 +22,8 @@ During the game
   pause 3 times per game. (The original has no pause in multiplayer; this is ours.)
 - The game runs at the host's speed; if a player is slower, all wait.
 - The game adapts its input delay to the network: on a good network orders take effect after ~0.1–0.2 s.
+- **Ping:** top centre, your round trip in ms (a player's to the host; the host's to the slowest player): green under
+  80 ms, yellow under 200 ms, red above. Hover it for each player's ping and the input delay.
 - If the other player is slow, your game waits: "Communication delay. Waiting for other players." (and the window
   title says "waiting for <name>").
 - **A player drops out:** everyone waits up to 30 s ("waiting for player N to come back"). They rejoin from

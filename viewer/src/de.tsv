@@ -163,6 +163,10 @@ The game is running: watch it instead.	Das Spiel läuft bereits: Schaut stattdes
 The saved game has no free player: watch it instead.	Der Spielstand hat keinen freien Spieler: Schaut stattdessen zu.
 No such player is missing in that game.	In diesem Spiel fehlt kein solcher Spieler.
 No pauses left (3 per game).	Keine Pausen mehr übrig (3 pro Spiel).
+Connection: good	Verbindung: gut
+Connection: fair	Verbindung: mittel
+Connection: poor	Verbindung: schlecht
+Input delay: {} ticks	Eingabeverzögerung: {} Ticks
 # skirmish lobby, game modes
 Rules	Regeln
 Competitive Start	Wettkampfstart

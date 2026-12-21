@@ -1,6 +1,6 @@
 //! Native playback of SHC DE sounds, driven by the engine's draw-list records (re/AUDIO.md).
 //! Clips come from `re/scripts/export_audio.py`'s cache dir.
-use rodio::{source::ChannelVolume, Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use rodio::{source::ChannelVolume, Decoder, OutputStream, Sink, Source};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,6 @@ impl Default for Volumes {
 
 pub struct Audio {
     _stream: OutputStream,
-    out: OutputStreamHandle,
     dir: PathBuf,
     sounds: Vec<Vec<String>>,  // sound id -> variant resource paths ("fx\chop1 22k")
     ambient: Vec<Vec<String>>, // ambient id -> variants
@@ -33,6 +32,8 @@ pub struct Audio {
     files: HashMap<PathBuf, Arc<[u8]>>,
     next_variant: HashMap<usize, usize>,
     throttle: HashMap<usize, Instant>,
+    sfx: [Sink; 20], // MyAudioManager.NUM_SFX_CHANNELS
+    next_sfx: usize,
     ambient_sinks: [Sink; 2],
     speech_sinks: [Sink; 3],
     music: Sink,
@@ -45,8 +46,8 @@ pub struct Audio {
     music_about: bool,
     video: Sink,
     vols: Volumes,
-    // per channel, before the sliders: ambient volume, speech (volume, is unit speech), video volume; music ducked
-    ambient_vol: [f32; 2],
+    // per channel, before the sliders: ambient (game volume, clip volume), speech (volume, is unit speech), video volume; music ducked
+    ambient_vol: [(f32, f32); 2],
     speech_vol: [(f32, bool); 3],
     video_vol: f32,
     ducked: bool,
@@ -113,6 +114,17 @@ impl<S: Source> Source for Looping<S> where S::Item: rodio::Sample {
     fn total_duration(&self) -> Option<Duration> { None }
 }
 
+/// MyAudioManager.getFreeSFXChannel: round robin from `next`, the first idle voice; all `busy` → none, or with `force`
+/// the next one.
+fn free_voice(busy: &[bool], next: &mut usize, force: bool) -> Option<usize> {
+    for _ in 0..busy.len() {
+        let i = *next;
+        *next = (i + 1) % busy.len();
+        if !busy[i] { return Some(i); }
+    }
+    force.then_some(*next)
+}
+
 fn clip_file(res: &str) -> String { res.rsplit('\\').next().unwrap_or(res).to_string() }
 
 impl Audio {
@@ -129,12 +141,14 @@ impl Audio {
             files: HashMap::new(),
             next_variant: HashMap::new(),
             throttle: HashMap::new(),
+            sfx: std::array::from_fn(|_| sink()),
+            next_sfx: 0,
             ambient_sinks: [sink(), sink()],
             speech_sinks: [sink(), sink(), sink()],
             music: sink(),
             video: sink(),
             vols: Volumes::default(),
-            ambient_vol: [1.0; 2],
+            ambient_vol: [(1.0, 1.0); 2],
             speech_vol: [(1.0, false); 3],
             video_vol: 1.0,
             ducked: false,
@@ -147,7 +161,6 @@ impl Audio {
             music_about: false,
             dir: cache_dir.to_path_buf(),
             _stream,
-            out,
         }
     }
 
@@ -165,17 +178,21 @@ impl Audio {
 
     fn clip_volume(&self, res: &str) -> f32 { self.volume.get(&res.to_lowercase()).copied().unwrap_or(1.0) }
 
-    /// One-shot: `clip` is the clip name (`chop1 22k`) or a resource path (`fx\chop1 22k`); pan −1..1.
-    pub fn play(&mut self, clip: &str, volume: f32, pan: f32) {
+    /// One-shot: `clip` is the clip name (`chop1 22k`) or a resource path (`fx\chop1 22k`); pan −1..1. On one of the
+    /// 20 SFX voices (MyAudioManager.playSFX): all busy → dropped, unless `force` (cuts one).
+    pub fn play(&mut self, clip: &str, volume: f32, pan: f32, force: bool) {
         let v = volume * self.clip_volume(clip) * self.vols.sfx * self.vols.master * self.levels().1;
         if v <= 0.0 { return; }
         let Some(src) = self.decode(&self.dir.join("fx").join(clip_file(clip) + ".wav")) else { return };
+        let Some(k) = free_voice(&self.sfx.each_ref().map(|s| !s.empty()), &mut self.next_sfx, force) else { return };
         let (l, r) = ((1.0 - pan).min(1.0) * v, (1.0 + pan).min(1.0) * v);
-        let _ = self.out.play_raw(ChannelVolume::new(src.convert_samples::<f32>(), vec![l, r]));
+        self.sfx[k].stop(); // a forced play cuts what the voice plays
+        self.sfx[k].append(ChannelVolume::new(src.convert_samples::<f32>(), vec![l, r]));
     }
 
     /// SFXManager.playSound: id (10000+ = same id), variant rotation, 3-10 s throttle on a few ids.
     pub fn play_sound(&mut self, mut id: i32, volume: f32, pan: f32) {
+        let force = matches!(id, 198 | 199 | 323..=325); // the lord deaths always play
         if id > 10000 { id -= 10000; }
         let id = id as usize;
         let Some(variants) = self.sounds.get(id).filter(|v| !v.is_empty()) else { return };
@@ -192,7 +209,7 @@ impl Audio {
             let i = *c % n; *c = (i + 1) % n; i
         };
         let res = variants[i].clone();
-        self.play(&res, volume, pan);
+        self.play(&res, volume, pan, force);
     }
 
     /// Ambient channel 1/2 (wind, ocean, fire …); `loop_` plays until stop_ambient.
@@ -201,10 +218,10 @@ impl Audio {
         let n = variants.len();
         let c = self.next_variant.entry(1000 + id as usize).or_insert(0);
         let res = variants[*c % n].clone(); *c = (*c + 1) % n;
-        let v = volume * self.clip_volume(&res);
+        let clip_vol = self.clip_volume(&res);
         let Some(src) = self.decode(&self.dir.join("fx").join(clip_file(&res) + ".wav")) else { return };
         let ch = channel.clamp(1, 2) as usize - 1;
-        self.ambient_vol[ch] = v;
+        self.ambient_vol[ch] = (volume, clip_vol);
         let sink = &self.ambient_sinks[ch];
         sink.stop();
         sink.set_volume(self.ambient_gain(ch));
@@ -214,7 +231,7 @@ impl Audio {
     pub fn stop_ambient(&mut self, channel: i32) { self.ambient_sinks[channel.clamp(1, 2) as usize - 1].stop(); }
     pub fn set_ambient_volume(&mut self, channel: i32, volume: f32) {
         let ch = channel.clamp(1, 2) as usize - 1;
-        self.ambient_vol[ch] = volume;
+        self.ambient_vol[ch].0 = volume; // the clip's volume stays (getAmbientVolume = game × sound volume)
         self.ambient_sinks[ch].set_volume(self.ambient_gain(ch));
     }
 
@@ -260,7 +277,7 @@ impl Audio {
         v * if unit { self.vols.unit_speech } else { self.vols.speech } * self.vols.master
     }
     fn music_gain(&self) -> f32 { self.music_vol.0 * self.music_vol.1 * self.vols.music * self.vols.master * self.levels().0 }
-    fn ambient_gain(&self, ch: usize) -> f32 { self.ambient_vol[ch] * self.vols.sfx * self.vols.master * self.levels().1 }
+    fn ambient_gain(&self, ch: usize) -> f32 { self.ambient_vol[ch].0 * self.ambient_vol[ch].1 * self.vols.sfx * self.vols.master * self.levels().1 }
     fn solo(&self) -> bool { self.video_solo && !self.video.empty() }
     fn lord_talking(&self) -> bool { (0..3).any(|c| self.speech_lord[c] && !self.speech_sinks[c].empty()) }
     fn levels(&self) -> (f32, f32) { levels(self.solo(), self.lord_talking(), self.ducked) }
@@ -398,6 +415,18 @@ mod tests {
         let m = super::parse_volume("-------Group 01 -- volume = -10 ----\n\"fx\\chop1 22k.wav\"\t\t127\n-------Group 02 -- volume = +30 ----\n\"fx\\music\\oud_07.raw\"\t\t97\n");
         assert_eq!(m["fx\\chop1 22k"], 117.0 / 127.0);
         assert_eq!(m["fx\\music\\oud_07.raw"], 1.0);
+    }
+
+    #[test]
+    fn sfx_voices() {
+        use super::free_voice;
+        let mut busy = [false; 20];
+        let mut next = 0;
+        for k in 0..20 { busy[free_voice(&busy, &mut next, false).unwrap()] = true; assert_eq!(next, (k + 1) % 20); }
+        assert_eq!(free_voice(&busy, &mut next, false), None); // 21st sound at once: dropped
+        assert_eq!(free_voice(&busy, &mut next, true), Some(0)); // a lord's death cuts one
+        busy[7] = false;
+        assert_eq!(free_voice(&busy, &mut next, false), Some(7)); // a voice that ended is taken again
     }
 
     #[test]

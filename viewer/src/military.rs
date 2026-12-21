@@ -67,6 +67,7 @@ pub struct Troop {
     read: bool,
     up_pending: bool,
     set_at: Option<Instant>,
+    hold: bool, // the box `complete_box` opened is owed a held read before the release
     rdown: bool, // rightDown / rightUp ForEngine, latched until the next tick
     rup: bool,
     start: Option<[f32; 2]>, // troopSelectMouseStart (screen px)
@@ -96,8 +97,10 @@ impl Troop {
         }
     }
 
-    /// EditorDirector.getMouseStateForEngine: 1 → 2 (held), 3 → 0 after it was read once.
+    /// EditorDirector.getMouseStateForEngine: 1 → 2 (held), 3 → 0 after it was read once. A release right after
+    /// `complete_box` reads held once first.
     fn take_left(&mut self) -> i32 {
+        if std::mem::take(&mut self.hold) && self.left == 3 { return 2; }
         let r = self.left;
         self.read = true;
         if std::mem::take(&mut self.up_pending) { self.left = 3 } else if self.left == 1 { self.left = 2 } else if self.left == 3 { self.left = 0 }
@@ -146,10 +149,17 @@ impl Troop {
     /// GameData: RunTick's completeSelectionBox (+0x3b8) > 0, the sim wants a fresh selection (a press on an
     /// unselected own unit): CurrentAction 8, TroopSelector.startSelection at the mouse and triggerTroopsSelection, a
     /// zero-size box there. The release then hands the units under the click to the engine, which keeps one.
+    /// A quick click (a trackpad tap, fast clicking, a tick running late) can be released before the engine has read
+    /// it held: its release call doesn't latch the box on (`troop_selection`), so with the modern controls it selected
+    /// nothing. The box gets one held read first (`hold`), as from a click held over two ticks. A release in before
+    /// this tick found no box to end: it ends here, else it stays open (box-selecting under the cursor) and the next
+    /// click only closes it.
     pub fn complete_box(&mut self, m: &Mem, rot: i16) {
         (self.action, self.on, self.established) = (8, true, false);
         (self.start, self.start_w) = (Some(self.screen), self.cursor);
         self.boxed = self.grab(m, rot, self.rect());
+        if self.left == 3 { (self.box_on, self.on, self.action, self.start) = (true, false, 9, None); } // TroopSelector.endSelection
+        self.hold = true;
     }
 
     /// The drag box (world px), press → cursor.
@@ -364,11 +374,12 @@ mod tests {
         [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]
     }
 
-    /// A left click (press + release) at world px `w`, a tick for each.
+    /// A left click (press + release) at world px `w`: a tick each for pressed, held and released.
     fn click(l: &mut Live, w: [f32; 2]) {
         let s = [w[0] + 5000.0, w[1] + 5000.0]; // any screen px; only press == release matters
         l.troop_event(TroopIn::Cursor(w, s, [false; 3]));
         l.troop_event(TroopIn::Press(w, s, [w[0] - 900.0, w[1] - 500.0, w[0] + 900.0, w[1] + 500.0]));
+        l.step();
         l.step();
         l.troop_event(TroopIn::Release);
         l.step();
@@ -481,6 +492,52 @@ mod tests {
         click(&mut l, w);
         l.step();
         assert_eq!(selected(l.mem()), vec![i], "the click kept the group");
+    }
+
+    /// Quick clicks (a trackpad's tap to click, fast clicking, a tick running late), released before the tick that
+    /// reads the press or the one after it, select what a click held over a few ticks selects, with both controls
+    /// (modern: they selected nothing) and leave no box open with the button up (the engine then box-selected under the
+    /// moving cursor, and the next quick click only closed it). Ticks at speed 40 in real time and clicks past the
+    /// double-click window: the engine times presses.
+    #[test]
+    fn quick_clicks_select() {
+        for sh1 in [true, false] {
+            let mut got = vec![];
+            for held in [4, 0, 1] { // ticks between press and release
+                let Some(mut l) = save("Crater Lake-1test.sav") else { return };
+                if !sh1 { // the modern controls (left click selects, right click orders)
+                    let dir = std::env::temp_dir().join("shc-military-test-modern");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::write(dir.join("settings.cfg"), "||SETTINGS||\nSH1RTSControls:False\n||SETTINGS||\n");
+                    crate::skirmish::set_test_profile(&dir);
+                }
+                assert_eq!(crate::menu::sh1_rts(), sh1);
+                l.step();
+                // own spearmen / archers, each front-most where it is drawn
+                let ids: Vec<i32> = [own(l.mem(), 0x18), own(l.mem(), 0x16)].concat().into_iter().filter(|&i| { let w = at(&l, i); l.troop.cursor = w; l.troop.under(l.mem_ref(), l.rotation()).first() == Some(&i) }).take(3).collect();
+                assert_eq!(ids.len(), 3, "no three troops clear in front");
+                let tick = |l: &mut Live| { std::thread::sleep(Duration::from_millis(25)); l.step(); };
+                let mut sel = vec![];
+                for (k, &i) in ids.iter().enumerate() {
+                    if k > 0 { std::thread::sleep(Duration::from_millis(600)); } // past the engine's double-click window
+                    let w = at(&l, i);
+                    let s = [w[0] + 5000.0, w[1] + 5000.0];
+                    l.troop_event(TroopIn::Cursor(w, s, [false; 3]));
+                    l.troop_event(TroopIn::Press(w, s, [w[0] - 900.0, w[1] - 500.0, w[0] + 900.0, w[1] + 500.0]));
+                    for _ in 0..held { tick(&mut l); }
+                    l.troop_event(TroopIn::Release);
+                    for _ in held..7 { tick(&mut l); }
+                    let now = selected(l.mem());
+                    assert!(now.contains(&i), "sh1 {sh1}, held {held} ticks: the click on {i} selected {now:?}");
+                    sel.push(now);
+                    l.troop_event(TroopIn::Cursor([w[0] + 100.0, w[1] + 60.0], [s[0] + 100.0, s[1] + 60.0], [false; 3]));
+                    for _ in 0..2 { tick(&mut l); }
+                    assert_eq!(l.troop.drag_box(), None, "sh1 {sh1}, held {held} ticks: the box stays open with the button up");
+                }
+                got.push(sel);
+            }
+            assert!(got.iter().all(|s| *s == got[0]), "sh1 {sh1}: quick clicks select otherwise than held ones {got:?}");
+        }
     }
 
     /// A click on the own lord selects him alone: the engine's HUD state says so (+2586 lordOnlySelected), which keeps

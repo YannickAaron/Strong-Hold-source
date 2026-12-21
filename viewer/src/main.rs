@@ -1846,9 +1846,10 @@ fn frame_clock_evens_out_late_frames() {
 /// band, so the last position inside can be well short of the edge: within 64 logical px counts.
 fn edge_snap(c: [f32; 2], w: f32, h: f32) -> Option<[f32; 2]> {
     let near = |v: f32, edge: f32| (v - edge).abs() <= 64.0;
-    let x = if near(c[0], 0.0) { 0.0 } else if near(c[0], w - 1.0) { w - 1.0 } else { c[0] };
-    let y = if near(c[1], 0.0) { 0.0 } else if near(c[1], h - 1.0) { h - 1.0 } else { c[1] };
-    (x != c[0] || y != c[1]).then_some([x, y])
+    let snap = |v: f32, hi: f32| if near(v, 0.0) { Some(0.0) } else if near(v, hi) { Some(hi) } else { None };
+    let (x, y) = (snap(c[0], w - 1.0), snap(c[1], h - 1.0));
+    // already on the edge counts too: full screen, the cursor rests at y = 0 until the menu bar / camera band takes it
+    (x.is_some() || y.is_some()).then(|| [x.unwrap_or(c[0]), y.unwrap_or(c[1])])
 }
 
 #[test]
@@ -1858,7 +1859,8 @@ fn cursor_leaving_through_an_edge_keeps_scrolling() {
     assert_eq!(edge_snap([1195.0, 300.0], 1200.0, 800.0), Some([1199.0, 300.0]));
     assert_eq!(edge_snap([3.0, 797.0], 1200.0, 800.0), Some([0.0, 799.0])); // a corner: both
     assert_eq!(edge_snap([500.0, 300.0], 1200.0, 800.0), None); // alt-tab, another window on top
-    let mut cam = Cam { cursor: edge_snap([500.0, 2.5], 1200.0, 800.0).unwrap(), cursor_in: true, ..Default::default() };
+    assert_eq!(edge_snap([500.0, 0.0], 1200.0, 800.0), Some([500.0, 0.0])); // resting on the top edge: was None, scroll stopped
+    let mut cam = Cam { cursor: edge_snap([500.0, 0.0], 1200.0, 800.0).unwrap(), cursor_in: true, ..Default::default() };
     cam.scroll(1200.0, 800.0, 1.0, false, 0.1, 1.0, true);
     assert!(cam.off[1] > 0.0, "scrolls up");
 }

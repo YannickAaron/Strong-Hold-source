@@ -284,7 +284,7 @@ impl Menu {
             return None;
         }
         self.mp.net.as_ref()?;
-        if !matches!(self.screen, Screen::Lobby(_)) { return None; }
+        // on every screen (the host picking a save, a lord's page): else a player joining meanwhile gets no answer
         self.mp_push();
         let net = self.mp.net.as_mut().unwrap();
         net.poll();
@@ -304,7 +304,10 @@ impl Menu {
             let new_map = l.map != want.map;
             (l.map, l.team, l.ais, l.fairness, l.goods, l.outposts, l.hill, l.extended, l.competitive) = (want.map.clone(), want.team, want.ais.clone(), want.fairness, want.goods, want.outposts, want.hill, want.extended, want.competitive);
             if new_map {
-                if let Some(i) = self.files.iter().position(|f| *f == want.map) { self.select(i); }
+                if let Some(i) = self.files.iter().position(|f| *f == want.map) {
+                    self.select(i);
+                    self.scroll = i.saturating_sub(LIST_ROWS / 2).min(self.files.len().saturating_sub(LIST_ROWS)); // its row in view
+                }
             }
         }
         None
@@ -394,6 +397,46 @@ fn lan_lobby_menus() {
     let mut started = None;
     while started.is_none() && t0.elapsed() < Duration::from_secs(3) { started = client.mp_poll(); std::thread::sleep(Duration::from_millis(16)); }
     assert!(matches!(started, Some(Go::Lan(_))), "client got the start");
+}
+
+/// A LAN lobby follows its host: a player who joins while the host is off the lobby (picking a saved game) gets in
+/// and shows in the host's player list; the host's map, mode and rules reach the client, whose map list scrolls to
+/// the map. Test ports (lan::Net::test_host).
+#[cfg(feature = "live")]
+#[test]
+fn lan_lobby_follows_host() {
+    if !skirmish::maps_dir().join("Crater Lake.map").exists() { return; }
+    let act = |m: &mut Menu, a: Act| { m.hits = vec![([0.0, 0.0, 1.0, 1.0], a)]; m.click([0.5, 0.5]) };
+    let mut host = Menu::main();
+    host.mp = Mp { net: Some(lan::Net::test_host()), ..Default::default() };
+    host.mp_open_lobby(None);
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], host.mp.net.as_ref().unwrap().port()));
+    act(&mut host, Act::LoadList);
+    assert!(matches!(host.screen, Screen::Load));
+    let join = std::thread::spawn(move || lan::Net::join(addr, "Gast"));
+    let t0 = Instant::now();
+    while !join.is_finished() && t0.elapsed() < Duration::from_secs(5) { host.mp_poll(); std::thread::sleep(Duration::from_millis(5)); }
+    let net = join.join().unwrap().expect("join while the host picks a save");
+    act(&mut host, Act::Back);
+    assert!(matches!(host.screen, Screen::Lobby(_)));
+    assert_eq!(host.mp_humans(), 2, "the host sees the player");
+    let mut client = Menu::main();
+    let map = net.lobby.map.clone();
+    client.mp = Mp { net: Some(net), ..Default::default() };
+    client.mp_open_lobby(Some(&map));
+    // a map far down the list, King of the Hill Short, the competitive start
+    let far = host.files.len() - 3;
+    act(&mut host, Act::Pick(far));
+    act(&mut host, Act::Lobby(lobby::A::ModePick(crate::koth::TARGETS[0])));
+    act(&mut host, Act::Lobby(lobby::A::Competitive));
+    let Screen::Lobby(h) = &host.screen else { unreachable!() };
+    let h = h.clone();
+    let same = |c: &Menu| matches!(&c.screen, Screen::Lobby(l) if (&l.map, l.hill, l.competitive) == (&h.map, h.hill, h.competitive));
+    let t0 = Instant::now();
+    while !same(&client) && t0.elapsed() < Duration::from_secs(5) { host.mp_poll(); client.mp_poll(); std::thread::sleep(Duration::from_millis(5)); }
+    assert!(same(&client), "the client shows the host's map, mode and rules");
+    let sel = client.files.iter().position(|f| *f == h.map);
+    assert!(sel.is_some_and(|i| (client.scroll..client.scroll + LIST_ROWS).contains(&i)), "its list shows the map: row {sel:?}, scroll {}", client.scroll);
 }
 
 /// The address field: typed keys (as keys.rs names them) become "127.0.0.1:port", Return joins that host's lobby.
