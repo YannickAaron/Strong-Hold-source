@@ -1228,14 +1228,59 @@ fn speed_paces_ticks() {
 /// click asked the camera to centre on (C# GameAction RadarClicked → cameraMovedRecalcBounds).
 pub struct Frame { pub recs: Vec<Rec>, pub hud: HudState, pub tick: i32, pub rot: i16, pub radar: Option<Vec<u32>>, pub goto: Option<(i32, i32)> }
 
+/// Same logical-point threshold for the simulation and the visible outline.
+pub const BOX_THRESHOLD: f32 = 16.;
+
+/// A fast drag can cross the threshold and end between redraws. Keep just the
+/// outline long enough to see, without holding the button or delaying orders.
+#[derive(Default)]
+pub struct SelectionOutline {
+    pub start: Option<[f32; 2]>, // world coordinates, only while pressed
+    screen: [f32; 2],
+    visible_since: Option<std::time::Instant>,
+    finished: Option<[[f32; 2]; 2]>, // both world corners, independent of subsequent hover
+}
+
+impl SelectionOutline {
+    fn press(&mut self, world: [f32; 2], screen: [f32; 2]) {
+        *self = Self { start: Some(world), screen, ..Default::default() };
+    }
+
+    fn large(&self, p: [f32; 2]) -> bool {
+        (self.screen[0] - p[0]).abs().max((self.screen[1] - p[1]).abs()) > BOX_THRESHOLD
+    }
+
+    fn release(&mut self, world: [f32; 2], screen: [f32; 2]) -> Option<[f32; 2]> {
+        let start = self.start.take()?;
+        self.finished = self.large(screen).then_some([start, world]);
+        Some(start)
+    }
+
+    pub fn corners(&mut self, cam: &crate::Cam, now: std::time::Instant) -> Option<[[f32; 2]; 2]> {
+        let project = |p: [f32; 2]| [cam.off[0] + p[0] * cam.zoom, cam.off[1] + p[1] * cam.zoom];
+        if let Some(start) = self.start {
+            if self.large(cam.cursor) { self.visible_since.get_or_insert(now); }
+            return Some([project(start), cam.cursor]);
+        }
+        let corners = self.finished?;
+        // Measure from the first substantial outline drawn, not the button-down.
+        // Normal drags have already been visible and disappear on release.
+        if now.saturating_duration_since(*self.visible_since.get_or_insert(now)) >= std::time::Duration::from_millis(65) {
+            self.finished = None;
+            return None;
+        }
+        Some(corners.map(project))
+    }
+}
+
 /// The sim on its own thread: a tick (sim 0.1 ms + draw pass ~24 ms over the whole map) must not block frames.
 /// Commands are applied between ticks, as the engine applies chores.
 /// `verdict`: the last hover / click verdict (also while paused, when no frames come).
 pub struct Thread {
     tx: std::sync::mpsc::Sender<Cmd>, rx: std::sync::mpsc::Receiver<Frame>, pub tick: i32, pub rot: i16,
     verdict: std::sync::Arc<std::sync::Mutex<Option<Verdict>>>,
-    pub tool: Option<i32>, pub hover_at: [i32; 2], pub mouse_at: [i32; 2], // what the UI last sent
-    pub press_w: Option<[f32; 2]>, // --live troop mode: world px where the left button went down (selection box)
+    tool: Option<i32>, pub hover_at: [i32; 2], pub mouse_at: [i32; 2], // what the UI last sent
+    pub outline: SelectionOutline,
     pub keys: [bool; 3],           // shift, ctrl, alt held (DLL_RunTick)
     rect: std::cell::Cell<[f32; 4]>, // the window's world-px rect last sent with Cmd::View (on-screen units)
     sent: ([f32; 2], [f32; 2], [bool; 3]), // the last TroopIn::Cursor
@@ -1317,7 +1362,12 @@ impl Thread {
                         // KeyManager RadarZoomIn / RadarZoomOut: GameMap.changeRadarMapSize(∓64)
                         Ok(Cmd::RadarZoom(d)) => { println!("radar: {} px", l.radar_zoom(d)); input = true; }
                         Ok(Cmd::AppMode(a, s)) => { input = true; l.set_app_mode(a, s) }
-                        Ok(Cmd::Tool(t)) => { tool = (t, l.set_tool(t)); input_log!("tool request={t} accepted={}", tool.1); *out.lock().unwrap() = None; }
+                        Ok(Cmd::Tool(t)) => {
+                            hover = None; // a pending hover belonged to the previous tool
+                            tool = (t, l.set_tool(t));
+                            input_log!("tool request={t} accepted={}", tool.1);
+                            *out.lock().unwrap() = None;
+                        }
                         Ok(Cmd::Hover(x, y)) => { hover = Some((x, y)); input = true; } // only the latest one counts
                         Ok(Cmd::Drag(state, x, y)) => {
                             hover = None;
@@ -1451,8 +1501,17 @@ impl Thread {
                 }
             }
         });
-        Self { tx, rx, tick, rot, verdict, tool: None, hover_at: [i32::MIN; 2], mouse_at: [i32::MIN; 2], press_w: None,
+        Self { tx, rx, tick, rot, verdict, tool: None, hover_at: [i32::MIN; 2], mouse_at: [i32::MIN; 2], outline: Default::default(),
             keys: [false; 3], rect: Default::default(), sent: ([f32::NAN; 2], [0.0; 2], [false; 3]), drawn_sent: std::time::Instant::now(), cursor: None, stats, ed, saved, replay }
+    }
+
+    /// Send DLL_StartMapAction once per change, ahead of any click or drag.
+    pub fn sync_tool(&mut self, want: Option<i32>) -> bool {
+        if want == self.tool { return false; }
+        self.outline.finished = None;
+        self.send(Cmd::Tool(want.unwrap_or(0)));
+        (self.tool, self.hover_at) = (want, [i32::MIN; 2]);
+        true
     }
 
     /// Capture the actual button event, including mouse-up between two redraws. Updating
@@ -1462,14 +1521,15 @@ impl Thread {
         let world = [(screen[0] - cam.off[0]) / cam.zoom, (screen[1] - cam.off[1]) / cam.zoom];
         let tile = if over { [-1, -1] } else { cam.tile_at(self.rot) };
         let event = if button == winit::event::MouseButton::Right {
+            if down { self.outline.finished = None; }
             input_log!("send_right down={down} screen={screen:?} world={world:?} tile={tile:?}");
             TroopIn::Right(down)
         } else if down {
-            input_log!("send_press screen={screen:?} world={world:?} tile={tile:?} replay={} previous={:?}", self.replay, self.press_w);
-            self.press_w = Some(world);
+            input_log!("send_press screen={screen:?} world={world:?} tile={tile:?} replay={} previous={:?}", self.replay, self.outline.start);
+            self.outline.press(world, screen);
             TroopIn::Press(world, screen, self.rect.get())
         } else {
-            let Some(start) = self.press_w.take() else { return };
+            let Some(start) = self.outline.release(world, screen) else { return };
             input_log!("send_release screen={screen:?} world={world:?} tile={tile:?} start={start:?} replay={}", self.replay);
             TroopIn::Release
         };
@@ -1511,6 +1571,55 @@ impl Thread {
     }
 }
 
+#[test]
+fn selection_outline_on_fast_and_normal_drags() {
+    use std::time::{Duration, Instant};
+    let t = Instant::now();
+    let mut cam = crate::Cam { zoom: 0.5, off: [10., 20.], cursor: [101., 100.], ..Default::default() };
+    let mut outline = SelectionOutline::default();
+    outline.press([180., 160.], [100., 100.]);
+    outline.corners(&cam, t); // a frame with only one point of movement
+    let later = t + Duration::from_secs(1);
+    outline.release([900., 440.], [460., 240.]);
+    assert!(outline.start.is_none());
+    // The mouse has moved on. Both corners follow the world, not the mouse.
+    assert_eq!(outline.corners(&cam, later), Some([[100., 100.], [460., 240.]]));
+    cam.off[0] += 20.;
+    assert_eq!(outline.corners(&cam, later + Duration::from_millis(32)), Some([[120., 100.], [480., 240.]]));
+    assert_eq!(outline.corners(&cam, later + Duration::from_millis(70)), None);
+
+    outline.press([180., 160.], [120., 100.]);
+    cam.cursor = [480., 240.];
+    assert!(outline.corners(&cam, t).is_some());
+    outline.release([900., 440.], cam.cursor);
+    assert_eq!(outline.corners(&cam, later), None); // already visible long enough
+
+    outline.press([180., 160.], [120., 100.]);
+    outline.release([900., 440.], cam.cursor);
+    outline.press([180., 160.], [120., 100.]); // the next click cancels the outline
+    outline.release([212., 160.], [136., 100.]);
+    assert_eq!(outline.corners(&cam, t), None); // 16 points is still below the box threshold
+}
+
+#[cfg(feature = "live")]
+#[test]
+fn hovel_click_before_first_preview() {
+    let path = crate::paths::test_save("Crater Lake-1test.sav");
+    if !std::path::Path::new(&path).exists() { return; }
+    let mut l = Live::load(&path);
+    l.records();
+    let mut worker = Thread::spawn(l, true, 45.);
+    assert!(worker.sync_tool(Some(54)));
+    worker.send(Cmd::Click(405, 99)); // open ground on Crater Lake
+    assert!(!worker.sync_tool(Some(54))); // the next redraw doesn't reset the tool
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while worker.verdict().is_none() {
+        worker.rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("no placement response");
+    }
+    let v = worker.verdict().unwrap();
+    assert!(v.tool == 54 && v.ok, "{v:?}");
+}
+
 #[cfg(feature = "live")]
 #[test]
 fn drag_without_redraw_or_world_tick() {
@@ -1533,6 +1642,8 @@ fn drag_without_redraw_or_world_tick() {
     cam.cursor = [364., 788.];
     worker.button(MouseButton::Left, false, &cam, false, &drawn);
     worker.cursor_at([x + 798., y - 452.], [1149., 249.], &drawn);
+    cam.cursor = [1149., 249.];
+    assert_eq!(worker.outline.corners(&cam, std::time::Instant::now()), Some([[1149., 249.], [364., 788.]]));
     // Press, held, release, hover. None should require the next simulation step.
     for pass in 1..=4 {
         let frame = worker.rx.recv_timeout(std::time::Duration::from_secs(5)).expect("input stalled");

@@ -1489,7 +1489,9 @@ impl App {
         if !down { if let Some(u) = self.ui.as_mut() { u.drag = None; } } // a dragged HUD slider lets go
         // --live with a building picked in the build menu: a map press is DLL_MapAction mouse state 1 (no pan);
         // the sim validates it and queues the chore only on a valid, affordable spot
-        let mapper = self.ui.as_ref().and_then(|u| u.selected_mapper());
+        // A HUD click and the first map click can both arrive before build_ghost.
+        // Switch tools (and the height used for picking) before dispatching either.
+        let mapper = self.sync_build_tool();
         input_log!("left down={down} hud={on_hud} mapper={mapper:?} paused={paused} cursor={:?}", self.cam.cursor);
         let tool = !on_hud && match (mapper, self.play.as_mut().and_then(|p| Some((p.live.as_mut()?, &p.world.drawn)))) {
             (Some(mp), Some((l, _))) => {
@@ -1500,6 +1502,7 @@ impl App {
                     else if self.drag_from.take().is_some() { l.send(live::Cmd::Drag(3, t[0], t[1])); }
                     l.hover_at = t;
                 } else if down {
+                    input_log!("send_placement tool={mp} tile={},{}", t[0], t[1]);
                     l.send(live::Cmd::Click(t[0], t[1]));
                 }
                 true
@@ -1776,19 +1779,22 @@ impl App {
         c.zoom_anim = Some((c.zoom, ZOOM_LEVELS[(c.zoom_pos * 2.0).round() as usize] / sf, Instant::now()));
     }
 
-    /// --live build tool: tell the sim thread about tool changes (DLL_StartMapAction) and the hovered tile (DLL_MapAction
-    /// state 0), and turn its verdict (or a drag line) into a screen-space ghost. None = no tool / cursor on the HUD.
+    /// Keep mouse events and the per-frame preview on the same tool. Keyboard
+    /// shortcuts and panel changes can also switch the tool between clicks.
+    fn sync_build_tool(&mut self) -> Option<i32> {
+        let want = self.ui.as_ref()?.selected_mapper();
+        let l = self.play.as_mut()?.live.as_mut()?;
+        self.cam.use_bld = bld_pick(want);
+        if l.sync_tool(want) { self.drag_from = None; }
+        want
+    }
+
+    /// Send the hovered tile (DLL_MapAction state 0) and turn its verdict or
+    /// drag line into a screen-space ghost. None = no tool / cursor on the HUD.
     fn build_ghost(&mut self) -> Option<hud::Ghost> {
+        let mp = self.sync_build_tool()?;
         let u = self.ui.as_mut()?;
         let l = self.play.as_mut()?.live.as_mut()?;
-        let want = u.selected_mapper();
-        self.cam.use_bld = bld_pick(want);
-        if want != l.tool {
-            l.send(live::Cmd::Tool(want.unwrap_or(0)));
-            (l.tool, l.hover_at) = (want, [i32::MIN; 2]);
-            self.drag_from = None;
-        }
-        let mp = want?;
         if u.over(self.cam.cursor) && self.drag_from.is_none() { return None; }
         if mp == 0x27 { return None; } // the demolish tool: no placement ghost, the delete cursor shows it (cursor.rs)
         let (rot, t) = (l.rot, self.cam.tile_at(l.rot));
@@ -2347,6 +2353,13 @@ impl App {
                 // held; campaign / Options lord not in the port yet
                 let demolish = self.ui.as_ref().and_then(|u| u.selected_mapper()) == Some(0x27);
                 if let Some(c) = &mut self.cursors { c.set(&g.window, cursor::kind(self.play.is_some(), demolish, None, 0)); }
+                #[cfg(feature = "live")]
+                let selection_box = self.play.as_mut().and_then(|p| {
+                    let outline = &mut p.live.as_mut()?.outline;
+                    let [a, b] = outline.corners(&self.cam, now).filter(|_| self.menu.is_none())?;
+                    input_log!("selection_box frame={} start={a:?} end={b:?} released={}", self.frames + 1, outline.start.is_none());
+                    Some([a, b])
+                });
                 let built;
                 let (tris, rows): (&[Tri], &[i32]) = match (&self.play, &g.static_buf) {
                     (Some(p), _) => (&p.objs, &p.obj_rows),
@@ -2498,9 +2511,10 @@ impl App {
                 };
                 let hud = match intro { Some(Some(t)) => t, Some(None) => { self.intro = None; hud } None => hud };
                 #[cfg(feature = "live")]
-                let hud = match self.play.as_ref().and_then(|p| p.live.as_ref()).and_then(|l| l.press_w) {
-                    Some(a) => [hud, military::box_tris([self.cam.off[0] + a[0] * self.cam.zoom, self.cam.off[1] + a[1] * self.cam.zoom], self.cam.cursor)].concat(),
-                    None => hud,
+                let hud = {
+                    let mut hud = hud;
+                    if let Some([a, b]) = selection_box { hud.extend(military::box_tris(a, b)); }
+                    hud
                 };
                 let hud = if self.intro.is_none() { loader::overlay(&self.loading, g, self.ui.as_mut(), hud) } else { hud }; // "Loading..." (loader.rs)
                 // the Sands of Time timer / results (trail_menu.rs), not under a menu

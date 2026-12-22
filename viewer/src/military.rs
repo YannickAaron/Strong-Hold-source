@@ -159,9 +159,9 @@ impl Troop {
                 let Some(s0) = self.start else { return };
                 let d = (s[0] - s0[0]).abs().max((s[1] - s0[1]).abs());
                 if d > 3.0 || self.on {
-                    self.hold |= !self.on || (!self.established && d > 16.0);
+                    self.hold |= !self.on || (!self.established && d > crate::live::BOX_THRESHOLD);
                     self.on = true;
-                    self.established |= d > 16.0;
+                    self.established |= d > crate::live::BOX_THRESHOLD;
                     self.boxed = self.grab(m, rot, self.rect());
                 }
             }
