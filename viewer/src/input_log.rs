@@ -271,9 +271,9 @@ impl App {
         let native = if ux::focused() && !crate::scripted() { macos::pointer(&g.window) } else { None };
         let c = &self.cam;
         let l = p.live.as_ref();
-        input_log!("frame {} tick={:?} playing={} rate={} dt_ms={:.2} cursor={:?} native={native:?} in={} down={} dragging={} zoom={} edges={} arrows={:?} camera={before:?}->{requested:?}->{:?}",
+        input_log!("frame {} tick={:?} playing={} rate={} dt_ms={:.2} cursor={:?} native={native:?} in={} down={} dragging={} zoom={} edges={} arrows={:?} camera={before:?}->{requested:?}->{:?} lock_pin={:?}",
             self.frames + 1, l.map(|l| l.tick), p.playing, p.rate, dt * 1000., c.cursor, c.cursor_in,
-            self.ui.as_ref().is_some_and(|u| u.down), l.is_some_and(|l| l.press_w.is_some()), c.zoom, edges, c.keys, c.off);
+            self.ui.as_ref().is_some_and(|u| u.down), l.is_some_and(|l| l.press_w.is_some()), c.zoom, edges, c.keys, c.off, c.lock_pin);
     }
 }
 

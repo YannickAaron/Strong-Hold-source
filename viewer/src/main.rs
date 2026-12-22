@@ -246,7 +246,7 @@ fn runs(tris: &[Tri], rows: &[i32]) -> Vec<Run> {
 #[derive(Default)]
 struct Cam { zoom: f32, off: [f32; 2], cursor: [f32; 2], drag: bool, heights: Vec<i16>, bld: Vec<i16>, use_bld: bool,
     zoom_pos: f32, zoom_anim: Option<(f32, f32, Instant)>, zoom_delay: Option<(bool, Instant)>, cycled: Option<Instant>,
-    map: Option<MapBox>, keys: [bool; 4], cursor_in: bool, edge_mask: f32, bounds: Option<[f32; 5]>, ui_hidden: bool }
+    map: Option<MapBox>, keys: [bool; 4], cursor_in: bool, lock_pin: [Option<f32>; 2], edge_mask: f32, bounds: Option<[f32; 5]>, ui_hidden: bool }
 // map: where the camera may go (None: no limits, e.g. --map / --sheet); keys: arrow keys held (left, right, up, down);
 // cursor_in: the mouse is in the window (edge scrolling); edge_mask: MapLowerEdgeMaskHeight in design px (limit);
 // bounds: the window centre's travel x0, x1, y0, y1 (world px) + tilemapSize, from the last `limit`; ui_hidden: no
@@ -319,6 +319,28 @@ fn zoom_pos_clamp(pos: f32, w: f32, h: f32, size: f32) -> f32 {
 const SCROLL_PX_S: f32 = 1024.0;
 
 impl Cam {
+    /// Confinement warps the actual pointer inside. Keep the crossed boundary for
+    /// scrolling only, until the player moves away on that axis.
+    fn confine(&mut self, edge: [f32; 2], size: [f32; 2]) {
+        for i in 0..2 {
+            let hi = size[i] - 1.;
+            self.lock_pin[i] = if edge[i] <= 0. { Some(0.) } else if edge[i] >= hi { Some(hi) } else { None };
+            self.cursor[i] = edge[i].clamp(2., hi - 2.);
+        }
+        self.cursor_in = true;
+    }
+
+    fn cursor_moved(&mut self, p: [f32; 2]) {
+        for i in 0..2 {
+            if self.drag { self.off[i] += p[i] - self.cursor[i]; }
+            if let Some(edge) = self.lock_pin[i] {
+                if (p[i] - edge).abs() > 2. { self.lock_pin[i] = None; }
+            }
+        }
+        self.cursor = p;
+        self.cursor_in = true;
+    }
+
     /// PerfectPixelWithZoom.capZoom + CameraControls2D.boundsFixCamera for a `w`×`h` logical-px window (`sf` device px
     /// each) whose HUD scale is `ui` (logical px per design px): the zoom never shows the map smaller than the window
     /// (unless that is past native size), and the window centre stays where the camera centre may go: one unit (64
@@ -356,11 +378,13 @@ impl Cam {
     fn scroll(&mut self, w: f32, h: f32, sf: f32, shift: bool, dt: f32, speed: f32, edges: bool) {
         let k = self.keys;
         let edge = |lo: bool, hi: bool| if lo { -1.0 } else if hi { 1.0 } else { 0.0 };
-        let c = self.cursor;
+        let c = [self.lock_pin[0].unwrap_or(self.cursor[0]), self.lock_pin[1].unwrap_or(self.cursor[1])];
         let (mut dx, mut dy) = (edge(k[0], k[1]), edge(k[2], k[3]));
         let on_edge = self.cursor_in && edges;
-        if k[0] == k[1] { dx = if on_edge { edge(c[0] <= 0.0, c[0] >= w - 1.0) } else { 0.0 } }
-        if k[2] == k[3] { dy = if on_edge { edge(c[1] <= 0.0, c[1] >= h - 1.0) } else { 0.0 } }
+        // AppKit reports fractional positions. Use the first and last logical pixel
+        // on both axes, including the second backing pixel on a Retina display.
+        if k[0] == k[1] { dx = if on_edge { edge(c[0] < 1.0, c[0] >= w - 1.0) } else { 0.0 } }
+        if k[2] == k[3] { dy = if on_edge { edge(c[1] < 1.0, c[1] >= h - 1.0) } else { 0.0 } }
         let v = SCROLL_PX_S * speed / sf * if shift { 2.0 } else { 1.0 } * dt.min(0.1);
         self.off[0] -= dx * v;
         self.off[1] -= dy * v;
@@ -745,8 +769,8 @@ impl App {
         let over = self.ui.as_ref().is_some_and(|u| u.over(self.cam.cursor));
         if !pressed {
             if let Some(u) = &mut self.ui { u.rclick = None; } // HUD_RightClick closes with the button
-            if let (Some(l), false) = (self.play.as_ref().and_then(|p| p.live.as_ref()), over) {
-                l.send(live::Cmd::Troops(live::TroopIn::Right(false)));
+            if let (Some((l, drawn)), false) = (self.play.as_mut().and_then(|p| Some((p.live.as_mut()?, &p.world.drawn))), over) {
+                l.button(MouseButton::Right, false, &self.cam, over, drawn);
             }
             return;
         }
@@ -754,8 +778,8 @@ impl App {
         let tool = self.ui.as_ref().and_then(|u| u.selected_mapper()).is_some();
         if let Some(u) = &mut self.ui { u.drop_tool(); } // drop the build tool (StopAllPlacement)
         self.drag_from = None;
-        if let Some((l, st)) = self.play.as_ref().and_then(|p| Some((p.live.as_ref()?, &p.huds[0]))) {
-            l.send(live::Cmd::Troops(live::TroopIn::Right(true)));
+        if let Some((l, st, drawn)) = self.play.as_mut().and_then(|p| Some((p.live.as_mut()?, &p.huds[0], &p.world.drawn))) {
+            l.button(MouseButton::Right, true, &self.cam, over, drawn);
             if let (Some(u), false) = (self.ui.as_mut(), hud::Ui::rclick_blocked(st, tool, over, menu::sh1_rts())) { u.rclick_open(self.cam.cursor, l.rot); }
         }
     }
@@ -1483,9 +1507,8 @@ impl App {
             // no build tool: press / release on the map is DLL_TroopSelection (building / unit selection, the troop
             // box: a left drag selects own units; no pan in --live: middle drag / arrows pan)
             (None, Some((l, drawn))) => {
-                let c = &self.cam;
-                let w = [(c.cursor[0] - c.off[0]) / c.zoom, (c.cursor[1] - c.off[1]) / c.zoom];
-                if down { if !on_hud { l.press(w, c.cursor, drawn); } } else { l.release(); }
+                let over = self.ui.as_ref().is_some_and(|u| u.over(self.cam.cursor));
+                l.button(MouseButton::Left, down, &self.cam, over, drawn);
                 !on_hud
             }
             _ => false,
@@ -1871,6 +1894,32 @@ fn edge_snap(c: [f32; 2], w: f32, h: f32) -> Option<[f32; 2]> {
 }
 
 #[test]
+fn cursor_lock_preserves_scroll_but_not_click_coordinates() {
+    let mut cam = Cam::default();
+    let scroll = |c: &mut Cam, enabled| {
+        c.off = [0.; 2];
+        c.scroll(1200., 800., 2., false, 1. / 120., 1., enabled);
+        c.off
+    };
+    cam.cursor_moved([500., 0.5]);
+    assert!(scroll(&mut cam, true)[1] > 0.);
+    cam.cursor_moved([500., 2.]);
+    assert_eq!(scroll(&mut cam, true), [0.; 2]);
+    cam.confine([500., -1.], [1200., 800.]);
+    assert_eq!(cam.cursor, [500., 2.]);
+    assert!(scroll(&mut cam, true)[1] > 0.);
+    cam.cursor_moved([502., 2.]); // the warp / movement parallel to the edge
+    assert!(scroll(&mut cam, true)[1] > 0.);
+    assert_eq!(scroll(&mut cam, false), [0.; 2]);
+    cam.cursor_moved([502., 2.5]);
+    assert_eq!(scroll(&mut cam, true), [0.; 2]);
+    cam.confine([1200., 800.], [1200., 800.]);
+    assert!(scroll(&mut cam, true).iter().all(|v| *v < 0.));
+    cam.cursor_in = false;
+    assert_eq!(scroll(&mut cam, true), [0.; 2]);
+}
+
+#[test]
 fn cursor_leaving_through_an_edge_keeps_scrolling() {
     assert_eq!(edge_snap([500.0, 2.5], 1200.0, 800.0), Some([500.0, 0.0])); // out through the top (notch band)
     assert_eq!(edge_snap([900.0, 47.0], 1200.0, 800.0), Some([900.0, 0.0])); // a fast mouse: 47 px inside, then out
@@ -2083,10 +2132,7 @@ impl App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(self.gfx.as_ref().map_or(1.0, |g| g.window.scale_factor()));
-                let c = &mut self.cam;
-                if c.drag { c.off[0] += p.x - c.cursor[0]; c.off[1] += p.y - c.cursor[1]; }
-                c.cursor = [p.x, p.y];
-                c.cursor_in = true;
+                self.cam.cursor_moved([p.x, p.y]);
                 trace(|w, t| { let _ = writeln!(w, "C {t} {:.1} {:.1}", p.x, p.y); }); // SHC_TRACE: the cursor
             }
             // the cursor left through a window edge (a notch MacBook's camera band above a full-screen game, the menu

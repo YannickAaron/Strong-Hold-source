@@ -169,6 +169,9 @@ pub fn monitor_mouse(window: &winit::window::Window) -> Option<()> {
     let view = game_view(window)?.retain();
     let mask = M::MouseMoved | M::LeftMouseDragged | M::LeftMouseDown | M::LeftMouseUp
         | M::RightMouseDown | M::RightMouseUp | M::RightMouseDragged | M::OtherMouseDown | M::OtherMouseUp | M::OtherMouseDragged;
+    let previous = std::cell::Cell::new(None::<f64>);
+    input_log!("mouse coalescing={} double_click_ms={:.1}", unsafe { NSEvent::isMouseCoalescingEnabled() },
+        unsafe { NSEvent::doubleClickInterval() } * 1000.);
     let block = block2::RcBlock::new(move |ptr: std::ptr::NonNull<NSEvent>| {
         // AppKit runs local monitors on the main thread. The event is valid throughout this call.
         unsafe {
@@ -184,7 +187,16 @@ pub fn monitor_mouse(window: &winit::window::Window) -> Option<()> {
                 let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
                 libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut ts);
                 let uptime = ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9;
-                input_log!("appkit {kind} {} {} delta={},{} age_ms={:.3}", p.x, p.y, e.deltaX(), e.deltaY(), (uptime - e.timestamp()) * 1000.);
+                // Keep delivery order even when AppKit timestamps go backwards (e.g.
+                // a buffered drag). Compare source spacing with the log's elapsed time.
+                let stamp = e.timestamp();
+                let gap = previous.replace(Some(stamp)).map(|last| ((stamp - last) * 1e6).round() as i64);
+                let delta = if kind == "move" || kind.ends_with("drag") { (e.deltaX(), e.deltaY()) } else { (0., 0.) };
+                input_log!("appkit {kind} {} {} delta={},{} age_ms={:.3} source_gap_us={gap:?} mask={}",
+                    p.x, p.y, delta.0, delta.1, (uptime - stamp) * 1000., NSEvent::pressedMouseButtons());
+                if kind.ends_with("down") || kind.ends_with("up") {
+                    input_log!("appkit_button {kind} clicks={} pressure={:.3}", e.clickCount(), e.pressure());
+                }
             }
         }
         ptr.as_ptr()

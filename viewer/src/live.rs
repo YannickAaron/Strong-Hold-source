@@ -212,8 +212,7 @@ mod sim {
 
         /// A UI mouse event for DLL_TroopSelection (`military::Troop`).
         pub fn troop_event(&mut self, e: TroopIn) {
-            let rot = self.rotation();
-            self.troop.event(&self.m, rot, e);
+            self.troop.queue(e, self.mouse);
         }
 
         /// Centre tile of player 1's keep (kinds 0x28..0x2c, record +0xee/+0xf0 = top-left, +0xf8 = size): where the
@@ -271,7 +270,7 @@ mod sim {
         fn run_tick(&mut self, step: bool) -> Vec<Rec> {
             self.repeat_input();
             let rot = self.rotation();
-            self.troop.apply(&mut self.m, rot); // EditorDirector.preDLLCallActions: DLL_TroopSelection
+            let mouse = self.troop.apply(&mut self.m, rot, self.mouse);
             let first = !std::mem::replace(&mut self.sent, true);
             let [l, r, t, b] = match self.view {
                 // `camera` gives the 800-tile frame; GameMap's render bounds are in the map's own (rows 0..size,
@@ -284,7 +283,7 @@ mod sim {
                 _ => [0, 400, 0, 800],
             };
             let mut inp = shc_sim::frontend::TickInput {
-                mouse_x: self.mouse[0], mouse_y: self.mouse[1], no_step: !step,
+                mouse_x: mouse[0], mouse_y: mouse[1], no_step: !step,
                 shift: self.troop.keys[0], ctrl: self.troop.keys[1], alt: self.troop.keys[2],
                 sh1_rts: crate::menu::sh1_rts(), // Options > Controls (ConfigSettings.Settings_SH1RTSControls, default on)
                 scr_left: l, scr_right: r, scr_top: t, scr_bottom: b, screen_zoom: 1,
@@ -321,7 +320,7 @@ mod sim {
             }
             self.sel = out.selected.iter().flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes())).collect();
             input_log!("result tick={} step={step} tile={:?} sh1={} lan={} selected={} id_type={:?}",
-                self.tick(), self.mouse, inp.sh1_rts, self.in_mp(), out.selected.len(), &out.selected[..out.selected.len().min(8)]);
+                self.tick(), mouse, inp.sh1_rts, self.in_mp(), out.selected.len(), &out.selected[..out.selected.len().min(8)]);
             self.troop.track(&out.draw);
             // completeSelectionBox; not in a replay, which plays the recorded selection writes
             let play = matches!(self.tap, Some(crate::game_replay::Tap::Play(_)));
@@ -1158,6 +1157,8 @@ pub fn camera(r: [f32; 4]) -> [i32; 4] {
 /// camera goes to that tile (`Frame::goto`); `Save`: write a .sav there (pause menu); `Rotate(rot, x, y)`:
 /// DLL_SetMapRotation, the camera centres on game tile (x, y) once the map has turned.
 pub enum Cmd { Run { playing: bool, rate: f32 }, View([i32; 4], [f32; 4]), Step, Tool(i32), Hover(i32, i32), Click(i32, i32), Drag(i32, i32, i32), Action([i32; 3]), Action4([i32; 4]), Mouse(i32, i32), Delete(i32), Tax(i32), Rations, Troops(TroopIn), Radar(i32, i32), Save(std::path::PathBuf), SaveReplay, Rotate(i32, i32, i32), Tutorial(i32, i32), ViewPos([i32; 2]), Flatten(bool), AppMode(i32, i32), RadarZoom(i32),
+    /// A button and the view sample it belongs to must cross the thread boundary together.
+    Button { event: TroopIn, tile: [i32; 2], world: [f32; 2], screen: [f32; 2], keys: [bool; 3], drawn: Vec<(i32, [f32; 2])> },
     /// Ours: every own unit of the selection's types.
     SelectTypes,
     /// The map editor (editor.rs): DLL_MapAction in mouse state 0..3 (`EdIn`), DLL_SetEditorPlayer, the map saved there.
@@ -1291,6 +1292,13 @@ impl Thread {
                 let mut goto = None;
                 let set = |v: Verdict, paused: bool| *out.lock().unwrap() = Some(if paused { Verdict { ok: false, why: PAUSED, ..v } } else { v });
                 loop {
+                    // Finish any deferred release before later commands. As with hover,
+                    // input-only passes run even while paused and don't step the world.
+                    #[cfg(feature = "live")]
+                    if !input && l.troop.pending() && std::env::var_os("SHC_TILES_ONLY").is_none() {
+                        input = true;
+                        break;
+                    }
                     match crx.try_recv() {
                         Ok(Cmd::Run { playing: p, rate: r }) => {
                             let r = crate::speed::clamp(&mut l, r); // networked MP: the original's 10..90
@@ -1336,8 +1344,19 @@ impl Thread {
                         }
                         #[cfg(feature = "live")]
                         Ok(Cmd::Troops(t)) => { input |= !matches!(t, TroopIn::Drawn(_)); l.troop_event(t) } // Drawn alone: nothing to redraw
+                        #[cfg(feature = "live")]
+                        Ok(Cmd::Button { event, tile, world, screen, keys, drawn }) => {
+                            input_log!("sim_button screen={screen:?} world={world:?} tile={tile:?}");
+                            l.mouse = tile;
+                            if tile[0] < 0 { l.clear_preview(); }
+                            l.troop_event(TroopIn::Drawn(drawn));
+                            l.troop_event(TroopIn::Cursor(world, screen, keys));
+                            l.troop_event(event);
+                            input = true;
+                            break; // don't let later commands overtake this button
+                        }
                         #[cfg(not(feature = "live"))]
-                        Ok(Cmd::Troops(_)) => {}
+                        Ok(Cmd::Troops(_) | Cmd::Button { .. }) => {}
                         Ok(Cmd::Radar(x, y)) => { input = true; goto = l.radar_tile(x, y); }
                         Ok(Cmd::Mouse(x, y)) => {
                             input = true;
@@ -1436,19 +1455,28 @@ impl Thread {
             keys: [false; 3], rect: Default::default(), sent: ([f32::NAN; 2], [0.0; 2], [false; 3]), drawn_sent: std::time::Instant::now(), cursor: None, stats, ed, saved, replay }
     }
 
-    /// Left press on the map with no build tool at world px `w` / window px `s` (DLL_TroopSelection state 1). `drawn`:
-    /// the units' drawn base points (replay::World::drawn), so the press picks a walking unit where it shows.
-    pub fn press(&mut self, w: [f32; 2], s: [f32; 2], drawn: &std::collections::HashMap<i32, [f32; 2]>) {
-        input_log!("send_press screen={s:?} world={w:?} replay={} previous={:?}", self.replay, self.press_w);
-        self.send_drawn(drawn);
-        self.press_w = Some(w);
-        self.send(Cmd::Troops(TroopIn::Press(w, s, self.rect.get())));
-    }
-
-    /// Left release after `press` (state 3).
-    pub fn release(&mut self) {
-        input_log!("send_release start={:?} replay={}", self.press_w, self.replay);
-        if self.press_w.take().is_some() { self.send(Cmd::Troops(TroopIn::Release)); }
+    /// Capture the actual button event, including mouse-up between two redraws. Updating
+    /// the hover cache too ensures a return to the previous hover position is sent.
+    pub fn button(&mut self, button: winit::event::MouseButton, down: bool, cam: &crate::Cam, over: bool, drawn: &std::collections::HashMap<i32, [f32; 2]>) {
+        let screen = cam.cursor;
+        let world = [(screen[0] - cam.off[0]) / cam.zoom, (screen[1] - cam.off[1]) / cam.zoom];
+        let tile = if over { [-1, -1] } else { cam.tile_at(self.rot) };
+        let event = if button == winit::event::MouseButton::Right {
+            input_log!("send_right down={down} screen={screen:?} world={world:?} tile={tile:?}");
+            TroopIn::Right(down)
+        } else if down {
+            input_log!("send_press screen={screen:?} world={world:?} tile={tile:?} replay={} previous={:?}", self.replay, self.press_w);
+            self.press_w = Some(world);
+            TroopIn::Press(world, screen, self.rect.get())
+        } else {
+            let Some(start) = self.press_w.take() else { return };
+            input_log!("send_release screen={screen:?} world={world:?} tile={tile:?} start={start:?} replay={}", self.replay);
+            TroopIn::Release
+        };
+        self.mouse_at = tile;
+        self.sent = (world, screen, self.keys);
+        self.drawn_sent = std::time::Instant::now();
+        self.send(Cmd::Button { event, tile, world, screen, keys: self.keys, drawn: drawn.iter().map(|(&i, &p)| (i, p)).collect() });
     }
 
     /// The cursor at world px `w` / window px `s` (+ the held modifiers): sent when anything changed. The units' drawn
@@ -1480,6 +1508,38 @@ impl Thread {
             self.cursor = f.recs.iter().rev().find(|r| r[0] == 5).copied(); // GameMap: no record = no cursor sprite
         }
         v
+    }
+}
+
+#[cfg(feature = "live")]
+#[test]
+fn drag_without_redraw_or_world_tick() {
+    use winit::event::MouseButton;
+    let path = crate::paths::test_save("Crater Lake-1test.sav");
+    if !std::path::Path::new(&path).exists() { return; }
+    let mut l = Live::load(&path);
+    l.step();
+    let (x, y) = l.keep().unwrap();
+    let (x, y) = crate::replay::to_west_pub(l.rotation(), x, y);
+    let [x, y] = crate::replay::cell_px(x, y);
+    let mut cam = crate::Cam { zoom: 0.5, off: [750. - x * 0.5, 475. - y * 0.5], ..Default::default() };
+    let mut worker = Thread::spawn(l, false, 10.);
+    let drawn = Default::default();
+    worker.send(Cmd::View([400, 400, 50, 50], [x - 1500., y - 950., x + 1500., y + 950.]));
+    // The only sample of the far corner is the mouse-up event. The following
+    // hover is already back at the starting corner.
+    cam.cursor = [1149., 249.];
+    worker.button(MouseButton::Left, true, &cam, false, &drawn);
+    cam.cursor = [364., 788.];
+    worker.button(MouseButton::Left, false, &cam, false, &drawn);
+    worker.cursor_at([x + 798., y - 452.], [1149., 249.], &drawn);
+    // Press, held, release, hover. None should require the next simulation step.
+    for pass in 1..=4 {
+        let frame = worker.rx.recv_timeout(std::time::Duration::from_secs(5)).expect("input stalled");
+        assert_eq!(frame.tick, worker.tick);
+        if pass >= 3 {
+            assert!(frame.hud.troops.iter().map(|&(_, n)| n).sum::<i32>() > 1, "pass {pass}: {:?}", frame.hud.troops);
+        }
     }
 }
 

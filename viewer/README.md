@@ -84,8 +84,11 @@ macOS combines trackpad and mouse pointer input; the log cannot identify which p
 
 For diagnosis, search backwards from each `MARK`. Compare `appkit` with `move`/`button` and the `frame`
 cursor with the independent `native` sample (a newer position can be normal). For clicks, follow `left`,
-`send_press`, `press`, `nearest`, `sim_cursor`, `release`, `apply` and `result`. For scrolling, check
-`leave`, `cursor_lock`/`edge_snap` and the three camera offsets: unchanged requested means no scroll was
+`send_press`/`send_release`, `sim_button`, `sim_cursor`, `press`, `nearest`, `release`, `apply` and `result`.
+Compare the signed `source_gap_us` between AppKit event timestamps with the spacing of the log lines
+(delivery). `age_ms` starts at the event timestamp, which can be later than physical contact. `step=false`
+processes input without advancing the world. For scrolling, check `leave`, `cursor_lock`/`edge_snap`,
+`lock_pin` (the edge preserved during confinement) and the three camera offsets: unchanged requested means no scroll was
 requested; a change reversed by the last offset indicates a map limit. `draw` and `step` show timing stalls.
 
 ## Format notes

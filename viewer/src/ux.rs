@@ -214,6 +214,7 @@ impl App {
             // ponytail: on macOS winit paces redraws to the display either way; VSync off = Immediate presents (less latency)
             if g.config.present_mode != pm && g.offscreen.is_none() { g.config.present_mode = pm; g.surface.configure(&g.device, &g.config); println!("present mode {pm:?}"); }
         }
+        if !self.cursor_locked() { self.cam.lock_pin = [None; 2]; }
         self.lock_cursor();
         self.mute_in_background();
         #[cfg(target_os = "macos")]
@@ -254,11 +255,20 @@ impl App {
             // Lock Cursor on macOS: the cursor left the window, put it back just inside, where it went out
             WindowEvent::CursorLeft { .. } if self.cursor_locked() => {
                 if let Some(g) = &self.gfx {
-                    let sz = crate::win_size(&g.window).to_logical::<f64>(g.window.scale_factor());
-                    let [x, y] = self.cam.cursor.map(f64::from);
-                    let to = winit::dpi::LogicalPosition::new(x.clamp(2.0, sz.width - 3.0), y.clamp(2.0, sz.height - 3.0));
+                    let sz = crate::win_size(&g.window).to_logical::<f32>(g.window.scale_factor());
+                    if sz.width < 5. || sz.height < 5. { return false; }
+                    // A fast exit can skip the last in-window move entirely. Prefer
+                    // the actual crossed edge, falling back to the last winit position.
+                    #[cfg(target_os = "macos")]
+                    let outside = crate::macos::pointer(&g.window).map(|p| p.0)
+                        .filter(|&[x, y]| x < 0. || y < 0. || x >= sz.width || y >= sz.height);
+                    #[cfg(not(target_os = "macos"))]
+                    let outside = None;
+                    let edge = outside.or_else(|| crate::edge_snap(self.cam.cursor, sz.width, sz.height));
+                    self.cam.confine(edge.unwrap_or(self.cam.cursor), [sz.width, sz.height]);
+                    let to = winit::dpi::LogicalPosition::new(self.cam.cursor[0], self.cam.cursor[1]);
                     let _result = g.window.set_cursor_position(to);
-                    input_log!("cursor_lock warp={to:?} ok={}", _result.is_ok());
+                    input_log!("cursor_lock outside={outside:?} edge={edge:?} warp={to:?} ok={}", _result.is_ok());
                 }
                 true
             }
@@ -339,7 +349,7 @@ impl App {
             println!("app {}: game {}", if on { "in front" } else { "in the background" }, if play { "resumed" } else { "paused" });
         }
         FOCUSED.store(on, Relaxed);
-        if !on { self.cam.cursor_in = false; } // no edge scrolling from a cursor that left with the focus
+        if !on { self.cam.cursor_in = false; self.cam.lock_pin = [None; 2]; } // no edge scrolling from a cursor that left with the focus
         crate::trace(|w, t| { let _ = writeln!(w, "A {t} {}", if on { "front" } else { "background" }); }); // SHC_TRACE: focus
         self.lock_cursor();
         self.mute_in_background();

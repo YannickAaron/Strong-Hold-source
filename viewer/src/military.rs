@@ -8,7 +8,7 @@
 use crate::live::TroopIn;
 use crate::replay::{self, Rec};
 use shc_sim::{commands, mem::Mem};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 const UN: u64 = 0x1867e53f0; // +0 count; unit +0x6e4 state, +0x6e6 type, +0x6ee owner, +0x70a selected by, +0x8f8 dying
@@ -63,19 +63,15 @@ const DRAWN_FRESH: Duration = Duration::from_millis(250);
 /// EditorDirector's DLL_TroopSelection inputs between two DLL_RunTicks.
 #[derive(Default)]
 pub struct Troop {
+    pending: VecDeque<(TroopIn, [i32; 2])>, // event and its map tile, in UI delivery order
     left: i32, // leftMouseStateForEngine
-    read: bool,
-    up_pending: bool,
-    set_at: Option<Instant>,
-    hold: bool, // the box `complete_box` opened is owed a held read before the release
+    hold: bool, // the engine hasn't seen the new box / established flag yet
     rdown: bool, // rightDown / rightUp ForEngine, latched until the next tick
     rup: bool,
     start: Option<[f32; 2]>, // troopSelectMouseStart (screen px)
     start_w: [f32; 2],       // the same in world px
-    action: i32,             // MainControls.CurrentAction: 0, 8 drag box, 9 box just released
     on: bool,                // TroopSelector.selection_on
     established: bool,       // TroopSelector.selection_established (dragged > 16 px)
-    box_on: bool,            // troopSelectionBoxOn
     boxed: Vec<i32>,         // selectedChimpList: the units in the box
     on_screen: Vec<i32>,     // onScreenChimpsList, grabbed on the press
     cursor: [f32; 2],        // world px
@@ -87,32 +83,42 @@ pub struct Troop {
 }
 
 impl Troop {
-    /// EditorDirector.updateLeftMouseStateForEngine: a release within 500 ms of an unread press waits a tick.
-    fn set_left(&mut self, state: i32) {
-        if matches!(state, 2 | 3) && self.left == 0 { return; }
-        if !self.read && self.left > 0 && self.set_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
-            if state == 3 { self.up_pending = true; }
-        } else {
-            (self.left, self.read, self.set_at) = (state, false, Some(Instant::now()));
+    pub fn queue(&mut self, e: TroopIn, tile: [i32; 2]) {
+        // The viewer refreshes drawn positions even while paused. A refresh alone
+        // must neither wake the worker nor build an unbounded queue.
+        if self.pending.is_empty() {
+            if let TroopIn::Drawn(v) = e {
+                self.drawn = (v.into_iter().collect(), Some(Instant::now()));
+                return;
+            }
         }
+        self.pending.push_back((e, tile));
     }
 
-    /// EditorDirector.getMouseStateForEngine: 1 → 2 (held), 3 → 0 after it was read once. A release right after
-    /// `complete_box` reads held once first.
-    fn take_left(&mut self) -> i32 {
-        if std::mem::take(&mut self.hold) && self.left == 3 { return 2; }
-        let r = self.left;
-        self.read = true;
-        if std::mem::take(&mut self.up_pending) { self.left = 3 } else if self.left == 1 { self.left = 2 } else if self.left == 3 { self.left = 0 }
-        r
+    pub fn pending(&self) -> bool { !self.pending.is_empty() }
+
+    /// One engine read per button transition. In particular, a drag delivered in the same
+    /// batch as mouse-down must not move the press, and hover must not move mouse-up.
+    fn read_input(&mut self, m: &Mem, rot: i16, mouse: [i32; 2]) -> [i32; 2] {
+        while let Some((e, tile)) = self.pending.front() {
+            // DLL_TroopSelection only latches selection_on and established on non-release
+            // reads. Give even a one-batch tap or box a held read at the final position.
+            if matches!(e, TroopIn::Release) && self.hold { return *tile; }
+            let (e, tile) = self.pending.pop_front().unwrap();
+            let button = matches!(e, TroopIn::Press(..) | TroopIn::Release | TroopIn::Right(_));
+            self.event(m, rot, e);
+            if button { return tile; }
+        }
+        mouse
     }
 
     /// One UI mouse event (EditorDirector.Update).
-    pub fn event(&mut self, m: &Mem, rot: i16, e: TroopIn) {
+    fn event(&mut self, m: &Mem, rot: i16, e: TroopIn) {
         match e {
             TroopIn::Press(w, s, view) => {
-                self.set_left(1);
-                if self.action == 9 { self.action = 0; }
+                self.left = 1;
+                (self.on, self.established, self.hold) = (false, false, false);
+                self.boxed.clear();
                 (self.start, self.start_w, self.cursor, self.screen) = (Some(s), w, w, s);
                 self.on_screen = self.grab(m, rot, view);
                 // ponytail: not the original's. With SH1 controls the engine only orders when the unit under the
@@ -140,15 +146,10 @@ impl Troop {
                 }
             }
             TroopIn::Release => {
-                if self.action == 8 {
-                    self.boxed = self.grab(m, rot, self.rect());
-                    self.box_on |= self.on;
-                    (self.on, self.established, self.action) = (false, false, 9); // TroopSelector.endSelection
-                }
-                self.set_left(3);
-                input_log!("release screen={:?} rect={:?} action={} left={} pending={} boxed={}",
-                    self.screen, self.rect(), self.action, self.left, self.up_pending, self.boxed.len());
-                self.start = None;
+                if self.left == 0 { return; }
+                self.left = 3;
+                input_log!("release screen={:?} rect={:?} on={} established={} boxed={}",
+                    self.screen, self.rect(), self.on, self.established, self.boxed.len());
             }
             TroopIn::Right(down) => if down { self.rdown = true } else { self.rup = true },
             TroopIn::Drawn(v) => self.drawn = (v.into_iter().collect(), Some(Instant::now())),
@@ -157,8 +158,9 @@ impl Troop {
                 input_log!("sim_cursor screen={s:?} world={w:?} start={:?} left={}", self.start, self.left);
                 let Some(s0) = self.start else { return };
                 let d = (s[0] - s0[0]).abs().max((s[1] - s0[1]).abs());
-                if self.action == 0 && d > 3.0 { (self.action, self.on, self.established) = (8, true, false); }
-                if self.action == 8 {
+                if d > 3.0 || self.on {
+                    self.hold |= !self.on || (!self.established && d > 16.0);
+                    self.on = true;
                     self.established |= d > 16.0;
                     self.boxed = self.grab(m, rot, self.rect());
                 }
@@ -166,28 +168,21 @@ impl Troop {
         }
     }
 
-    /// GameData: RunTick's completeSelectionBox (+0x3b8) > 0, the sim wants a fresh selection (a press on an
-    /// unselected own unit): CurrentAction 8, TroopSelector.startSelection at the mouse and triggerTroopsSelection, a
-    /// zero-size box there. The release then hands the units under the click to the engine, which keeps one.
-    /// A quick click (a trackpad tap, fast clicking, a tick running late) can be released before the engine has read
-    /// it held: its release call doesn't latch the box on (`troop_selection`), so with the modern controls it selected
-    /// nothing. The box gets one held read first (`hold`), as from a click held over two ticks. A release in before
-    /// this tick found no box to end: it ends here, else it stays open (box-selecting under the cursor) and the next
-    /// click only closes it.
+    /// RunTick's completeSelectionBox (+0x3b8) asks for a point selection. The press
+    /// owns its origin; never re-anchor an existing drag at a later cursor position.
     pub fn complete_box(&mut self, m: &Mem, rot: i16) {
-        (self.action, self.on, self.established) = (8, true, false);
-        (self.start, self.start_w) = (Some(self.screen), self.cursor);
+        if self.start.is_none() || self.on { return; }
+        self.on = true;
         self.boxed = self.grab(m, rot, self.rect());
-        if self.left == 3 { (self.box_on, self.on, self.action, self.start) = (true, false, 9, None); } // TroopSelector.endSelection
         self.hold = true;
-        input_log!("complete_box world={:?} action={} boxed={}", self.cursor, self.action, self.boxed.len());
+        input_log!("complete_box rect={:?} boxed={}", self.rect(), self.boxed.len());
     }
 
     /// The drag box (world px), press → cursor.
     fn rect(&self) -> [f32; 4] { [self.start_w[0], self.start_w[1], self.cursor[0], self.cursor[1]] }
 
     /// The box being dragged (world px), for drawing.
-    pub fn drag_box(&self) -> Option<[f32; 4]> { (self.action == 8 && self.established).then(|| self.rect()) }
+    pub fn drag_box(&self) -> Option<[f32; 4]> { self.established.then(|| self.rect()) }
 
     /// GameMap keeps a chimp per unit draw record (type 2, objectID = unit index; file 0 deletes it).
     pub fn track(&mut self, recs: &[Rec]) {
@@ -236,25 +231,31 @@ impl Troop {
 
     /// EditorDirector.preDLLCallActions: DLL_TroopSelection right before DLL_RunTick. ponytail: building / troop over
     /// depth stay 0 (units under the cursor always win over a building behind them).
-    pub fn apply(&mut self, m: &mut Mem, rot: i16) {
+    pub fn apply(&mut self, m: &mut Mem, rot: i16, mouse: [i32; 2]) -> [i32; 2] {
+        let tile = self.read_input(m, rot, mouse);
         let (rd, ru) = (std::mem::take(&mut self.rdown), std::mem::take(&mut self.rup));
-        let mut num = self.take_left();
+        self.hold = false;
         if rd && self.on { // a right press ends the box (scheduleTroopSelectionEnd)
-            (self.on, self.established, self.box_on, self.action, self.start) = (false, false, false, 0, None);
-            num = 0;
+            (self.on, self.established, self.left, self.start) = (false, false, 0, None);
+            self.boxed.clear();
         }
-        if self.action == 9 && num == 3 { self.action = 0; }
+        let num = self.left;
         // Troops_DeSelectExceptType (1022) with no type: everyone out of the selection, by the chore (LAN-safe)
         if std::mem::take(&mut self.narrow) { shc_sim::frontend::game_action(m, 1022, 0, 0, 0, 0); }
         let under = self.under(m, rot);
         let os: &[i32] = if num == 1 { &self.on_screen } else { &[] };
         let sel = &self.boxed;
-        input_log!("apply left={num} right={rd}/{ru} screen={:?} action={} on={} established={} under={:?} boxed={} ids={:?} drawn_ms={:?}",
-            self.screen, self.action, self.on || self.box_on, self.established, &under[..under.len().min(8)],
+        input_log!("apply left={num} right={rd}/{ru} screen={:?} tile={tile:?} queued={} on={} established={} under={:?} boxed={} ids={:?} drawn_ms={:?}",
+            self.screen, self.pending.len(), self.on, self.established, &under[..under.len().min(8)],
             sel.len(), &sel[..sel.len().min(8)], self.drawn.1.map(|t| t.elapsed().as_millis()));
-        shc_sim::frontend::troop_selection(m, num, rd as u8, ru as u8, sel.len() as i32, sel, (self.on || self.box_on) as u8,
+        shc_sim::frontend::troop_selection(m, num, rd as u8, ru as u8, sel.len() as i32, sel, self.on as u8,
             self.established as u8, under.len() as i32, &under, self.screen[0] as i32, self.screen[1] as i32, 1, os.len() as i32, os);
-        if !matches!(self.action, 8 | 9) { self.box_on = false; self.boxed.clear(); }
+        if num == 1 { self.left = 2; }
+        if num == 3 {
+            (self.on, self.established, self.left, self.start) = (false, false, 0, None);
+            self.boxed.clear();
+        }
+        tile
     }
 }
 
@@ -462,6 +463,7 @@ mod tests {
             l.troop_event(TroopIn::Right(true)); // drop the last try (SH1 controls: a click with troops selected orders)
             l.step();
             l.troop_event(TroopIn::Right(false));
+            l.records(); // right-up has its own input pass before the next left press
             let w = at(&l, i);
             click(&mut l, w);
             let s = selected(l.mem());
@@ -518,6 +520,88 @@ mod tests {
         assert_eq!(selected(l.mem()), vec![i], "the click kept the group");
     }
 
+    fn controls(sh1: bool) {
+        if !sh1 {
+            let dir = std::env::temp_dir().join("shc-military-test-modern");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("settings.cfg"), "||SETTINGS||\nSH1RTSControls:False\n||SETTINGS||\n");
+            crate::skirmish::set_test_profile(&dir);
+        }
+        assert_eq!(crate::menu::sh1_rts(), sh1);
+    }
+
+    #[test]
+    fn batched_buttons_keep_their_tiles_positions_and_modifiers() {
+        let (mut m, mut t) = (Mem::default(), Troop::default());
+        let (a, z, next) = ([1149., 249.], [364., 788.], [100., 120.]);
+        let (from, to, other) = ([649, 424], [664, 483], [650, 400]);
+        let shift = [true, false, false];
+        t.queue(TroopIn::Cursor(a, a, shift), from);
+        t.queue(TroopIn::Press(a, a, [0.; 4]), from);
+        t.queue(TroopIn::Cursor(z, z, [false; 3]), to);
+        t.queue(TroopIn::Release, to);
+        t.queue(TroopIn::Cursor(next, next, shift), other);
+        t.queue(TroopIn::Press(next, next, [0.; 4]), other);
+        t.queue(TroopIn::Release, other);
+        for (num, tile, p, keys) in [(1, from, a, shift), (2, to, z, [false; 3]), (3, to, z, [false; 3]),
+                                     (1, other, next, shift), (3, other, next, shift)] {
+            assert_eq!(t.apply(&mut m, 0, other), tile);
+            assert_eq!((m.i32(0x1808e9a28), t.screen, t.keys), (num, p, keys));
+            if num == 2 { assert_eq!(t.drag_box(), Some([a[0], a[1], z[0], z[1]])); }
+        }
+        assert!(!t.pending());
+        assert_eq!(t.drag_box(), None);
+    }
+
+    #[test]
+    fn batched_tap_then_move_selects_at_press() {
+        for sh1 in [true, false] {
+            let Some(mut l) = save("Crater Lake-1test.sav") else { return };
+            controls(sh1);
+            l.step();
+            let lord = own(l.mem(), 0x37)[0];
+            let w = at(&l, lord);
+            l.troop_event(TroopIn::Press(w, w, [0.; 4]));
+            l.troop_event(TroopIn::Release);
+            l.troop_event(TroopIn::Cursor([-1e6; 2], [20.; 2], [false; 3]));
+            for _ in 0..5 { l.step(); }
+            assert_eq!(selected(l.mem()), [lord], "sh1={sh1}");
+            assert_eq!(l.troop.drag_box(), None);
+        }
+    }
+
+    // At 5.002s the first drag was already hundreds of points from the press when the
+    // engine first read it. Also exercise the whole gesture arriving between two reads.
+    #[test]
+    fn batched_drag_keeps_both_corners() {
+        for sh1 in [true, false] {
+            for early_up in [false, true] {
+                let Some(mut l) = save("Crater Lake-1test.sav") else { return };
+                controls(sh1);
+                l.step();
+                let ids = own(l.mem(), 0x16);
+                assert!(ids.len() > 1);
+                let [x, y] = at(&l, ids[0]);
+                let (a, z) = ([x + 700., y - 500.], [x - 700., y + 500.]);
+                l.troop_event(TroopIn::Press(a, [1149., 249.], [z[0], a[1], a[0], z[1]]));
+                l.troop_event(TroopIn::Cursor(z, [364., 788.], [false; 3]));
+                if !early_up {
+                    l.step();
+                    l.step();
+                    assert_eq!(l.troop.drag_box(), Some([a[0], a[1], z[0], z[1]]));
+                }
+                l.troop_event(TroopIn::Release);
+                l.troop_event(TroopIn::Cursor(a, [1149., 249.], [false; 3]));
+                // The worker can handle all the input between two world steps.
+                for _ in 0..4 { l.records(); }
+                l.step();
+                let sel = selected(l.mem());
+                assert!(ids.iter().all(|i| sel.contains(i)), "sh1={sh1} early_up={early_up}: {sel:?}");
+                assert_eq!(l.troop.drag_box(), None);
+            }
+        }
+    }
+
     /// Quick clicks (a trackpad's tap to click, fast clicking, a tick running late), released before the tick that
     /// reads the press or the one after it, select what a click held over a few ticks selects, with both controls
     /// (modern: they selected nothing) and leave no box open with the button up (the engine then box-selected under the
@@ -529,13 +613,7 @@ mod tests {
             let mut got = vec![];
             for held in [4, 0, 1] { // ticks between press and release
                 let Some(mut l) = save("Crater Lake-1test.sav") else { return };
-                if !sh1 { // the modern controls (left click selects, right click orders)
-                    let dir = std::env::temp_dir().join("shc-military-test-modern");
-                    let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::fs::write(dir.join("settings.cfg"), "||SETTINGS||\nSH1RTSControls:False\n||SETTINGS||\n");
-                    crate::skirmish::set_test_profile(&dir);
-                }
-                assert_eq!(crate::menu::sh1_rts(), sh1);
+                controls(sh1);
                 l.step();
                 // own spearmen / archers, each front-most where it is drawn
                 let ids: Vec<i32> = [own(l.mem(), 0x18), own(l.mem(), 0x16)].concat().into_iter().filter(|&i| { let w = at(&l, i); l.troop.cursor = w; l.troop.under(l.mem_ref(), l.rotation()).first() == Some(&i) }).take(3).collect();
