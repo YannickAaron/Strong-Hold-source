@@ -121,6 +121,23 @@ impl Troop {
                 let sel = selected(m);
                 self.narrow = crate::menu::sh1_rts() && self.keys == [false; 3] && sel.len() > 1
                     && self.under(m, rot).first().is_some_and(|i| sel.contains(i));
+                #[cfg(target_os = "macos")]
+                if crate::input_log::active() {
+                    let hit = self.under(m, rot);
+                    input_log!("press screen={s:?} world={w:?} left={} under={:?} selected={} narrow={} modifiers={:?}",
+                        self.left, &hit[..hit.len().min(8)], sel.len(), self.narrow, self.keys);
+                    // A miss still needs a reference: how far was the nearest selectable body
+                    // from the press, and did the hit test have its interpolated, drawn position?
+                    let nearest = self.units.iter().filter(|&(&i, _)| alive(m, i) && m.i16(u(i) + 0x6ee) as i32 == m.i32(LOCAL)
+                        && m.i16(u(i) + 0x8fc) != 0).map(|(&i, r)| {
+                        let b = self.body_px(m, rot, i, r);
+                        let d = (w[0] - w[0].clamp(b[0], b[2])).hypot(w[1] - w[1].clamp(b[1], b[3]));
+                        (d, i, b)
+                    }).min_by(|a, b| a.0.total_cmp(&b.0));
+                    if let Some((distance, i, body)) = nearest {
+                        input_log!("nearest id={i} type={} body={body:?} distance={distance:.1} drawn={:?}", ty(m, i), self.drawn.0.get(&i));
+                    }
+                }
             }
             TroopIn::Release => {
                 if self.action == 8 {
@@ -129,12 +146,15 @@ impl Troop {
                     (self.on, self.established, self.action) = (false, false, 9); // TroopSelector.endSelection
                 }
                 self.set_left(3);
+                input_log!("release screen={:?} rect={:?} action={} left={} pending={} boxed={}",
+                    self.screen, self.rect(), self.action, self.left, self.up_pending, self.boxed.len());
                 self.start = None;
             }
             TroopIn::Right(down) => if down { self.rdown = true } else { self.rup = true },
             TroopIn::Drawn(v) => self.drawn = (v.into_iter().collect(), Some(Instant::now())),
             TroopIn::Cursor(w, s, keys) => {
                 (self.cursor, self.screen, self.keys) = (w, s, keys);
+                input_log!("sim_cursor screen={s:?} world={w:?} start={:?} left={}", self.start, self.left);
                 let Some(s0) = self.start else { return };
                 let d = (s[0] - s0[0]).abs().max((s[1] - s0[1]).abs());
                 if self.action == 0 && d > 3.0 { (self.action, self.on, self.established) = (8, true, false); }
@@ -160,6 +180,7 @@ impl Troop {
         self.boxed = self.grab(m, rot, self.rect());
         if self.left == 3 { (self.box_on, self.on, self.action, self.start) = (true, false, 9, None); } // TroopSelector.endSelection
         self.hold = true;
+        input_log!("complete_box world={:?} action={} boxed={}", self.cursor, self.action, self.boxed.len());
     }
 
     /// The drag box (world px), press → cursor.
@@ -228,6 +249,9 @@ impl Troop {
         let under = self.under(m, rot);
         let os: &[i32] = if num == 1 { &self.on_screen } else { &[] };
         let sel = &self.boxed;
+        input_log!("apply left={num} right={rd}/{ru} screen={:?} action={} on={} established={} under={:?} boxed={} ids={:?} drawn_ms={:?}",
+            self.screen, self.action, self.on || self.box_on, self.established, &under[..under.len().min(8)],
+            sel.len(), &sel[..sel.len().min(8)], self.drawn.1.map(|t| t.elapsed().as_millis()));
         shc_sim::frontend::troop_selection(m, num, rd as u8, ru as u8, sel.len() as i32, sel, (self.on || self.box_on) as u8,
             self.established as u8, under.len() as i32, &under, self.screen[0] as i32, self.screen[1] as i32, 1, os.len() as i32, os);
         if !matches!(self.action, 8 | 9) { self.box_on = false; self.boxed.clear(); }

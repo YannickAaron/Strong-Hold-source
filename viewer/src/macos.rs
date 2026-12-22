@@ -8,14 +8,14 @@ use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSControlS
 use objc2_foundation::{MainThreadMarker, NSObject, NSString};
 
 use crate::ux::Cmd;
-const CMDS: [Cmd; 13] = [Cmd::Quit, Cmd::Save, Cmd::Load, Cmd::Options, Cmd::Shortcuts, Cmd::UiBigger, Cmd::UiSmaller, Cmd::UiReset,
-    Cmd::PauseInBackground, Cmd::QuitYes, Cmd::QuitNo, Cmd::FullScreen, Cmd::TrackpadPan];
+const CMDS: &[Cmd] = &[Cmd::Quit, Cmd::Save, Cmd::Load, Cmd::Options, Cmd::Shortcuts, Cmd::UiBigger, Cmd::UiSmaller, Cmd::UiReset,
+    Cmd::PauseInBackground, Cmd::QuitYes, Cmd::QuitNo, Cmd::FullScreen, Cmd::TrackpadPan, Cmd::InputLog, Cmd::MarkInput, Cmd::ShowInputLog];
 
 static PENDING: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
-/// The check-mark items: Game > Pause in Background, View > Trackpad Scrolling Pans.
+/// The check-mark items in Game, View and Help.
 #[derive(Clone, Copy)]
-pub enum Check { PauseBg, TrackpadPan }
-thread_local! { static CHECK_ITEMS: RefCell<[Option<Retained<NSMenuItem>>; 2]> = const { RefCell::new([None, None]) }; }
+pub enum Check { PauseBg, TrackpadPan, InputLog }
+thread_local! { static CHECK_ITEMS: RefCell<[Option<Retained<NSMenuItem>>; 3]> = const { RefCell::new([None, None, None]) }; }
 
 fn push(c: Cmd) { PENDING.lock().unwrap().push(c); }
 /// The commands queued since the last call (main thread, about_to_wait).
@@ -120,6 +120,12 @@ pub fn install_menu(pause_bg: bool, trackpad_pan: bool) {
 
     let h = submenu(&bar, "Help");
     item(&h, "Keyboard Shortcuts (F1)", None, "", CMD, Some(Cmd::Shortcuts));
+    sep(&h);
+    let shift = CMD | NSEventModifierFlags::NSEventModifierFlagShift;
+    let log = item(&h, "Record Input Diagnostics", None, "i", shift, Some(Cmd::InputLog));
+    CHECK_ITEMS.with(|c| c.borrow_mut()[Check::InputLog as usize] = Some(log));
+    item(&h, "Mark Input Problem", None, "b", shift, Some(Cmd::MarkInput));
+    item(&h, "Show Latest Input Log in Finder", None, "", none, Some(Cmd::ShowInputLog));
 
     app.setMainMenu(Some(&bar));
     unsafe {
@@ -132,6 +138,64 @@ pub fn install_menu(pause_bg: bool, trackpad_pan: bool) {
 /// NSApp.presentationOptions as bits (SHC_TRACE `P` lines: does AppKit keep ours after a transition?).
 pub fn presentation_bits() -> usize {
     MainThreadMarker::new().map_or(0, |mtm| NSApplication::sharedApplication(mtm).presentationOptions().bits())
+}
+
+fn game_view(window: &winit::window::Window) -> Option<&NSView> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::AppKit(h) = window.window_handle().ok()?.as_raw() else { return None };
+    Some(unsafe { h.ns_view.cast().as_ref() })
+}
+
+/// Sample the current pointer independently of queued winit events, in the same flipped view coordinates.
+/// Only used in the foreground. Clip to the view (plus one point to indicate which side it left).
+pub fn pointer(window: &winit::window::Window) -> Option<([f32; 2], usize)> {
+    let view = game_view(window)?;
+    let win = view.window()?;
+    if !win.isKeyWindow() { return None; }
+    let p = view.convertPoint_fromView(unsafe { win.mouseLocationOutsideOfEventStream() }, None);
+    let s = view.bounds().size;
+    Some(([p.x.clamp(-1., s.width + 1.) as f32, p.y.clamp(-1., s.height + 1.) as f32],
+        unsafe { objc2_app_kit::NSEvent::pressedMouseButtons() }))
+}
+
+thread_local! { static MOUSE_MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) }; }
+
+/// Observe only this window's mouse events before winit translates them. Always return the
+/// original event. No global monitor, keyboard events or Accessibility permission.
+pub fn monitor_mouse(window: &winit::window::Window) -> Option<()> {
+    use objc2_app_kit::{NSEvent, NSEventMask as M, NSEventType as T};
+    let view = game_view(window)?.retain();
+    let mask = M::MouseMoved | M::LeftMouseDragged | M::LeftMouseDown | M::LeftMouseUp
+        | M::RightMouseDown | M::RightMouseUp | M::RightMouseDragged | M::OtherMouseDown | M::OtherMouseUp | M::OtherMouseDragged;
+    let block = block2::RcBlock::new(move |ptr: std::ptr::NonNull<NSEvent>| {
+        // AppKit runs local monitors on the main thread. The event is valid throughout this call.
+        unsafe {
+            let e = ptr.as_ref();
+            if view.window().is_some_and(|w| w.windowNumber() == e.windowNumber()) {
+                let kind = match e.r#type() {
+                    T::LeftMouseDown => "down", T::LeftMouseUp => "up", T::LeftMouseDragged => "drag",
+                    T::RightMouseDown => "right_down", T::RightMouseUp => "right_up", T::RightMouseDragged => "right_drag",
+                    T::OtherMouseDown => "other_down", T::OtherMouseUp => "other_up", T::OtherMouseDragged => "other_drag",
+                    _ => "move",
+                };
+                let p = view.convertPoint_fromView(e.locationInWindow(), None);
+                let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut ts);
+                let uptime = ts.tv_sec as f64 + ts.tv_nsec as f64 / 1e9;
+                input_log!("appkit {kind} {} {} delta={},{} age_ms={:.3}", p.x, p.y, e.deltaX(), e.deltaY(), (uptime - e.timestamp()) * 1000.);
+            }
+        }
+        ptr.as_ptr()
+    });
+    let token = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) }?;
+    MOUSE_MONITOR.with(|m| *m.borrow_mut() = Some(token));
+    Some(())
+}
+
+pub fn stop_monitor_mouse() {
+    if let Some(token) = MOUSE_MONITOR.with(|m| m.borrow_mut().take()) {
+        unsafe { objc2_app_kit::NSEvent::removeMonitor(&token) }
+    }
 }
 
 /// A check-mark item's state.

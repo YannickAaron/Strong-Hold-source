@@ -59,6 +59,29 @@ Log: `~/Library/Logs/Strong Hold.log`. Ad-hoc signed: on another Mac the first o
 > Open (macOS 14) or System Settings > Privacy & Security > Open Anyway (macOS 15+) until we sign with a Developer ID.
 Env vars set before launch win, e.g. `open --env SHC_SHOT=/tmp/s.ppm "$HOME/Applications/Strong Hold.app"`.
 
+### Record a mouse or trackpad problem (macOS)
+
+1. Load a game, ideally the same save and zoom on both Macs. Leave the usual settings in place.
+2. Press **Cmd+Shift+I** (Help > Record Input Diagnostics). Look for **REC: Input**.
+3. Click a stationary troop, then click another and immediately move away. Drag a box slowly and quickly.
+   From the middle of the map push against the top edge, then try the Up arrow. After each failure press
+   **Cmd+Shift+B** (Help > Mark Input Problem). Note what went wrong at each mark and which device you used.
+4. Press **Cmd+Shift+I** again. Finder selects `~/Library/Logs/Strong Hold Input <timestamp>.log`.
+   Review and share that file with the notes. **Help > Show Latest Input Log in Finder** finds it later.
+   Record a short working example on the other Mac for comparison.
+
+The recorder is off by default. It saves locally on stop, normal quit, or automatically at two minutes or
+about 16 MiB, whichever comes first. Only manual stop opens Finder. Nothing is uploaded. The log includes
+Mac model, OS/build, display and game settings, game-window mouse events, modifiers, camera motion, game
+coordinates, unit IDs/types and timing. It excludes typed text, screenshots, account names and save paths.
+macOS combines trackpad and mouse pointer input; the log cannot identify which physical device moved it.
+
+For diagnosis, search backwards from each `MARK`. Compare `appkit` with `move`/`button` and the `frame`
+cursor with the independent `native` sample (a newer position can be normal). For clicks, follow `left`,
+`send_press`, `press`, `nearest`, `sim_cursor`, `release`, `apply` and `result`. For scrolling, check
+`leave`, `cursor_lock`/`edge_snap` and the three camera offsets: unchanged requested means no scroll was
+requested; a change reversed by the last offset indicates a map limit. `draw` and `step` show timing stalls.
+
 ## Format notes
 
 - Atlases are uploaded as-is (`Bc7RgbaUnormSrgb`, no decode). Unity stores rows bottom-up, so atlas

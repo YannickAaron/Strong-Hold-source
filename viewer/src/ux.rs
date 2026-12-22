@@ -11,7 +11,8 @@ use crate::{gestures, hud::{HudTri, Ui}, keys::Keys, App};
 /// App commands: the macOS menu bar (macos.rs) and the Ctrl shortcuts elsewhere ask for these.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // the quit sheet's answers and some items exist on macOS only
-pub enum Cmd { Quit, Save, Load, Options, Shortcuts, UiBigger, UiSmaller, UiReset, PauseInBackground, TrackpadPan, QuitYes, QuitNo, FullScreen }
+pub enum Cmd { Quit, Save, Load, Options, Shortcuts, UiBigger, UiSmaller, UiReset, PauseInBackground, TrackpadPan, QuitYes, QuitNo, FullScreen,
+    InputLog, MarkInput, ShowInputLog }
 
 #[derive(Default)]
 pub struct Ux {
@@ -215,6 +216,8 @@ impl App {
         }
         self.lock_cursor();
         self.mute_in_background();
+        #[cfg(target_os = "macos")]
+        if crate::input_log::active() { self.log_input_settings(); }
     }
     /// Lock Cursor to Window (FatControler: CursorLockMode.Confined) while the app is in front. macOS has no confined
     /// cursor (winit: not supported): the cursor is put back inside when it leaves (`ux_event` CursorLeft).
@@ -253,7 +256,9 @@ impl App {
                 if let Some(g) = &self.gfx {
                     let sz = crate::win_size(&g.window).to_logical::<f64>(g.window.scale_factor());
                     let [x, y] = self.cam.cursor.map(f64::from);
-                    let _ = g.window.set_cursor_position(winit::dpi::LogicalPosition::new(x.clamp(2.0, sz.width - 3.0), y.clamp(2.0, sz.height - 3.0)));
+                    let to = winit::dpi::LogicalPosition::new(x.clamp(2.0, sz.width - 3.0), y.clamp(2.0, sz.height - 3.0));
+                    let _result = g.window.set_cursor_position(to);
+                    input_log!("cursor_lock warp={to:?} ok={}", _result.is_ok());
                 }
                 true
             }
@@ -361,6 +366,8 @@ impl App {
     pub(crate) fn ux_about_to_wait(&mut self, el: &ActiveEventLoop) {
         #[cfg(target_os = "macos")]
         for c in crate::macos::take() { self.cmd(c, el); }
+        #[cfg(target_os = "macos")]
+        if let Some(reason) = crate::input_log::limit() { self.stop_input_log(reason); }
         #[cfg(target_os = "ios")]
         self.touch_tick(el);
         match self.ux.interval() {
@@ -406,6 +413,15 @@ impl App {
             Cmd::Load => self.open_menu(|m| m.open_load()),
             Cmd::Options => self.open_menu(|m| m.open_options()),
             Cmd::Shortcuts => self.ux.help = !self.ux.help,
+            #[cfg(target_os = "macos")]
+            Cmd::InputLog => if crate::input_log::active() { self.stop_input_log("manual"); } else { self.start_input_log(); },
+            #[cfg(target_os = "macos")]
+            Cmd::MarkInput => if crate::input_log::active() {
+                input_log!("MARK frame={}", self.frames);
+                self.ux.note("Input problem marked");
+            } else { self.ux.note("Start input recording with Cmd+Shift+I first"); },
+            #[cfg(target_os = "macos")]
+            Cmd::ShowInputLog => self.show_input_log(),
             Cmd::FullScreen => if let Some(g) = &self.gfx { crate::set_windowed(&g.window, g.window.fullscreen().is_some()) },
             Cmd::UiBigger | Cmd::UiSmaller | Cmd::UiReset => {
                 set_ui_scale_pct(match c { Cmd::UiBigger => ui_step(ui_scale_pct(), 1), Cmd::UiSmaller => ui_step(ui_scale_pct(), -1), _ => 100 });
@@ -439,12 +455,19 @@ fn hotkey_label(ui: &Ui, f: &str) -> String {
 pub(crate) fn overlay(ux: &mut Ux, ui: Option<&mut Ui>, keys: &Keys, window: &Window, mut hud: Vec<HudTri>) -> Vec<HudTri> {
     let Some(ui) = ui else { return hud };
     if ux.toast.as_ref().is_some_and(|t| t.1.elapsed() > Duration::from_millis(2500)) { ux.toast = None; }
-    if !ux.help && ux.toast.is_none() { return hud; }
+    #[cfg(target_os = "macos")]
+    let recording = crate::input_log::active();
+    #[cfg(not(target_os = "macos"))]
+    let recording = false;
+    if !ux.help && ux.toast.is_none() && !recording { return hud; }
     let sz = crate::win_size(&window).to_logical::<f32>(window.scale_factor());
     let (w, h, s) = (sz.width, sz.height, hud_scale(sz.width, sz.height));
     let keep = (ui.s, ui.w, ui.h); // the HUD drops its glyph cache when ui.s changes: put it back afterwards
     (ui.s, ui.w, ui.h) = (s, w, h);
     let out = &mut hud;
+    if recording {
+        ui.text(out, "REC: Input", 18.0 * s, 34.0 * s, 22.0, 1.0, 0.0, 0.0, GOLD);
+    }
     if let Some((t, _)) = &ux.toast {
         let tw = ui.text(&mut vec![], t, 0.0, 0.0, 26.0, 1.0, 0.0, 0.0, CREAM);
         let (x, y) = (w / 2.0, 90.0 * s);

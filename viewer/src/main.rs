@@ -1,4 +1,13 @@
 //! Minimal SHC DE sprite viewer: real BC7 atlases from the export cache, drawn as instanced quads.
+// Avoid formatting or inspecting game state when Help > Record Input Diagnostics is off.
+macro_rules! input_log {
+    ($($arg:tt)*) => {{
+        #[cfg(target_os = "macos")]
+        if crate::input_log::active() { crate::input_log::record(format_args!($($arg)*)); }
+    }};
+}
+#[cfg(target_os = "macos")]
+mod input_log;
 #[cfg(target_os = "macos")]
 mod ipa; // "Strong Hold iPhone Builder" (ipa.rs)
 mod audio;
@@ -1446,15 +1455,16 @@ impl App {
 
     /// Left button press / release at the cursor: HUD first, then the --live build tool, else start / stop panning.
     fn left_button(&mut self, down: bool) {
-        if self.editor_button(down) { return; } // the map editor (menu/editor.rs)
+        if self.editor_button(down) { input_log!("left editor"); return; } // the map editor (menu/editor.rs)
         #[cfg(feature = "live")]
-        if down && self.lan_click(self.cam.cursor) { return; } // the LAN chat panel (lan.rs)
+        if down && self.lan_click(self.cam.cursor) { input_log!("left lan_panel"); return; } // the LAN chat panel (lan.rs)
         let paused = self.play.as_ref().is_some_and(|p| !p.playing);
         let on_hud = down && self.ui.as_mut().is_some_and(|u| { u.paused = paused; u.click(self.cam.cursor) });
         if !down { if let Some(u) = self.ui.as_mut() { u.drag = None; } } // a dragged HUD slider lets go
         // --live with a building picked in the build menu: a map press is DLL_MapAction mouse state 1 (no pan);
         // the sim validates it and queues the chore only on a valid, affordable spot
         let mapper = self.ui.as_ref().and_then(|u| u.selected_mapper());
+        input_log!("left down={down} hud={on_hud} mapper={mapper:?} paused={paused} cursor={:?}", self.cam.cursor);
         let tool = !on_hud && match (mapper, self.play.as_mut().and_then(|p| Some((p.live.as_mut()?, &p.world.drawn)))) {
             (Some(mp), Some((l, _))) => {
                 let t = self.cam.tile_at(l.rot);
@@ -1491,6 +1501,10 @@ impl App {
             let (a, v) = (f.next(), f.next());
             if let (Some(d @ ("d" | "u")), Some(u)) = (a, self.ui.as_mut()) { u.down = d == "d"; }
             match (a, v.and_then(|v| v.split_once(','))) {
+                #[cfg(target_os = "macos")]
+                (Some("input-log"), _) => self.cmd(ux::Cmd::InputLog, el),
+                #[cfg(target_os = "macos")]
+                (Some("mark"), _) => self.cmd(ux::Cmd::MarkInput, el),
                 (Some("m"), Some((x, y))) => (self.cam.cursor, self.cam.cursor_in) = ([x.parse().unwrap(), y.parse().unwrap()], true),
                 (Some("d"), _) if self.menu.is_some() => if let Some(go) = self.menu.as_mut().unwrap().click(self.cam.cursor) { self.menu_go(go, el) },
                 (Some("u"), _) if self.menu.is_some() => {}
@@ -1934,6 +1948,11 @@ fn set_windowed(window: &Window, windowed: bool) {
 }
 
 impl ApplicationHandler for App {
+    #[cfg(target_os = "macos")]
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if input_log::active() { self.stop_input_log("exit"); }
+    }
+
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_some() { return; }
         // like the original's first run (Unity): fullscreen at the screen's size. SHC_SHOT runs and --sheet keep the old
@@ -2032,6 +2051,8 @@ impl App {
     }
 
     fn event(&mut self, el: &ActiveEventLoop, ev: WindowEvent) {
+        #[cfg(target_os = "macos")]
+        if input_log::active() { self.log_input_event(&ev); }
         // trackpad, focus / visibility, close button, F1 (ux.rs); whatever it doesn't take goes on below
         if self.ux_event(el, &ev) { return; }
         // the held left button: the button under it looks pressed (Ui::text_button); scripted runs: SHC_INPUT d / u
@@ -2073,6 +2094,7 @@ impl App {
                     Some(c) => self.cam.cursor = c,
                     None => self.cam.cursor_in = false,
                 }
+                input_log!("edge_snap cursor={:?} in={}", self.cam.cursor, self.cam.cursor_in);
                 trace(|w, t| { let _ = writeln!(w, "C {t} left {:?} in={}", self.cam.cursor, self.cam.cursor_in); });
             }
             WindowEvent::MouseInput { button: MouseButton::Left, state, .. } if self.menu.is_some() => {
@@ -2198,10 +2220,17 @@ impl App {
                     let before = self.cam.off;
                     // Options > Controls: Scroll speed 0..15 = 0.5×..2× (GetScrollSpeed), Push map scrolling
                     let speed = menu::opt_num("ScrollSpeed", 5.0) * 0.1 + 0.5;
-                    self.cam.scroll(sz.width, sz.height, sf, self.mods.shift_key(), dt, speed, menu::opt("PushMapScrolling", true) && !cfg!(target_os = "ios")); // phone: a finger near the edge is no push
+                    let edges = menu::opt("PushMapScrolling", true) && !cfg!(target_os = "ios"); // phone: a finger near the edge is no push
+                    self.cam.scroll(sz.width, sz.height, sf, self.mods.shift_key(), dt, speed, edges);
+                    #[cfg(target_os = "macos")]
+                    let requested = self.cam.off;
                     if self.cam.off != before { self.tutorial_action(1, -1) } // CameraControls2D: the camera scrolled
                     self.cam.ui_hidden = self.ui.as_ref().is_some_and(|u| u.hidden);
                     self.cam.limit(sz.width, sz.height, sf, ux::hud_scale(sz.width, sz.height));
+                    #[cfg(target_os = "macos")]
+                    if input_log::active() {
+                        self.log_input_frame(before, requested, dt, edges);
+                    }
                 }
                 self.frame_times.push((now - self.last).as_secs_f32() * 1000.0);
                 self.last = now;
@@ -2441,6 +2470,9 @@ impl App {
                 let hud = ux::overlay(&mut self.ux, self.ui.as_mut(), &self.keys, &g.window, hud); // F1 sheet, notices
                 let t_pre = Instant::now();
                 draw(g, &self.cam, tris, rows, &hud, shot.as_deref());
+                input_log!("draw {} work_us={} draw_us={} drawable_wait_us={} cursor={:?} off={:?} menu={}",
+                    self.frames, (t_pre - now).as_micros(), t_pre.elapsed().as_micros(), TRACE_ACQ.load(std::sync::atomic::Ordering::Relaxed),
+                    self.cam.cursor, self.cam.off, self.menu.is_some());
                 // F frame, µs: frame start, slide clock, work before draw, drawable wait, draw incl. the wait; sim Frames
                 // taken, sim tick, camera offset x y, zoom
                 trace(|w, _| {

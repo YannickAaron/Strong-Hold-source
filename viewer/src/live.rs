@@ -320,6 +320,8 @@ mod sim {
                 }
             }
             self.sel = out.selected.iter().flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes())).collect();
+            input_log!("result tick={} step={step} tile={:?} sh1={} lan={} selected={} id_type={:?}",
+                self.tick(), self.mouse, inp.sh1_rts, self.in_mp(), out.selected.len(), &out.selected[..out.selected.len().min(8)]);
             self.troop.track(&out.draw);
             // completeSelectionBox; not in a replay, which plays the recorded selection writes
             let play = matches!(self.tap, Some(crate::game_replay::Tap::Play(_)));
@@ -1398,6 +1400,7 @@ impl Thread {
                     if !playing { l.set_paused(false); } // '.' while paused: one real tick
                     let (t_step, c_step) = (Instant::now(), crate::thread_cpu_us());
                     let recs = l.step();
+                    input_log!("step tick={} work_us={} late_us={}", l.tick(), t_step.elapsed().as_micros(), t_step.saturating_duration_since(due_at).as_micros());
                     // SHC_TRACE: tick, µs: now, step wall, start after due, step CPU (wall ≫ CPU = the thread was preempted)
                     crate::trace(|w, now| { let _ = writeln!(w, "S {} {now} {} {} {}", l.tick(), t_step.elapsed().as_micros(), t_step.saturating_duration_since(due_at).as_micros(), crate::thread_cpu_us() - c_step); });
                     if !playing { l.set_paused(true); }
@@ -1432,13 +1435,17 @@ impl Thread {
     /// Left press on the map with no build tool at world px `w` / window px `s` (DLL_TroopSelection state 1). `drawn`:
     /// the units' drawn base points (replay::World::drawn), so the press picks a walking unit where it shows.
     pub fn press(&mut self, w: [f32; 2], s: [f32; 2], drawn: &std::collections::HashMap<i32, [f32; 2]>) {
+        input_log!("send_press screen={s:?} world={w:?} replay={} previous={:?}", self.replay, self.press_w);
         self.send_drawn(drawn);
         self.press_w = Some(w);
         self.send(Cmd::Troops(TroopIn::Press(w, s, self.rect.get())));
     }
 
     /// Left release after `press` (state 3).
-    pub fn release(&mut self) { if self.press_w.take().is_some() { self.send(Cmd::Troops(TroopIn::Release)); } }
+    pub fn release(&mut self) {
+        input_log!("send_release start={:?} replay={}", self.press_w, self.replay);
+        if self.press_w.take().is_some() { self.send(Cmd::Troops(TroopIn::Release)); }
+    }
 
     /// The cursor at world px `w` / window px `s` (+ the held modifiers): sent when anything changed. The units' drawn
     /// places go with it, and every 100 ms while the cursor rests (they walk on under it).
