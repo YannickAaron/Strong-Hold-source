@@ -78,7 +78,7 @@ struct Sprite { atlas: u32, x: f32, y: f32, w: f32, h: f32, px: f32, py: f32, me
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-/// `color.a == 0`: solid `color.rgb`, no texture (flat map tiles). Otherwise texture * color, with the atlas mask
+/// `color.a <= 0`: flat `color.rgb`, zero opaque, negative for opacity. Otherwise texture * color, with the atlas mask
 /// area tinted by `team.rgb` (`team.a` = 0 disables).
 struct Vert { pos: [f32; 2], uv: [f32; 2], color: [f32; 4], team: [f32; 4] }
 type Tri = (u32, [Vert; 3]); // (atlas, triangle)
@@ -361,16 +361,6 @@ impl Cam {
     /// building bodies catch the cursor like the game's. Flat inverse of cell_px without heights.
     /// ponytail: moat / pitch drags keep the press height in the game (getFixedHeightMouseOver); not done here
     fn tile_at(&self, rot: i16) -> [i32; 2] { self.tile_at_px(self.cursor, rot) }
-
-    /// Window px of a game position (engine coords of rotation `rot`, fractional) on the ground: cell_px of the West
-    /// frame, raised by the nearest tile's height like a tile sprite (koth.rs's hill).
-    fn ground(&self, rot: i16, x: f32, y: f32) -> [f32; 2] {
-        const S: f32 = replay::N as f32 - 1.0;
-        let (wx, wy) = match rot { 0 => (y, S - x), 2 => (S - x, S - y), 4 => (S - y, x), _ => (x, y) }; // replay::to_west
-        let i = (wy.round().clamp(0.0, S) as usize) * replay::N + wx.round().clamp(0.0, S) as usize;
-        let h = self.heights.get(i).copied().unwrap_or(0) as f32;
-        [self.off[0] - (wx + wy) * 32.0 * self.zoom, self.off[1] + ((wx - wy) * 16.0 - h * 2.0) * self.zoom]
-    }
 
     fn tile_at_px(&self, px: [f32; 2], rot: i16) -> [i32; 2] { self.tile_pick(px, rot, true, self.use_bld) }
 
@@ -1264,8 +1254,10 @@ impl App {
         // King of the Hill (koth.rs): a standing flag (GM 76, the pole's foot at the pivot) on the hill's centre, waving
         // (frames 8..19): on the tower's top in its owner's colour (neutral gold for the hill player's), else on the
         // ground in the holder's
+        let mut stones = vec![];
         if let Some(b) = p.huds.get(p.at.saturating_sub(1)).and_then(|h| h.hill.as_ref()) {
             let (wx, wy) = replay::to_west_pub(p.world.rot, b.hill.x as i16, b.hill.y as i16);
+            stones = koth::ring(b, wx, wy, &p.world);
             let i = (wy.clamp(0, replay::N as i16 - 1) as usize) * replay::N + wx.clamp(0, replay::N as i16 - 1) as usize;
             let [x, y] = replay::cell_px(wx, wy);
             let r = &p.world.tiles[i];
@@ -1274,20 +1266,29 @@ impl App {
                 f => (if f == b.hill.keeper { 0 } else { f as u8 }, b.height as f32 * 2.0), // on the tower's top
             };
             let frame = 9 + (self.start.elapsed().as_secs_f32() * 10.0) as i16 % 12;
-            // over the tower (its roof too): sorted after the footprint's front corner
+            // Sort after the footprint's front corner, even on a ground hill where the
+            // centre flag can otherwise disappear in the trees. Give that flag a taller pole.
             let front = [(-2, -2), (3, -2), (-2, 3), (3, 3)].map(|(dx, dy)| { let (a, c) = replay::to_west_pub(p.world.rot, (b.hill.x + dx) as i16, (b.hill.y + dy) as i16); a as i32 - c as i32 });
-            let row = if b.fort > 0 { front.into_iter().max().unwrap_or(0) + 1 } else { replay::row(i) };
+            let row = front.into_iter().max().unwrap_or(0) + 1;
             if let Some(s) = p.gm.body(76, frame) {
-                objs.push(((row, 41, 0, 0), s, [x, y - r[5] as f32 * 2.0 - lift], [1.0; 4], p.gm.team(76, owner as i16, &p.world.colours), 1.0));
+                let scale = if b.fort == 0 { 1.4 } else { 1.0 };
+                objs.push(((row, 41, 0, 0), s, [x, y - r[5] as f32 * 2.0 - lift], [1.0; 4], p.gm.team(76, owner as i16, &p.world.colours), scale));
             }
         }
         objs.sort_by_key(|o| o.0);
         p.objs.clear();
         p.obj_rows.clear();
+        // The boundary sits on the terrain, behind the troops in its row.
+        let mut stones = stones.into_iter().peekable();
         for (key, s, pos, color, team, k) in objs {
+            while let Some((row, tri)) = stones.next_if(|&(row, _)| row <= key.0) {
+                p.objs.push(tri);
+                p.obj_rows.push(row);
+            }
             self.push_c(&mut p.objs, s, pos, k, color, team);
             p.obj_rows.resize(p.objs.len(), key.0);
         }
+        for (row, tri) in stones { p.objs.push(tri); p.obj_rows.push(row); }
         p.world.drawn.extend(drawn);
         p.world.drawn_at = Some(p.now);
         self.play = Some(p);
@@ -2311,21 +2312,7 @@ impl App {
                         u.edge_mask = self.cam.edge_mask;
                         match &mut self.editor {
                             Some(e) => e.draw(u, &p.huds.get(t).cloned().unwrap_or_default(), sz.width, sz.height, self.cam.cursor, u.radar),
-                            None => {
-                                let mut hud = u.draw(&p.huds.get(t).cloned().unwrap_or_default(), sz.width, sz.height, self.cam.cursor, label, ghost.as_ref());
-                                // King of the Hill (koth.rs): the hill on the ground under the HUD, the score bar over it
-                                // until the game is decided (the end banner takes the top then)
-                                let st = p.huds.get(t);
-                                match st.and_then(|h| h.hill.as_ref()) {
-                                    Some(b) => {
-                                        let mut under = vec![];
-                                        koth::ring(&mut under, b, |x, y| self.cam.ground(p.world.rot, x, y), self.start.elapsed().as_secs_f32());
-                                        if st.and_then(|h| h.end.as_ref()).is_none_or(|e| e.result == 0) { koth::bar(u, &mut hud, b, sz.width, sz.height); }
-                                        [under, hud].concat()
-                                    }
-                                    None => hud,
-                                }
-                            }
+                            None => u.draw(&p.huds.get(t).cloned().unwrap_or_default(), sz.width, sz.height, self.cam.cursor, label, ghost.as_ref()),
                         }
                     }
                     _ => vec![],

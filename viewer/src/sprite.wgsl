@@ -22,7 +22,8 @@ fn vs(@location(0) pos: vec2<f32>, @location(1) uv: vec2<f32>, @location(2) colo
 
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
-    if (i.color.a == 0.0) { return vec4<f32>(i.color.rgb, 1.0); } // flat map colour, no texture
+    // Flat map colour: zero is opaque as before, negative encodes opacity for ground markers.
+    if (i.color.a <= 0.0) { return vec4<f32>(i.color.rgb, select(-i.color.a, 1.0, i.color.a == 0.0)); }
     let t = textureSample(atlas, samp, i.uv);
     let m = textureSample(mask, samp, i.uv);
     if (screen.debug > 0.0) { return vec4<f32>(m.rgb, t.a); } // SHC_MASK=1: show the mask

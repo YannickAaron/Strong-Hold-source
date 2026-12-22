@@ -26,7 +26,8 @@ use std::time::{Duration, Instant};
 
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
-const VERSION: u32 = 10; // 7: custom lords (Lobby.customs, Human.missing, Msg::Have); 8: Extended rules (Lobby.extended, one more memory page); 9: Lobby.competitive, custom maps (map_sum, MapFile); 10: the gate at T + 1 (MIN_DELAY 2)
+// 7: custom lords; 8: Extended rules; 9: competitive games and custom maps; 10: T + 1 gate (MIN_DELAY 2).
+const VERSION: u32 = 11; // 11: hill placement, AI, koth3 state and outpost limits must agree on every peer.
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
 /// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.
@@ -2495,6 +2496,45 @@ mod tests {
     use games::*;
     #[cfg(feature = "live")]
     use crate::live::Live;
+
+    /// Four outposts per player, both human. Leave one place in each army:
+    /// simultaneous guards must share it, and raids may replace a loss only once.
+    #[cfg(feature = "live")]
+    #[test]
+    fn outposts_share_the_army_limit_in_lockstep() {
+        use shc_sim::{game, units};
+        let map = "MP-The rocky divide.map";
+        if !crate::skirmish::maps_dir().join(map).exists() { return; }
+        let ls = start_with(1, 25, |l| {
+            l.map = map.into();
+            l.ais.clear();
+            l.outposts = true;
+        });
+        let armies = |l: &Live| [1, 2].map(|p| l.mem_ref().i32(game::player(p) + 0x53c));
+        let mut ls = run_all(ls, 1000);
+        for l in &mut ls {
+            assert_eq!(armies(l), [12, 12]);
+            l.mem().set_i32(game::GOLD_LIMIT_SRC, 206); // (206 - 100) / 2 - 40 = 13
+        }
+        let mut ls = run_all(ls, 2100); // guards at 1202, first waves at 2001
+        for l in &mut ls {
+            assert_eq!(armies(l), [13, 13]);
+            let m = l.mem();
+            let guard = (1..m.i32(units::OBJ)).find(|&i| {
+                let r = units::u(i);
+                m.i16(r + 0x96) == 1 && m.i16(r + 0x42a) == 50
+            }).unwrap();
+            m.set_i16(units::u(guard) + 0x8c, 3); // delete on the next unit pass
+        }
+        let ls = run_all(ls, 2101);
+        assert_eq!(armies(&ls[0]), [12, 13]);
+        let mut ls = run_all(ls, 2500);
+        for l in &ls {
+            assert_eq!(armies(l), [13, 13]);
+            assert_eq!(l.net.as_ref().unwrap().resyncs, 0);
+        }
+        assert_eq!(sums(&mut ls[0]), sums(&mut ls[1]));
+    }
 
     /// Adaptive delay + compact messages: on localhost the delay drops from the start's 10 to ≤ 4 ticks; the peers stay
     /// in sync; a quiet tick costs few bytes.

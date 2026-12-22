@@ -303,6 +303,7 @@ mod sim {
                 bink_playing: self.ev.video.playing(), // SFXManager.isBinkPlaying (video.rs)
                 ..Default::default()
             };
+            if let Some(h) = &self.hill { h.protect(&mut self.m); } // also after loading a save
             if let Some(crate::game_replay::Tap::Rec(r)) = &mut self.tap { r.hill.get_or_insert_with(|| self.hill.clone()); } // a replay's start
             if let Some(tap) = &mut self.tap { if !tap.before(&mut self.m, &mut inp) { return vec![]; } } // replay over: no tick
             if let Some(n) = &mut self.net { n.before(&mut self.m); } // LAN: peers' chores in, exec-tick timing

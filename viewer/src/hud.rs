@@ -430,7 +430,7 @@ pub(crate) struct Button { pub(crate) screen: usize, pub(crate) name: String, pu
 struct Glyph { uv: [f32; 4], m: fontdue::Metrics }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit { Tab(usize), Build(usize), Stance(usize), Order(usize), Panel, Act(i32, i32, i32), Delete(i32), Flag(i32), TradeType(i32), TradeGood(i32, i32), Trade(i32, i32), Stored(i32), Radar, Engi(bool), Recruit(i32, Option<&'static str>), Goals, Goods, Options, Mode(i32), Help(i32),
-    Workshop(i32, i32), Slider(u8, i32), Auto(u8, i32, i32), Confirm(u8), Briefing,
+    Workshop(i32, i32), Slider(u8, i32), Auto(u8, i32, i32), Confirm(u8), Briefing, HillSize,
     Ally(u8, i32), Fb(i32), Cg(u8, i32), Merit(u8, i32) } // overlays.rs: allies panel, Free Build menu, control groups, standings
 
 /// The trading panel's auto-trade view (HUD_Buildings TradePost_Trade_Auto): on / off, the buy and sell slider
@@ -637,6 +637,7 @@ pub struct Ui {
     seen: (u32, u32),                          // serials of the last message / pick event taken from `Events`
     goals: bool,                               // the objectives popup is open (Show_HUD_Objectives)
     goods_on: bool,                            // the goods bar is shown (ours: on at a game's start, DE hides it)
+    pub(crate) hill_compact: bool,             // local HUD choice, independent of the match and replay
     pub edge_mask: f32, // MapLowerEdgeMaskHeight (design px, 0 = hidden): main.rs's camera limit sets it
     pub rclick: Option<RightClick>, // the right-click menu while the right button is held (HUD_RightClick)
     pub hidden: bool,               // the in-game UI is hidden (MainControls.IsUIVisible false; right-click menu left)
@@ -691,7 +692,7 @@ impl Ui {
         white_block(&mut font_rgba);
         Some(Self { rects, colour_rects, colour: 1, strings, langs, goods, build, tabs, troops, titles, font, glyphs: HashMap::new(), font_rgba, pen: (4, 0, 0), font_dirty: true,
             hits: vec![], screen: 1, selected: None, tent: None, radar: false, actions: vec![], actions4: vec![], drag: None, allies: None, merit: None, fb: None, cg: false, lords: Lords::default(), delete: None, radar_click: None, radar_at: [0.0; 4], message: None, sub_mode: None, shift: false, open_menu: false, help: None, ctrl: false, paused: false, engi: false, order: None, ost: Default::default(), bar: None, seen: (0, 0), goals: false, goods_on: true, edge_mask: 0.0, rclick: None, hidden: false, flat: false,
-            open_briefing: false, confirm: None, auto: None, auto_goods: ([[0; 25]; 2], [0; 25]), prev_trade: 0, trade_err: None, seen_ret: 0, last_panel: (0, 0), panel_tip: None, down: false, extreme_help: (false, None), s: 1.0, w: 0.0, h: 0.0 })
+            hill_compact: false, open_briefing: false, confirm: None, auto: None, auto_goods: ([[0; 25]; 2], [0; 25]), prev_trade: 0, trade_err: None, seen_ret: 0, last_panel: (0, 0), panel_tip: None, down: false, extreme_help: (false, None), s: 1.0, w: 0.0, h: 0.0 })
     }
 
     /// Text `key` in the language in use (lang.rs): its strings.tsv column, English (the first column) where that one
@@ -871,6 +872,7 @@ impl Ui {
                 k => { if k == 1 { self.actions.push([1011, 0, 0]); } self.confirm = None; } // Yes: Troops_Disband
             },
             Hit::Briefing => self.open_briefing = true,
+            Hit::HillSize => self.hill_compact = !self.hill_compact,
             // ButtonChangeWorkshopOutput: SetNextWeaponMade (1023) for this workshop, every one of its kind with Shift
             Hit::Workshop(id, g) => self.actions.push([1023, if self.shift { -1 } else { id }, g]),
             Hit::Slider(k, id) => { self.drag = Some((p, k, id, c[0])); self.slider(k, id, frac) }
@@ -1403,13 +1405,17 @@ impl Ui {
     /// BDR_SH1DEc around screen rect `p`, the carved frame only (the inside is the caller's): Panel_Border_* strips 30
     /// px (18 out, 12 in) tiled 250 long, Panel_Corner_2_* corners; `s` = the layout's scale.
     pub(crate) fn frame_c(&self, out: &mut Vec<HudTri>, p: [f32; 4], s: f32) {
+        self.panel_frame(out, p, s, "Panel_Corner_2_");
+    }
+
+    pub(crate) fn panel_frame(&self, out: &mut Vec<HudTri>, p: [f32; 4], s: f32, corner: &str) {
         let ([x0, y0, x1, y1], e) = (p, |v: f32| v * s);
         self.img_tiled(out, "Panel_Border_Top", [x0 - e(1.0), y0 - e(18.0), x1 + e(1.0), y0 + e(12.0)], e(250.0), e(30.0));
         self.img_tiled(out, "Panel_Border_Bottom", [x0 - e(1.0), y1 - e(12.0), x1 + e(1.0), y1 + e(18.0)], e(250.0), e(30.0));
         self.img_tiled(out, "Panel_Border_Left", [x0 - e(18.0), y0 - e(1.0), x0 + e(12.0), y1 + e(1.0)], e(30.0), e(250.0));
         self.img_tiled(out, "Panel_Border_Right", [x1 - e(12.0), y0 - e(1.0), x1 + e(18.0), y1 + e(1.0)], e(30.0), e(250.0));
         for (k, x, y) in [("Top_Left", x0 - e(18.0), y0 - e(18.0)), ("Top_Right", x1 - e(12.0), y0 - e(18.0)), ("Bottom_Left", x0 - e(18.0), y1 - e(12.0)), ("Bottom_Right", x1 - e(12.0), y1 - e(12.0))] {
-            self.img(out, &format!("Panel_Corner_2_{k}"), [x, y, x + e(30.0), y + e(30.0)], [1.0; 4]);
+            self.img(out, &format!("{corner}{k}"), [x, y, x + e(30.0), y + e(30.0)], [1.0; 4]);
         }
     }
 
@@ -2309,6 +2315,10 @@ impl Ui {
             self.hits.push((self.radar_at, Hit::Radar));
         }
 
+        if let Some(b) = st.hill.as_ref().filter(|_| st.end.as_ref().is_none_or(|e| e.result == 0)) {
+            let (panel, button) = crate::koth::bar(self, &mut out, b, st.lords.me, cursor);
+            self.hits.extend([(panel, Hit::Panel), (button, Hit::HillSize)]);
+        }
         self.overlays(st, &mut out, cursor, troops);
         if let Some(t) = self.panel_tip.take() { tip = Some(t); }
         self.message_bar(st, &mut out);

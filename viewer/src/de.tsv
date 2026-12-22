@@ -177,7 +177,7 @@ The host picks the mode.	Der Host wählt den Modus.
 Conquest	Eroberung
 Last lord standing wins, together with his allies.	Der letzte verbliebene Lord gewinnt, zusammen mit seinen Verbündeten.
 King of the Hill	König des Hügels
-Hold the hill in the map's middle with soldiers: 1 point per second while nobody else is on it. Hold it alone for 20 seconds to take its fort. The first side to the target wins.	Haltet den Hügel in der Kartenmitte mit Soldaten: 1 Punkt pro Sekunde, solange kein anderer darauf steht. Haltet ihn 20 Sekunden allein, um sein Fort einzunehmen. Wer zuerst das Ziel erreicht, gewinnt.
+Hold the hill with soldiers to score 1 point per second while no enemies are on it. If there is a fort, hold for 20 seconds to take it. The first side to the target wins.	Haltet den Hügel mit Soldaten, um ohne Gegner dort 1 Punkt pro Sekunde zu erhalten. Gibt es ein Fort, nehmt Ihr es nach 20 Sekunden ein. Wer zuerst das Ziel erreicht, gewinnt.
 Short	Kurz
 Normal	Normal
 Long	Lang
@@ -185,7 +185,15 @@ Long	Lang
 {}: {} points ({} min on the hill)	{}: {} Punkte ({} Min. auf dem Hügel)
 The first side to {} points wins: at least {} minutes alone on the hill.	Wer zuerst {} Punkte hat, gewinnt: mindestens {} Minuten allein auf dem Hügel.
 Contested!	Umkämpft!
-{} takes the fort in {} s	{} nimmt das Fort in {} s ein
+Taking fort	Fort erobern
+Fort guards: {}	Fortwachen: {}
+Unclaimed	Unbesetzt
+King: {}	König: {}
+Team {}	Team {}
+You	Ihr
+Side	Partei
+Hold to win	Noch halten
+{} to win	{} bis Sieg
 # end of a game
 Replay saved	Wiederholung gespeichert
 Save Replay	Wiederholung speichern
