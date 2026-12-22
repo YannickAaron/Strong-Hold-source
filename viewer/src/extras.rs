@@ -8,7 +8,8 @@ use super::*;
 
 /// The screen's own clicks.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum A { Open, Folder, Check, Notes, Import, Replace(bool), Lord(u8), Maps(bool), Map(u8), MapsFolder, Ach(bool) }
+pub enum A { Open, Folder, Check, Notes, Import, Replace(bool), Lord(u8), Maps(bool), Map(u8), MapsFolder, Ach(bool),
+    #[cfg(target_os = "macos")] Report }
 
 /// The achievements list is up instead of the columns.
 static ACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -64,6 +65,8 @@ impl Menu {
                 let _ = std::process::Command::new("open").arg(&dir).spawn();
             }
             A::Check => crate::update::check_now(),
+            #[cfg(target_os = "macos")]
+            A::Report => crate::macos::report(),
             A::Ach(on) => ACH.store(on, std::sync::atomic::Ordering::Relaxed),
             A::Notes => { self.open_options(); if let Screen::Options(op) = &mut self.screen { op.page = 5; } }
             A::Import => if let Some(f) = crate::lord_share::pick_zip() { crate::lord_share::import_ui(&f, false) },
@@ -169,6 +172,9 @@ impl Menu {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        self.button(ui, out, if crate::input_log::active() { "Finish Recording" } else { "Report a Problem" },
+            380.0, 910.0, 360.0, 56.0, Act::Extras(A::Report), cursor);
         self.button(ui, out, "Back", 840.0, 910.0, 240.0, 56.0, Act::Back, cursor);
     }
 

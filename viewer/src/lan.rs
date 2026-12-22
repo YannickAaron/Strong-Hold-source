@@ -1977,6 +1977,16 @@ pub(crate) fn ask_speed(rate: f32) -> bool {
 /// A LAN game runs (Director.MultiplayerGame).
 pub(crate) fn in_game() -> bool { UI.lock().unwrap().is_some() }
 
+#[cfg(all(feature = "live", target_os = "macos"))]
+pub(crate) fn log_diagnostics() {
+    let Some(st) = UI.lock().unwrap().clone() else { return };
+    let Ok(s) = st.try_lock() else { return };
+    // Omit addresses, player names, chat and free-form error/hold text.
+    input_log!("lan protocol={VERSION} slot={} players={} delay={} rtt_ms={:.1} pings={:?} waiting={:?} wait_ms={:?} hold={} paused={} error={}",
+        s.me, s.players.len(), s.delay, s.rtt_ms, s.pings, s.waiting_for,
+        s.waiting_since.map(|t| t.elapsed().as_millis()), s.holding.is_some(), s.paused.is_some(), s.error.is_some());
+}
+
 /// main.rs insult keys in a LAN game: insult `n` to every player (SendIngameChatInsult to all of
 /// GetMultiplayerChatInfo's players); it shows here through the chat log like a sent one (speech, MuteInsults).
 pub(crate) fn send_insult(n: usize) {
@@ -2009,6 +2019,7 @@ impl crate::App {
         let s = { let mut s = st.lock().unwrap(); let c = s.clone(); s.rate = None; c };
         if let Some(r) = s.rate { p.rate = r as f32; } // the host set everyone's game speed (Lockstep::set_speed)
         if let Some(e) = s.error {
+            input_log!("lan stopped error=true");
             *UI.lock().unwrap() = None;
             self.menu_go(crate::menu::Go::ToMenu, el);
             if let Some(m) = &mut self.menu { m.error = Some(e); }

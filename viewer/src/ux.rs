@@ -12,7 +12,7 @@ use crate::{gestures, hud::{HudTri, Ui}, keys::Keys, App};
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(dead_code)] // the quit sheet's answers and some items exist on macOS only
 pub enum Cmd { Quit, Save, Load, Options, Shortcuts, UiBigger, UiSmaller, UiReset, PauseInBackground, TrackpadPan, QuitYes, QuitNo, FullScreen,
-    InputLog, MarkInput, ShowInputLog }
+    InputLog, MarkInput, ShowInputLog, Report, ReviewLog, DraftIssue }
 
 #[derive(Default)]
 pub struct Ux {
@@ -367,7 +367,7 @@ impl App {
         #[cfg(target_os = "macos")]
         for c in crate::macos::take() { self.cmd(c, el); }
         #[cfg(target_os = "macos")]
-        if let Some(reason) = crate::input_log::limit() { self.stop_input_log(reason); }
+        self.diagnostics_tick();
         #[cfg(target_os = "ios")]
         self.touch_tick(el);
         match self.ux.interval() {
@@ -418,10 +418,15 @@ impl App {
             #[cfg(target_os = "macos")]
             Cmd::MarkInput => if crate::input_log::active() {
                 input_log!("MARK frame={}", self.frames);
-                self.ux.note("Input problem marked");
-            } else { self.ux.note("Start input recording with Cmd+Shift+I first"); },
+                self.log_game_status();
+                self.ux.note("Problem marked. Cmd+Shift+I saves the log.");
+            } else { self.ux.note("Start recording with Cmd+Shift+I first"); },
             #[cfg(target_os = "macos")]
             Cmd::ShowInputLog => self.show_input_log(),
+            #[cfg(target_os = "macos")]
+            Cmd::Report | Cmd::ReviewLog => self.report_problem(c == Cmd::ReviewLog),
+            #[cfg(target_os = "macos")]
+            Cmd::DraftIssue => self.draft_issue(),
             Cmd::FullScreen => if let Some(g) = &self.gfx { crate::set_windowed(&g.window, g.window.fullscreen().is_some()) },
             Cmd::UiBigger | Cmd::UiSmaller | Cmd::UiReset => {
                 set_ui_scale_pct(match c { Cmd::UiBigger => ui_step(ui_scale_pct(), 1), Cmd::UiSmaller => ui_step(ui_scale_pct(), -1), _ => 100 });
@@ -466,7 +471,7 @@ pub(crate) fn overlay(ux: &mut Ux, ui: Option<&mut Ui>, keys: &Keys, window: &Wi
     (ui.s, ui.w, ui.h) = (s, w, h);
     let out = &mut hud;
     if recording {
-        ui.text(out, "REC: Input", 18.0 * s, 34.0 * s, 22.0, 1.0, 0.0, 0.0, GOLD);
+        ui.text(out, "REC   Cmd+Shift+B: Mark   Cmd+Shift+I: Stop", 18.0 * s, 34.0 * s, 20.0, 1.0, 0.0, 0.0, GOLD);
     }
     if let Some((t, _)) = &ux.toast {
         let tw = ui.text(&mut vec![], t, 0.0, 0.0, 26.0, 1.0, 0.0, 0.0, CREAM);

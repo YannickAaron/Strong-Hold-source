@@ -387,6 +387,16 @@ impl Menu {
     /// Back from a sub-screen: the pause menu in game, else the main menu.
     fn home(&self) -> Self { if self.in_game { Self::pause(self.can_restart) } else { Self::main() } }
     pub fn is_pause(&self) -> bool { matches!(self.screen, Screen::Pause) }
+    #[cfg(target_os = "macos")]
+    pub fn diagnostic_screen(&self) -> &'static str {
+        use Screen::*;
+        match self.screen {
+            Main => "main", Load => "load", Save => "save", Lobby(_) => "lobby", Pause => "pause",
+            Campaigns => "campaigns", Missions(..) => "missions", Briefing(_) => "briefing", Story(_) => "story",
+            Sandbox => "sandbox", Solo(_) => "solo", Options(_) => "options", Trail(_) => "trail", Mp(_) => "multiplayer",
+            Credits(_) => "credits", Help(_) => "help", Editor(_) => "editor", Lord(_) => "lord", Extras => "extras",
+        }
+    }
     /// Screen B for campaign c (0..7), its highest unlocked mission selected (CurrentSelectedHistorical<c>Mission).
     pub fn missions(c: usize) -> Self {
         let progress = skirmish::Progress::load();

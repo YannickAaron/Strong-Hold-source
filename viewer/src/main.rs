@@ -1,5 +1,5 @@
 //! Minimal SHC DE sprite viewer: real BC7 atlases from the export cache, drawn as instanced quads.
-// Avoid formatting or inspecting game state when Help > Record Input Diagnostics is off.
+// Avoid formatting or inspecting game state when Help > Record Diagnostics is off.
 macro_rules! input_log {
     ($($arg:tt)*) => {{
         #[cfg(target_os = "macos")]
@@ -167,6 +167,8 @@ fn split_frame(name: &str) -> Option<(String, u32)> {
 }
 
 struct Gfx {
+    #[cfg(target_os = "macos")]
+    adapter_info: wgpu::AdapterInfo,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     offscreen: Option<wgpu::Texture>, // headless runs draw here instead of the (never configured) surface
@@ -1581,6 +1583,7 @@ impl App {
     /// F1 is FreeBuildEvents in game (the key sheet: Cmd+/, F1 in the menus). Not ported: ShowPings (OST_PINGS, the
     /// peers' network latency), Special (the scenario editor's special start), EditorShowConnections (a debug layer).
     fn hotkey(&mut self, f: &str) {
+        input_log!("action id={:?}", keys::code(f));
         #[cfg(feature = "live")]
         if f == "Pause" && self.lan_pause() { return; } // a LAN game: pause / resume for everyone (lan.rs)
         // the screen-centre tile (SetBookmark: CalcMapTileFromMousePos at the centre, no building heights)
@@ -2650,7 +2653,8 @@ async fn init_gfx(window: Arc<Window>, atlases: &[Atlas], with_hud: bool) -> Gfx
         println!("uploaded UI atlas in {:.2}s", t0.elapsed().as_secs_f32());
         HudGfx { screen_buf, buf, groups, font, radar, video, screen, small, coa }
     });
-    Gfx { window, surface, offscreen, device, queue, config, pipeline, screen_buf, inst_buf, groups, static_buf: None, hud, loading: Some(loading) }
+    Gfx { #[cfg(target_os = "macos")] adapter_info: adapter.get_info(),
+        window, surface, offscreen, device, queue, config, pipeline, screen_buf, inst_buf, groups, static_buf: None, hud, loading: Some(loading) }
 }
 
 /// A headless run's frame: a texture of the surface's size and format (shots read it back like a drawable).
@@ -2679,7 +2683,7 @@ fn draw(g: &Gfx, cam: &Cam, tris: &[Tri], rows: &[i32], hud: &[hud::HudTri], sho
     let t_acq = Instant::now();
     let frame = match &g.offscreen {
         Some(_) => None,
-        None => match g.surface.get_current_texture() { Ok(f) => Some(f), Err(_) => return },
+        None => match g.surface.get_current_texture() { Ok(f) => Some(f), Err(_e) => { input_log!("surface_error {_e:?}"); return } },
     };
     let target = frame.as_ref().map_or_else(|| g.offscreen.as_ref().unwrap(), |f| &f.texture);
     TRACE_ACQ.store(t_acq.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);

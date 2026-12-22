@@ -197,6 +197,10 @@ pub struct Loading {
     #[cfg(feature = "live")]
     ready: Option<Result<shc_sim::mem::Mem, String>>,
 }
+#[cfg(all(feature = "live", target_os = "macos"))]
+impl Loading {
+    pub fn in_progress(&self) -> bool { self.job.is_some() }
+}
 
 /// A .sav into a fresh sim state (DLL_LoadSaveGame, `world::load_save`): `Live::load` without the panic.
 #[cfg(feature = "live")]
@@ -234,6 +238,7 @@ impl crate::App {
             _ => return Some(go),
         };
         let (tx, rx) = channel();
+        input_log!("loading start");
         std::thread::spawn(move || {
             // a sim panic (corrupt save, unported path) comes back as an error: a dropped channel would leave
             // "Loading..." up for good and refuse every later start
@@ -262,6 +267,7 @@ impl crate::App {
         #[cfg(feature = "live")]
         if let Some(r) = self.loading.job.as_ref().and_then(|j| j.1.try_recv().ok()) {
             let (go, _, t0) = self.loading.job.take().unwrap();
+            input_log!("loading finished ok={} ms={}", r.is_ok(), t0.elapsed().as_millis());
             println!("game setup on the worker thread: {:.2}s", t0.elapsed().as_secs_f32());
             self.loading.ready = Some(r);
             self.menu_go(go, el);

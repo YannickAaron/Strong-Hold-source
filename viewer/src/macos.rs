@@ -9,7 +9,7 @@ use objc2_foundation::{MainThreadMarker, NSObject, NSString};
 
 use crate::ux::Cmd;
 const CMDS: &[Cmd] = &[Cmd::Quit, Cmd::Save, Cmd::Load, Cmd::Options, Cmd::Shortcuts, Cmd::UiBigger, Cmd::UiSmaller, Cmd::UiReset,
-    Cmd::PauseInBackground, Cmd::QuitYes, Cmd::QuitNo, Cmd::FullScreen, Cmd::TrackpadPan, Cmd::InputLog, Cmd::MarkInput, Cmd::ShowInputLog];
+    Cmd::PauseInBackground, Cmd::QuitYes, Cmd::QuitNo, Cmd::FullScreen, Cmd::TrackpadPan, Cmd::InputLog, Cmd::MarkInput, Cmd::ShowInputLog, Cmd::Report];
 
 static PENDING: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
 /// The check-mark items in Game, View and Help.
@@ -18,6 +18,7 @@ pub enum Check { PauseBg, TrackpadPan, InputLog }
 thread_local! { static CHECK_ITEMS: RefCell<[Option<Retained<NSMenuItem>>; 3]> = const { RefCell::new([None, None, None]) }; }
 
 fn push(c: Cmd) { PENDING.lock().unwrap().push(c); }
+pub fn report() { push(Cmd::Report); }
 /// The commands queued since the last call (main thread, about_to_wait).
 pub fn take() -> Vec<Cmd> { std::mem::take(&mut *PENDING.lock().unwrap()) }
 
@@ -122,10 +123,11 @@ pub fn install_menu(pause_bg: bool, trackpad_pan: bool) {
     item(&h, "Keyboard Shortcuts (F1)", None, "", CMD, Some(Cmd::Shortcuts));
     sep(&h);
     let shift = CMD | NSEventModifierFlags::NSEventModifierFlagShift;
-    let log = item(&h, "Record Input Diagnostics", None, "i", shift, Some(Cmd::InputLog));
+    item(&h, "Report a Problem…", None, "r", shift, Some(Cmd::Report));
+    let log = item(&h, "Record Diagnostics", None, "i", shift, Some(Cmd::InputLog));
     CHECK_ITEMS.with(|c| c.borrow_mut()[Check::InputLog as usize] = Some(log));
-    item(&h, "Mark Input Problem", None, "b", shift, Some(Cmd::MarkInput));
-    item(&h, "Show Latest Input Log in Finder", None, "", none, Some(Cmd::ShowInputLog));
+    item(&h, "Mark Problem", None, "b", shift, Some(Cmd::MarkInput));
+    item(&h, "Show Latest Diagnostic Log", None, "", none, Some(Cmd::ShowInputLog));
 
     app.setMainMenu(Some(&bar));
     unsafe {
@@ -195,6 +197,35 @@ pub fn monitor_mouse(window: &winit::window::Window) -> Option<()> {
 pub fn stop_monitor_mouse() {
     if let Some(token) = MOUSE_MONITOR.with(|m| m.borrow_mut().take()) {
         unsafe { objc2_app_kit::NSEvent::removeMonitor(&token) }
+    }
+}
+
+/// Saving never contacts GitHub. Only the explicit draft button opens the browser.
+pub fn report_sheet(window: &winit::window::Window, review: bool, has_log: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(win) = game_view(window).and_then(|v| v.window()) else { return };
+    let (title, info, primary, second) = if review && has_log {
+        ("Share your diagnostic log",
+         "Show the log in Finder to review it or send it privately.\n\nDraft GitHub Issue opens a public issue form with the game version, timing, event counts and problem marks. Drag the log from Finder into the form to attach it. Review everything before posting.",
+         ("Show in Finder", Cmd::ShowInputLog), Some(("Draft GitHub Issue", Cmd::DraftIssue)))
+    } else {
+        ("Report a problem",
+         "Record up to two minutes of gameplay, controls, performance and system details on this Mac. No screenshots, typed text or chat. Nothing is sent automatically.\n\nReproduce the problem. Press ⌘⇧B when it happens, then ⌘⇧I to finish. You can also return to this menu to finish.",
+         ("Start Recording", Cmd::InputLog), has_log.then_some(("Use Latest Log", Cmd::ReviewLog)))
+    };
+    unsafe {
+        if win.attachedSheet().is_some() { return; }
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(title));
+        alert.setInformativeText(&NSString::from_str(info));
+        alert.addButtonWithTitle(&NSString::from_str(primary.0));
+        if let Some((label, _)) = second { alert.addButtonWithTitle(&NSString::from_str(label)); }
+        alert.addButtonWithTitle(&NSString::from_str(if review { "Done" } else { "Cancel" }));
+        let done = block2::RcBlock::new(move |r: NSModalResponse| {
+            if r == NSAlertFirstButtonReturn { push(primary.1); }
+            else if r == NSAlertFirstButtonReturn + 1 { if let Some((_, cmd)) = second { push(cmd); } }
+        });
+        alert.beginSheetModalForWindow_completionHandler(&win, Some(&done));
     }
 }
 

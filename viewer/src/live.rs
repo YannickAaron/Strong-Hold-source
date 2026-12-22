@@ -1295,7 +1295,7 @@ impl Thread {
                         Ok(Cmd::Run { playing: p, rate: r }) => {
                             let r = crate::speed::clamp(&mut l, r); // networked MP: the original's 10..90
                             let p = p || l.in_mp(); // LAN: no pause (Director.SetPausedState ignores it in MP); the gate keeps peers together
-                            if (p, r) != (playing, rate) { input = true; } // paused: one frame, so the HUD shows it
+                            if (p, r) != (playing, rate) { input_log!("run playing={p} rate={r}"); input = true; } // paused: one frame, so the HUD shows it
                             if p != playing {
                                 l.set_paused(!p); // pause (P / Space / pause menu) = KeyManager's P: GameAction 1048
                                 if p && tool.0 != 0 && !tool.1 { tool.1 = l.set_tool(tool.0); } // picked while paused: refused then
@@ -1309,12 +1309,13 @@ impl Thread {
                         // KeyManager RadarZoomIn / RadarZoomOut: GameMap.changeRadarMapSize(∓64)
                         Ok(Cmd::RadarZoom(d)) => { println!("radar: {} px", l.radar_zoom(d)); input = true; }
                         Ok(Cmd::AppMode(a, s)) => { input = true; l.set_app_mode(a, s) }
-                        Ok(Cmd::Tool(t)) => { tool = (t, l.set_tool(t)); *out.lock().unwrap() = None; }
+                        Ok(Cmd::Tool(t)) => { tool = (t, l.set_tool(t)); input_log!("tool request={t} accepted={}", tool.1); *out.lock().unwrap() = None; }
                         Ok(Cmd::Hover(x, y)) => { hover = Some((x, y)); input = true; } // only the latest one counts
                         Ok(Cmd::Drag(state, x, y)) => {
                             hover = None;
                             input = true;
                             let (v, n) = l.drag_input(tool.0, state, x, y);
+                            input_log!("placement_drag state={state} tool={} tile={x},{y} ok={} why={} orders={n}", tool.0, v.ok, v.why);
                             if state == 3 || n > 0 { println!("drag {state} mapper {} at tile {x},{y}: ok {} why {}, {n} chore(s)", tool.0, v.ok, v.why); }
                             set(v, !playing);
                         }
@@ -1323,6 +1324,7 @@ impl Thread {
                             let [a, s, v, c] = match cmd { Cmd::Action([a, s, v]) => [a, s, v, 0], Cmd::Action4(x) => x, _ => unreachable!() };
                             let spot = l.action_point(); // ActionPointClicked (1035) looks at the oldest camera spot
                             let r = l.game_action4(a, s, v, c);
+                            input_log!("game_action id={a} args={s},{v},{c} result={r}");
                             if a == 1063 { crate::lord_react::gave(s); } // Ally_SendGoods: his request answered
                             if a == 1035 { goto = spot.or(goto); }
                             println!("game action {a} ({s}, {v}) -> {r}");
@@ -1353,6 +1355,7 @@ impl Thread {
                             hover = None;
                             if !tool.1 && ported(tool.0) { continue; } // refused by the game: nothing to click with
                             let (v, n) = if tool.1 { l.click(tool.0, x, y) } else { (Verdict::unported(tool.0, x, y), 0) };
+                            input_log!("placement tool={} tile={x},{y} ok={} why={} orders={n}", tool.0, v.ok, v.why);
                             println!("click mapper {} at tile {x},{y}: {v:?}, {n} chore(s)", tool.0);
                             if v.why == DONE { tool = (0, false); } // until the UI drops it too (Cmd::Tool(0))
                             set(v, !playing);
@@ -1365,6 +1368,7 @@ impl Thread {
                         Ok(Cmd::EditorPlayer(p)) => { input = true; l.editor_player(p) }
                         Ok(Cmd::SaveMap(p)) => {
                             let r = l.save_map(&p);
+                            input_log!("save_map error={:?}", r.as_ref().err().map(|e| e.kind()));
                             match &r { Ok(()) => println!("saved map {}", p.display()), Err(e) => eprintln!("save map {}: {e}", p.display()) }
                             *saved_out.lock().unwrap() = Some(r.map(|_| p).map_err(|e| e.to_string()));
                         }
@@ -1374,8 +1378,8 @@ impl Thread {
                         // EngineInterface.TutorialAction: main.rs sends it while the tutorial runs (game type 4)
                         Ok(Cmd::Tutorial(id, v)) => { input = true; l.tutorial(id, v) }
                         Ok(Cmd::Save(p)) => match l.save(&p) {
-                            Ok(()) => println!("saved {}", p.display()),
-                            Err(e) => eprintln!("save {}: {e}", p.display()),
+                            Ok(()) => { input_log!("save ok"); println!("saved {}", p.display()); }
+                            Err(e) => { input_log!("save error={:?}", e.kind()); eprintln!("save {}: {e}", p.display()); }
                         },
                         #[cfg(feature = "live")]
                         Ok(Cmd::SaveReplay) => crate::game_replay::save_replay(&mut l), // Saves/Replays (game_replay.rs)
