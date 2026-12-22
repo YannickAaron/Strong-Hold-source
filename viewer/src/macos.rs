@@ -162,6 +162,38 @@ pub fn pointer(window: &winit::window::Window) -> Option<([f32; 2], usize)> {
 
 thread_local! { static MOUSE_MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) }; }
 
+/// Quartz's event source state can differ for reposted clicks. Keep just the
+/// category; never query a process ID, device identifier or another window.
+fn source_state(event: &objc2_app_kit::NSEvent) -> &'static str {
+    use objc2::encode::{Encoding, RefEncode};
+    #[repr(C)]
+    struct CGEvent { _opaque: [u8; 0] }
+    // NSEvent.CGEvent is a nullable, borrowed ^{__CGEvent=} in AppKit.
+    unsafe impl RefEncode for CGEvent {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" { fn CGEventGetIntegerValueField(event: *const CGEvent, field: u32) -> i64; }
+    // Read the event synchronously inside its autorelease pool.
+    let cg: *mut CGEvent = unsafe { objc2::msg_send![event, CGEvent] };
+    if cg.is_null() { return "unknown"; }
+    const SOURCE_STATE_ID: u32 = 45; // kCGEventSourceStateID (CGEventTypes.h)
+    match unsafe { CGEventGetIntegerValueField(cg, SOURCE_STATE_ID) } {
+        -1 => "private", 0 => "session", 1 => "hid", _ => "unknown",
+    }
+}
+
+#[test]
+fn local_mouse_event_source() {
+    use objc2_app_kit::{NSEvent, NSEventType};
+    objc2::rc::autoreleasepool(|_| {
+        // Construct, never post, a mouse event.
+        let e = unsafe { NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::LeftMouseDown, objc2_foundation::NSPoint::new(0., 0.), NSEventModifierFlags::empty(), 1., 0, None, 1, 1, 1.) }.unwrap();
+        assert_eq!(source_state(&e), "session");
+    });
+}
+
 /// Observe only this window's mouse events before winit translates them. Always return the
 /// original event. No global monitor, keyboard events or Accessibility permission.
 pub fn monitor_mouse(window: &winit::window::Window) -> Option<()> {
@@ -195,7 +227,7 @@ pub fn monitor_mouse(window: &winit::window::Window) -> Option<()> {
                 input_log!("appkit {kind} {} {} delta={},{} age_ms={:.3} source_gap_us={gap:?} mask={}",
                     p.x, p.y, delta.0, delta.1, (uptime - stamp) * 1000., NSEvent::pressedMouseButtons());
                 if kind.ends_with("down") || kind.ends_with("up") {
-                    input_log!("appkit_button {kind} clicks={} pressure={:.3}", e.clickCount(), e.pressure());
+                    input_log!("appkit_button {kind} clicks={} pressure={:.3} source_state={}", e.clickCount(), e.pressure(), source_state(e));
                 }
             }
         }

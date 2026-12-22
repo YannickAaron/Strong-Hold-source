@@ -64,6 +64,7 @@ Env vars set before launch win, e.g. `open --env SHC_SHOT=/tmp/s.ppm "$HOME/Appl
 1. Load a game, ideally the same save and zoom on both Macs. Leave the usual settings in place.
 2. Press **Cmd+Shift+I**, or use **Extras > Report a Problem** or **Help > Report a Problem** and start recording. Look for **REC**.
 3. Reproduce the problem. For selection, click a stationary troop, then click another and immediately move away. Drag a box slowly and quickly.
+   With SH1 controls, select a group and click several destinations in quick succession while moving the pointer.
    From the middle of the map push against the top edge, then try the Up arrow. After each failure press
    **Cmd+Shift+B** (Help > Mark Problem). Note what went wrong at each mark and which device you used.
 4. Press **Cmd+Shift+I** again. **Show in Finder** selects `~/Library/Logs/Strong Hold Diagnostics <timestamp>.log`.
@@ -86,13 +87,20 @@ For diagnosis, search backwards from each `MARK`. Compare `appkit` with `move`/`
 cursor with the independent `native` sample (a newer position can be normal). For clicks, follow `left`,
 `send_press`/`send_release`, `sim_button`, `sim_cursor`, `press`, `nearest`, `release`, `apply` and `result`.
 `selection_box` records the outline sent to the renderer. `released=true` is brief visual feedback after
-a fast drag; the button is already up. For building, compare `send_placement` with `tool` and `placement`
+a fast drag; the button is already up. `order_drift` means the worker kept an SH1 order at the press
+position. During an unmodified order, movement up to 128 points for less than 80 ms across empty ground
+counts as a click. A box over new troops selects them immediately. A sweep across only the current
+group counts as a box after 8 ms. Orders go through on release without waiting for either timeout.
+For building, compare `send_placement` with `tool` and `placement`
 to check which tool processed the click and whether it queued an order.
 Compare the signed `source_gap_us` between AppKit event timestamps with the spacing of the log lines
-(delivery). `age_ms` starts at the event timestamp, which can be later than physical contact. `step=false`
+(delivery). `age_ms` starts at the event timestamp, which can be later than physical contact. `source_state`
+on button events is the Quartz event source state (HID, combined session, private or unknown). It can help
+compare left and right clicks but cannot identify a device or prove that an event was reposted. `step=false`
 processes input without advancing the world. For scrolling, check `leave`, `cursor_lock`/`edge_snap`,
 `lock_pin` (the edge preserved during confinement) and the three camera offsets: unchanged requested means no scroll was
-requested; a change reversed by the last offset indicates a map limit. `draw` and `step` show timing stalls.
+requested; a change reversed by the last offset indicates a map limit. `draw`, `step` and `radar` show timing
+stalls. The worker updates the minimap after a step; `step` excludes this work.
 
 ## Format notes
 

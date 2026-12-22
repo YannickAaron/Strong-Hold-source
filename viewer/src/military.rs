@@ -18,6 +18,9 @@ const GROUPS: u64 = 0x187cc3710; // unit groups (0x688 each); +0 = the selection
 fn u(i: i32) -> u64 { UN + i as u64 * 0x490 }
 fn ty(m: &Mem, i: i32) -> i32 { m.i16(u(i) + 0x6e6) as i32 }
 fn alive(m: &Mem, i: i32) -> bool { m.i16(u(i) + 0x6e4) == 2 && m.i16(u(i) + 0x8f8) == 0 }
+fn own_troop(m: &Mem, i: i32) -> bool {
+    alive(m, i) && m.i16(u(i) + 0x6ee) as i32 == m.i32(LOCAL) && m.i16(u(i) + 0x8fc) != 0
+}
 
 /// The local player's selected units (+0x70a).
 pub fn selected(m: &Mem) -> Vec<i32> {
@@ -70,6 +73,7 @@ pub struct Troop {
     rup: bool,
     start: Option<[f32; 2]>, // troopSelectMouseStart (screen px)
     start_w: [f32; 2],       // the same in world px
+    order_tile: Option<[i32; 2]>, // unmodified SH1 map press with troops selected
     on: bool,                // TroopSelector.selection_on
     established: bool,       // TroopSelector.selection_established (dragged > 16 px)
     boxed: Vec<i32>,         // selectedChimpList: the units in the box
@@ -103,17 +107,18 @@ impl Troop {
         while let Some((e, tile)) = self.pending.front() {
             // DLL_TroopSelection only latches selection_on and established on non-release
             // reads. Give even a one-batch tap or box a held read at the final position.
-            if matches!(e, TroopIn::Release) && self.hold { return *tile; }
-            let (e, tile) = self.pending.pop_front().unwrap();
+            if matches!(e, TroopIn::Release) && self.hold { return self.order_tile.unwrap_or(*tile); }
+            let (e, mut tile) = self.pending.pop_front().unwrap();
             let button = matches!(e, TroopIn::Press(..) | TroopIn::Release | TroopIn::Right(_));
-            self.event(m, rot, e);
+            if matches!(e, TroopIn::Release) { tile = self.order_tile.take().unwrap_or(tile); }
+            self.event(m, rot, e, tile);
             if button { return tile; }
         }
-        mouse
+        self.order_tile.unwrap_or(mouse)
     }
 
     /// One UI mouse event (EditorDirector.Update).
-    fn event(&mut self, m: &Mem, rot: i16, e: TroopIn) {
+    fn event(&mut self, m: &Mem, rot: i16, e: TroopIn, tile: [i32; 2]) {
         match e {
             TroopIn::Press(w, s, view) => {
                 self.left = 1;
@@ -125,17 +130,20 @@ impl Troop {
                 // cursor is already selected, so a click can't pick one unit out of a group; deselect first and the
                 // press selects just it (no Shift / Ctrl: those add to the selection).
                 let sel = selected(m);
-                self.narrow = crate::menu::sh1_rts() && self.keys == [false; 3] && sel.len() > 1
-                    && self.under(m, rot).first().is_some_and(|i| sel.contains(i));
+                let plain = crate::menu::sh1_rts() && self.keys == [false; 3];
+                let hit = self.under(m, rot);
+                self.narrow = plain && sel.len() > 1 && hit.first().is_some_and(|i| sel.contains(i));
+                // Use the local selection count (+0x20, flags +0x68c). The
+                // committed group (+0x70a) can lag until the next world step.
+                self.order_tile = (plain && tile[0] >= 0 && m.i32(UN + 0x20) > 0
+                    && !hit.iter().any(|&i| own_troop(m, i))).then_some(tile);
                 #[cfg(target_os = "macos")]
                 if crate::input_log::active() {
-                    let hit = self.under(m, rot);
                     input_log!("press screen={s:?} world={w:?} left={} under={:?} selected={} narrow={} modifiers={:?}",
                         self.left, &hit[..hit.len().min(8)], sel.len(), self.narrow, self.keys);
                     // A miss still needs a reference: how far was the nearest selectable body
                     // from the press, and did the hit test have its interpolated, drawn position?
-                    let nearest = self.units.iter().filter(|&(&i, _)| alive(m, i) && m.i16(u(i) + 0x6ee) as i32 == m.i32(LOCAL)
-                        && m.i16(u(i) + 0x8fc) != 0).map(|(&i, r)| {
+                    let nearest = self.units.iter().filter(|&(&i, _)| own_troop(m, i)).map(|(&i, r)| {
                         let b = self.body_px(m, rot, i, r);
                         let d = (w[0] - w[0].clamp(b[0], b[2])).hypot(w[1] - w[1].clamp(b[1], b[3]));
                         (d, i, b)
@@ -151,13 +159,38 @@ impl Troop {
                 input_log!("release screen={:?} rect={:?} on={} established={} boxed={}",
                     self.screen, self.rect(), self.on, self.established, self.boxed.len());
             }
-            TroopIn::Right(down) => if down { self.rdown = true } else { self.rup = true },
+            TroopIn::Right(down) => {
+                self.order_tile = None;
+                if down { self.rdown = true } else { self.rup = true }
+            }
             TroopIn::Drawn(v) => self.drawn = (v.into_iter().collect(), Some(Instant::now())),
+            TroopIn::QuickCursor(w, s, q) => {
+                if let Some(press_tile) = self.order_tile {
+                    // The engine deselects on the first *held* read of a box.
+                    // Keep the entire order at its press until a real drag wins.
+                    // A burst can sweep across members of the current group in
+                    // one event; always allow a box that picks up new troops.
+                    let [x, y] = self.start_w;
+                    let picks = crate::live::box_distance(self.screen, s) > crate::live::BOX_THRESHOLD
+                        && self.grab(m, rot, [x, y, w[0], w[1]]).into_iter().any(|i| {
+                            own_troop(m, i) && (m.i16(u(i) + 0x68c) == 0 || q.elapsed >= Duration::from_millis(8))
+                        });
+                    if !picks {
+                        if s != self.screen {
+                            input_log!("order_drift screen={s:?} press={:?} tile={press_tile:?} elapsed_us={}", self.screen, q.elapsed.as_micros());
+                        }
+                        return;
+                    }
+                }
+                q.drag.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.event(m, rot, TroopIn::Cursor(w, s, [false; 3]), tile);
+            }
             TroopIn::Cursor(w, s, keys) => {
+                self.order_tile = None;
                 (self.cursor, self.screen, self.keys) = (w, s, keys);
                 input_log!("sim_cursor screen={s:?} world={w:?} start={:?} left={}", self.start, self.left);
                 let Some(s0) = self.start else { return };
-                let d = (s[0] - s0[0]).abs().max((s[1] - s0[1]).abs());
+                let d = crate::live::box_distance(s0, s);
                 if d > 3.0 || self.on {
                     self.hold |= !self.on || (!self.established && d > crate::live::BOX_THRESHOLD);
                     self.on = true;
@@ -358,7 +391,7 @@ mod tests {
         let mut w = r;
         (w[1], w[2]) = replay::to_west_pub(rot, r[1], r[2]);
         let base = replay::chimp_base(&w, 0);
-        t.event(&m, rot, TroopIn::Drawn(vec![(7, [base[0] + 48.0, base[1]])])); // most of a step to the right
+        t.queue(TroopIn::Drawn(vec![(7, [base[0] + 48.0, base[1]])]), [0; 2]); // most of a step to the right
         assert!(t.under(&m, rot).is_empty(), "picked at the tile it left");
         t.cursor[0] += 48.0;
         assert_eq!(t.under(&m, rot), [7], "not picked where it is drawn");
@@ -551,6 +584,111 @@ mod tests {
         }
         assert!(!t.pending());
         assert_eq!(t.drag_box(), None);
+    }
+
+    fn quick(w: [f32; 2], s: [f32; 2], ms: u64) -> TroopIn {
+        TroopIn::QuickCursor(w, s, crate::live::QuickMove { elapsed: Duration::from_millis(ms), drag: Default::default() })
+    }
+
+    #[test]
+    fn crossing_the_current_group_during_an_order() {
+        let Some(mut l) = save("Crater Lake-1test.sav") else { return };
+        controls(true);
+        l.step();
+        let i = own(l.mem(), 0x16)[0];
+        let [x, y] = at(&l, i);
+        // Isolate one already-selected unit. At 33.515 s a single buffered
+        // movement ended on the group before a second press on empty ground.
+        l.troop.units.retain(|&id, _| id == i);
+        l.mem().set_i16(u(i) + 0x68c, 1);
+        l.mem().set_i32(UN + 0x20, 1);
+        let (a, s, end) = ([x + 130., y - 154.], [1106., 393.], [1041., 470.]);
+        let rot = l.rotation();
+        let mut t = std::mem::take(&mut l.troop);
+        let m = l.mem();
+        for (ms, shift, keeps) in [(0, false, true), (8, false, false), (0, true, false)] {
+            t.queue(TroopIn::Cursor(a, s, [shift, false, false]), [348, 463]);
+            t.queue(TroopIn::Press(a, s, [0.; 4]), [348, 463]);
+            t.queue(quick([x, y], end, ms), [351, 470]);
+            t.queue(TroopIn::Release, [351, 470]);
+            assert_eq!(t.apply(m, rot, [0; 2]), [348, 463]);
+            let tile = t.apply(m, rot, [0; 2]);
+            assert_eq!(tile, if keeps { [348, 463] } else { [351, 470] });
+            assert_eq!(t.established, !keeps);
+            if !keeps { assert_eq!(t.apply(m, rot, [0; 2]), [351, 470]); }
+            assert!(!t.pending());
+        }
+    }
+
+    #[test]
+    fn rapid_orders_keep_the_group_and_move_to_the_press() {
+        let Some(mut l) = save("Crater Lake-1test.sav") else { return };
+        controls(true);
+        l.step();
+        let ids = own(l.mem(), 0x16);
+        let [x, y] = at(&l, ids[0]);
+        let (a, z) = ([x - 700., y - 500.], [x + 700., y + 500.]);
+        l.troop_event(TroopIn::Press(a, [50., 50.], [a[0], a[1], z[0], z[1]]));
+        l.troop_event(TroopIn::Cursor(z, [750., 550.], [false; 3]));
+        l.troop_event(TroopIn::Release);
+        for _ in 0..5 { l.step(); }
+        let group = selected(l.mem());
+        assert!(ids.len() > 1 && ids.iter().all(|i| group.contains(i)));
+        let (x, y) = tile(l.mem(), ids[0]);
+        let target = [x + 12, y + 6];
+        // Recorded at 30.033 s: three orders before a redraw. Also exercise
+        // drift spanning several input-only reads (25.833 s).
+        for (start, end, ms) in [([1199., 358.], [1206., 338.], 0), ([1195., 234.], [1196., 230.], 0),
+                                  ([1187., 191.], [1187., 190.], 38), ([1035., 535.], [1071., 505.], 56)] {
+            l.mouse = target;
+            l.troop_event(TroopIn::Press([-1e6; 2], start, [0.; 4]));
+            l.mouse = [x - 20, y - 15];
+            if ms == 56 {
+                l.troop_event(quick([-1e6 + 45.; 2], [1059., 520.], 23));
+                l.records();
+                l.records();
+                assert_eq!(l.hud().troops.iter().map(|t| t.1 as usize).sum::<usize>(), group.len());
+            }
+            l.troop_event(quick([-1e6 + 70.; 2], end, ms));
+            l.troop_event(TroopIn::Release);
+        }
+        let tick = l.tick();
+        while l.troop.pending() {
+            l.records();
+            assert_eq!(l.hud().troops.iter().map(|t| t.1 as usize).sum::<usize>(), group.len());
+            assert_eq!(l.troop.drag_box(), None);
+        }
+        assert_eq!(l.tick(), tick);
+        for _ in 0..5 { l.step(); }
+        assert_eq!(selected(l.mem()), group);
+        for i in ids {
+            let (gx, gy) = goal(l.mem(), i);
+            assert!((gx as i32 - target[0]).abs() <= 6 && (gy as i32 - target[1]).abs() <= 6,
+                "unit {i} goal {gx},{gy} missed {target:?}");
+        }
+        l.troop_event(TroopIn::Right(true));
+        l.records();
+        assert!(l.hud().troops.is_empty());
+    }
+
+    #[test]
+    fn quick_box_over_other_troops_still_selects() {
+        let Some(mut l) = save("Crater Lake-1test.sav") else { return };
+        controls(true);
+        l.step();
+        let lord = own(l.mem(), 0x37)[0];
+        let w = at(&l, lord);
+        click(&mut l, w);
+        l.step();
+        assert_eq!(selected(l.mem()), [lord]);
+        let i = own(l.mem(), 0x16)[0];
+        let [x, y] = at(&l, i);
+        let a = [x - 140., y - 100.];
+        l.troop_event(TroopIn::Press(a, [100., 100.], [x - 500., y - 500., x + 500., y + 500.]));
+        l.troop_event(quick([x, y], [170., 150.], 0));
+        l.troop_event(TroopIn::Release);
+        for _ in 0..5 { l.step(); }
+        assert!(selected(l.mem()).contains(&i));
     }
 
     #[test]

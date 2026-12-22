@@ -630,7 +630,21 @@ mod sim {
             self.idx = idx;
             let big = RADAR_N as usize;
             if n == big { out.truncate(n * n); return out; }
-            (0..big * big).map(|k| out[(k / big) * n / big * n + (k % big) * n / big]).collect()
+            // Same nearest-neighbour mapping on both axes. Reuse repeated
+            // scanlines when zoomed in instead of resampling every pixel.
+            let src: [usize; RADAR_N as usize] = std::array::from_fn(|i| i * n / big);
+            let mut scaled = Vec::with_capacity(big * big);
+            let mut prev = None;
+            for &y in &src {
+                if prev == Some(y) {
+                    scaled.extend_from_within(scaled.len() - big..);
+                } else {
+                    let row = &out[y * n..][..n];
+                    scaled.extend(src.iter().map(|&x| row[x]));
+                    prev = Some(y);
+                }
+            }
+            scaled
         }
 
         /// The game tile under radar pixel (x, y) (top-down, as displayed) of the last `radar` call. Same lookup as
@@ -765,6 +779,29 @@ mod sim {
         later(&mut l);
         assert_eq!(l.m.i32(ma::TOOL), 161, "garden tool after 2 s");
         assert!(l.held.is_some() && !l.preview.is_empty(), "the ghost at {x},{y} stays up");
+    }
+
+    #[test]
+    fn scaled_radar_matches_tile_sampling() {
+        let p = crate::paths::test_save("Crater Lake-1test.sav");
+        if !std::path::Path::new(&p).exists() { return; }
+        let mut l = Live::load(&p);
+        l.records();
+        l.step();
+        let big = RADAR_N as usize;
+        for n in [124, 196, 396, 596, 796] {
+            l.radar_n = n;
+            shc_sim::hudstate::set_radar_size(&mut l.m, n);
+            let scaled = l.radar([413, 320, 30, 30]);
+            let mut original = vec![0; (n * n + 2 * n) as usize];
+            let mut idx = vec![0; original.len()];
+            shc_sim::hudstate::radar(&l.m, &mut original, &mut idx, [413, 320, 30, 30, n, n]);
+            let n = n as usize;
+            assert_eq!(scaled.len(), big * big);
+            for (k, &pixel) in scaled.iter().enumerate() {
+                assert_eq!(pixel, original[(k / big) * n / big * n + (k % big) * n / big], "size {n}, pixel {k}");
+            }
+        }
     }
 
     /// Campaign mission 1 is a 200-tile map: zoomed out, the radar is GameMap.getMaxRadarSize = 196 px (scaled up for
@@ -1156,9 +1193,10 @@ pub fn camera(r: [f32; 4]) -> [i32; 4] {
 /// buttons); `Troops`: mouse input for DLL_TroopSelection; `Radar(x, y)`: minimap click at radar px (top-down), the
 /// camera goes to that tile (`Frame::goto`); `Save`: write a .sav there (pause menu); `Rotate(rot, x, y)`:
 /// DLL_SetMapRotation, the camera centres on game tile (x, y) once the map has turned.
-pub enum Cmd { Run { playing: bool, rate: f32 }, View([i32; 4], [f32; 4]), Step, Tool(i32), Hover(i32, i32), Click(i32, i32), Drag(i32, i32, i32), Action([i32; 3]), Action4([i32; 4]), Mouse(i32, i32), Delete(i32), Tax(i32), Rations, Troops(TroopIn), Radar(i32, i32), Save(std::path::PathBuf), SaveReplay, Rotate(i32, i32, i32), Tutorial(i32, i32), ViewPos([i32; 2]), Flatten(bool), AppMode(i32, i32), RadarZoom(i32),
-    /// A button and the view sample it belongs to must cross the thread boundary together.
-    Button { event: TroopIn, tile: [i32; 2], world: [f32; 2], screen: [f32; 2], keys: [bool; 3], drawn: Vec<(i32, [f32; 2])> },
+pub enum Cmd { Run { playing: bool, rate: f32 }, View([i32; 4], [f32; 4]), Step, Tool(i32), Hover(i32, i32), Click(i32, i32), Drag(i32, i32, i32), Action([i32; 3]), Action4([i32; 4]), Delete(i32), Tax(i32), Rations, Troops(TroopIn), Radar(i32, i32), Save(std::path::PathBuf), SaveReplay, Rotate(i32, i32, i32), Tutorial(i32, i32), ViewPos([i32; 2]), Flatten(bool), AppMode(i32, i32), RadarZoom(i32),
+    /// Wake the worker with a complete sample, including for hover: it must
+    /// never read a new tile with the previous cursor or unit positions.
+    Pointer { button: Option<TroopIn>, tile: [i32; 2], world: [f32; 2], screen: [f32; 2], keys: [bool; 3], drawn: Vec<(i32, [f32; 2])>, quick: Option<QuickMove> },
     /// Ours: every own unit of the selection's types.
     SelectTypes,
     /// The map editor (editor.rs): DLL_MapAction in mouse state 0..3 (`EdIn`), DLL_SetEditorPlayer, the map saved there.
@@ -1174,7 +1212,8 @@ pub struct EdIn { pub tool: i32, pub brush: i32, pub state: i32, pub x: i32, pub
 /// build tool (the rect gives the on-screen units); `Release`: left release after such a press; `Right(down)`;
 /// `Cursor(world, screen, [shift, ctrl, alt])`: every cursor move / modifier change.
 /// `Drawn`: where the viewer draws each unit right now (id, base point in world px): between two tiles while it walks.
-pub enum TroopIn { Press([f32; 2], [f32; 2], [f32; 4]), Release, Right(bool), Cursor([f32; 2], [f32; 2], [bool; 3]), Drawn(Vec<(i32, [f32; 2])>) }
+pub enum TroopIn { Press([f32; 2], [f32; 2], [f32; 4]), Release, Right(bool), Cursor([f32; 2], [f32; 2], [bool; 3]), Drawn(Vec<(i32, [f32; 2])>),
+    QuickCursor([f32; 2], [f32; 2], QuickMove) }
 
 /// Game speed = sim ticks per second (Director.SetEngineFrameRate: engineFrameTime = 1 / speed), 10..90 in steps
 /// of 5, default 40 (ConfigSettings.Default_GameSpeed). At ≤ 20 the C# timer runs 2-4× faster and only every
@@ -1230,6 +1269,17 @@ pub struct Frame { pub recs: Vec<Rec>, pub hud: HudState, pub tick: i32, pub rot
 
 /// Same logical-point threshold for the simulation and the visible outline.
 pub const BOX_THRESHOLD: f32 = 16.;
+pub fn box_distance(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).abs().max((a[1] - b[1]).abs())
+}
+
+/// A short SH1 movement might be the start of a box or drift during an order.
+/// The UI knows when the events arrived; only the worker knows which units they
+/// touch. Share one flag per gesture so an old verdict can't affect a new drag.
+pub struct QuickMove {
+    pub elapsed: std::time::Duration,
+    pub drag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 /// A fast drag can cross the threshold and end between redraws. Keep just the
 /// outline long enough to see, without holding the button or delaying orders.
@@ -1239,6 +1289,7 @@ pub struct SelectionOutline {
     screen: [f32; 2],
     visible_since: Option<std::time::Instant>,
     finished: Option<[[f32; 2]; 2]>, // both world corners, independent of subsequent hover
+    order: Option<(std::time::Instant, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
 }
 
 impl SelectionOutline {
@@ -1247,7 +1298,20 @@ impl SelectionOutline {
     }
 
     fn large(&self, p: [f32; 2]) -> bool {
-        (self.screen[0] - p[0]).abs().max((self.screen[1] - p[1]).abs()) > BOX_THRESHOLD
+        box_distance(self.screen, p) > BOX_THRESHOLD
+    }
+
+    fn quick(&mut self, p: [f32; 2], plain: bool, now: std::time::Instant) -> Option<QuickMove> {
+        let (at, drag) = self.order.as_ref()?;
+        let elapsed = now.saturating_duration_since(*at);
+        // Bound both the duration and travel. Once a drag starts, returning
+        // near its origin cannot turn it back into an order.
+        if !plain || elapsed >= std::time::Duration::from_millis(80)
+            || box_distance(self.screen, p) > 128. {
+            self.order = None;
+            return None;
+        }
+        Some(QuickMove { elapsed, drag: drag.clone() })
     }
 
     fn release(&mut self, world: [f32; 2], screen: [f32; 2]) -> Option<[f32; 2]> {
@@ -1257,6 +1321,7 @@ impl SelectionOutline {
     }
 
     pub fn corners(&mut self, cam: &crate::Cam, now: std::time::Instant) -> Option<[[f32; 2]; 2]> {
+        if self.order.as_ref().is_some_and(|(_, drag)| !drag.load(std::sync::atomic::Ordering::Relaxed)) { return None; }
         let project = |p: [f32; 2]| [cam.off[0] + p[0] * cam.zoom, cam.off[1] + p[1] * cam.zoom];
         if let Some(start) = self.start {
             if self.large(cam.cursor) { self.visible_since.get_or_insert(now); }
@@ -1279,7 +1344,7 @@ impl SelectionOutline {
 pub struct Thread {
     tx: std::sync::mpsc::Sender<Cmd>, rx: std::sync::mpsc::Receiver<Frame>, pub tick: i32, pub rot: i16,
     verdict: std::sync::Arc<std::sync::Mutex<Option<Verdict>>>,
-    tool: Option<i32>, pub hover_at: [i32; 2], pub mouse_at: [i32; 2], // what the UI last sent
+    tool: Option<i32>, pub hover_at: [i32; 2], mouse_at: [i32; 2], // what the UI last sent
     pub outline: SelectionOutline,
     pub keys: [bool; 3],           // shift, ctrl, alt held (DLL_RunTick)
     rect: std::cell::Cell<[f32; 4]>, // the window's world-px rect last sent with Cmd::View (on-screen units)
@@ -1328,6 +1393,7 @@ impl Thread {
             if let Some(m) = std::env::var("SHC_OPEN").ok().and_then(|v| v.parse().ok()) { l.open_new(m); }
             // Rotate: the tile to centre on once the map has turned (GameData.SetCameraFromGameState after a rotate)
             let (mut rot_goto, mut last_rot) = (None, l.rotation());
+            let mut wake_command = None;
             loop {
                 #[cfg(feature = "live")]
                 { let s = shc_sim::sound::drain(); crate::lord_react::heard(&s); crate::audio::forward(s); } // the sim's sound queue is per thread: the UI thread plays it
@@ -1344,7 +1410,7 @@ impl Thread {
                         input = true;
                         break;
                     }
-                    match crx.try_recv() {
+                    match wake_command.take().map(Ok).unwrap_or_else(|| crx.try_recv()) {
                         Ok(Cmd::Run { playing: p, rate: r }) => {
                             let r = crate::speed::clamp(&mut l, r); // networked MP: the original's 10..90
                             let p = p || l.in_mp(); // LAN: no pause (Director.SetPausedState ignores it in MP); the gate keeps peers together
@@ -1395,24 +1461,24 @@ impl Thread {
                         #[cfg(feature = "live")]
                         Ok(Cmd::Troops(t)) => { input |= !matches!(t, TroopIn::Drawn(_)); l.troop_event(t) } // Drawn alone: nothing to redraw
                         #[cfg(feature = "live")]
-                        Ok(Cmd::Button { event, tile, world, screen, keys, drawn }) => {
-                            input_log!("sim_button screen={screen:?} world={world:?} tile={tile:?}");
+                        Ok(Cmd::Pointer { button, tile, world, screen, keys, drawn, quick }) => {
+                            if button.is_some() { input_log!("sim_button screen={screen:?} world={world:?} tile={tile:?}"); }
+                            if tile[0] < 0 && (button.is_some() || tile != l.mouse) { l.clear_preview(); }
                             l.mouse = tile;
-                            if tile[0] < 0 { l.clear_preview(); }
                             l.troop_event(TroopIn::Drawn(drawn));
-                            l.troop_event(TroopIn::Cursor(world, screen, keys));
-                            l.troop_event(event);
+                            l.troop_event(match quick {
+                                Some(q) => TroopIn::QuickCursor(world, screen, q),
+                                None => TroopIn::Cursor(world, screen, keys),
+                            });
                             input = true;
-                            break; // don't let later commands overtake this button
+                            if let Some(event) = button {
+                                l.troop_event(event);
+                                break; // don't let later commands overtake this button
+                            }
                         }
                         #[cfg(not(feature = "live"))]
-                        Ok(Cmd::Troops(_) | Cmd::Button { .. }) => {}
+                        Ok(Cmd::Troops(_) | Cmd::Pointer { .. }) => {}
                         Ok(Cmd::Radar(x, y)) => { input = true; goto = l.radar_tile(x, y); }
-                        Ok(Cmd::Mouse(x, y)) => {
-                            input = true;
-                            l.mouse = [x, y];
-                            if x < 0 { l.clear_preview(); } // over the HUD: no ghost
-                        }
                         Ok(Cmd::Delete(id)) => {
                             input = true;
                             let n = l.delete_building(id);
@@ -1484,7 +1550,12 @@ impl Thread {
                     #[cfg(feature = "live")]
                     { let (me, t) = (l.me, l.tick()); crate::lord_react::watch(l.mem(), me, t); } // read only
                     let Some(recs) = merge.take(recs, rate, step || goto.is_some() || l.rotation() != last_rot) else { continue };
-                    let radar = (n % 8 == 0).then(|| l.radar(view));
+                    let radar = (n % 8 == 0).then(|| {
+                        let start = Instant::now();
+                        let pixels = l.radar(view);
+                        input_log!("radar tick={} work_us={}", l.tick(), start.elapsed().as_micros());
+                        pixels
+                    });
                     n += 1;
                     if l.rotation() != last_rot { (last_rot, goto) = (l.rotation(), goto.or(rot_goto.take())); }
                     *ed_out.lock().unwrap() = l.editor_info();
@@ -1497,7 +1568,17 @@ impl Thread {
                     *ed_out.lock().unwrap() = l.editor_info();
                     if ftx.send(Frame { recs, hud: HudState { speed: rate, ..l.hud() }, tick: l.tick(), rot: l.rotation(), radar: None, goto }).is_err() { return; }
                 } else {
-                    std::thread::sleep(Duration::from_millis(1));
+                    // Wake immediately on input. Keep running waits short: macOS
+                    // coalesces longer timeouts, and LAN uses a separate channel.
+                    let poll = Duration::from_millis(1);
+                    let wait = if l.in_mp() { poll }
+                        else if playing { poll.min(pace.0.saturating_duration_since(Instant::now())) }
+                        else { Duration::from_millis(100) };
+                    match crx.recv_timeout(wait) {
+                        Ok(c) => wake_command = Some(c),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
                 }
             }
         });
@@ -1520,31 +1601,49 @@ impl Thread {
         let screen = cam.cursor;
         let world = [(screen[0] - cam.off[0]) / cam.zoom, (screen[1] - cam.off[1]) / cam.zoom];
         let tile = if over { [-1, -1] } else { cam.tile_at(self.rot) };
+        let mut quick = None;
         let event = if button == winit::event::MouseButton::Right {
-            if down { self.outline.finished = None; }
+            if down { self.outline.finished = None; self.outline.order = None; }
             input_log!("send_right down={down} screen={screen:?} world={world:?} tile={tile:?}");
             TroopIn::Right(down)
         } else if down {
             input_log!("send_press screen={screen:?} world={world:?} tile={tile:?} replay={} previous={:?}", self.replay, self.outline.start);
             self.outline.press(world, screen);
+            if !over && self.keys == [false; 3] && crate::menu::sh1_rts() && !self.replay {
+                self.outline.order = Some((std::time::Instant::now(), Default::default()));
+            }
             TroopIn::Press(world, screen, self.rect.get())
         } else {
             let Some(start) = self.outline.release(world, screen) else { return };
+            quick = self.outline.quick(screen, !over && self.keys == [false; 3], std::time::Instant::now());
             input_log!("send_release screen={screen:?} world={world:?} tile={tile:?} start={start:?} replay={}", self.replay);
             TroopIn::Release
         };
+        self.pointer(Some(event), tile, world, screen, drawn, quick);
+    }
+
+    fn pointer(&mut self, button: Option<TroopIn>, tile: [i32; 2], world: [f32; 2], screen: [f32; 2],
+               drawn: &std::collections::HashMap<i32, [f32; 2]>, quick: Option<QuickMove>) {
         self.mouse_at = tile;
         self.sent = (world, screen, self.keys);
+        // A protected release left the engine at the press. Refresh its hover
+        // on the next redraw even if the pointer stopped at the release.
+        if button.is_some() && quick.is_some() && self.outline.screen != screen { self.sent.0 = [f32::NAN; 2]; }
         self.drawn_sent = std::time::Instant::now();
-        self.send(Cmd::Button { event, tile, world, screen, keys: self.keys, drawn: drawn.iter().map(|(&i, &p)| (i, p)).collect() });
+        self.send(Cmd::Pointer { button, tile, world, screen, keys: self.keys, drawn: drawn.iter().map(|(&i, &p)| (i, p)).collect(), quick });
     }
 
     /// The cursor at world px `w` / window px `s` (+ the held modifiers): sent when anything changed. The units' drawn
     /// places go with it, and every 100 ms while the cursor rests (they walk on under it).
-    pub fn cursor_at(&mut self, w: [f32; 2], s: [f32; 2], drawn: &std::collections::HashMap<i32, [f32; 2]>) {
+    pub fn cursor_at(&mut self, tile: [i32; 2], w: [f32; 2], s: [f32; 2], drawn: &std::collections::HashMap<i32, [f32; 2]>) {
         let now = (w, s, self.keys);
-        if now != self.sent || self.drawn_sent.elapsed().as_millis() > 100 { self.send_drawn(drawn); }
-        if now != self.sent { self.sent = now; self.send(Cmd::Troops(TroopIn::Cursor(w, s, self.keys))); }
+        let probing = self.outline.start.is_some() && self.outline.order.is_some();
+        let quick = if probing { self.outline.quick(s, self.keys == [false; 3], std::time::Instant::now()) } else { None };
+        if tile != self.mouse_at || now != self.sent || (probing && quick.is_none() && self.outline.large(s)) {
+            self.pointer(None, tile, w, s, drawn, quick);
+        } else if self.drawn_sent.elapsed().as_millis() > 100 {
+            self.send_drawn(drawn);
+        }
     }
 
     fn send_drawn(&mut self, drawn: &std::collections::HashMap<i32, [f32; 2]>) {
@@ -1568,6 +1667,37 @@ impl Thread {
             self.cursor = f.recs.iter().rev().find(|r| r[0] == 5).copied(); // GameMap: no record = no cursor sprite
         }
         v
+    }
+}
+
+#[test]
+fn short_order_motion_does_not_flash_a_box() {
+    use std::time::{Duration, Instant};
+    let t = Instant::now();
+    let mut outline = SelectionOutline::default();
+    let cam = crate::Cam { zoom: 1., cursor: [1206., 338.], ..Default::default() };
+    let start = [1199., 358.];
+    let press = |o: &mut SelectionOutline| {
+        o.press(start, start);
+        o.order = Some((t, Default::default()));
+    };
+    press(&mut outline);
+    let first = outline.quick(cam.cursor, true, t).unwrap();
+    outline.release(cam.cursor, cam.cursor);
+    assert_eq!(outline.corners(&cam, t + Duration::from_secs(1)), None);
+    press(&mut outline);
+    let next = outline.quick(cam.cursor, true, t).unwrap();
+    outline.release(cam.cursor, cam.cursor);
+    first.drag.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(outline.corners(&cam, t), None); // previous worker verdict
+    next.drag.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(outline.corners(&cam, t), Some([start, cam.cursor]));
+    for (p, plain, ms) in [(cam.cursor, false, 1), ([1330., 358.], true, 0), (cam.cursor, true, 80)] {
+        press(&mut outline);
+        let at = t + Duration::from_millis(ms);
+        assert!(outline.quick(p, plain, at).is_none());
+        assert!(outline.quick(start, true, at).is_none());
+        assert!(outline.corners(&cam, at).is_some());
     }
 }
 
@@ -1641,8 +1771,8 @@ fn drag_without_redraw_or_world_tick() {
     worker.button(MouseButton::Left, true, &cam, false, &drawn);
     cam.cursor = [364., 788.];
     worker.button(MouseButton::Left, false, &cam, false, &drawn);
-    worker.cursor_at([x + 798., y - 452.], [1149., 249.], &drawn);
     cam.cursor = [1149., 249.];
+    worker.cursor_at(cam.tile_at(worker.rot), [x + 798., y - 452.], cam.cursor, &drawn);
     assert_eq!(worker.outline.corners(&cam, std::time::Instant::now()), Some([[1149., 249.], [364., 788.]]));
     // Press, held, release, hover. None should require the next simulation step.
     for pass in 1..=4 {

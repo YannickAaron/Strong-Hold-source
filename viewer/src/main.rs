@@ -2309,9 +2309,8 @@ impl App {
                 if let Some((l, drawn)) = self.play.as_mut().and_then(|p| Some((p.live.as_mut()?, &p.world.drawn))) {
                     let over = self.ui.as_ref().is_some_and(|u| u.over(self.cam.cursor));
                     let t = if over { [-1, -1] } else { self.cam.tile_at(l.rot) };
-                    if t != l.mouse_at { l.send(live::Cmd::Mouse(t[0], t[1])); l.mouse_at = t; }
                     let c = &self.cam;
-                    l.cursor_at([(c.cursor[0] - c.off[0]) / c.zoom, (c.cursor[1] - c.off[1]) / c.zoom], c.cursor, drawn); // troop cursor
+                    l.cursor_at(t, [(c.cursor[0] - c.off[0]) / c.zoom, (c.cursor[1] - c.off[1]) / c.zoom], c.cursor, drawn); // troop cursor
                 }
                 // HUD_RightClick.Update while it shows (FatControler): one action per press, rotation repeating
                 let (paused, rot) = self.play.as_ref().map_or((true, 0), |p| (!p.playing, p.live.as_ref().map_or(0, |l| l.rot)));
