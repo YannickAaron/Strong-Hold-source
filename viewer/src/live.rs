@@ -48,7 +48,7 @@ pub const BROKE: i32 = -2; // valid spot but no chore queued: FUN_1800cb630 said
 pub const NO_STONE: i32 = -4; // wall tools: FUN_1800ce850 = 0 pieces affordable (the release queues nothing)
 pub const PAUSED: i32 = -5; // pause latch set (GameAction 1048): mapaction refuses tools and clicks
 pub const DONE: i32 = -6; // the click placed and the sim dropped the tool (DLL_MapAction -50: C# CancelPlacement)
-pub const NEED: i32 = -10; // NEED - n: FUN_1800cb630 would refuse, "… needed" = TEXT_FEEDBACK_{n+1} (`Live::afford`)
+pub const NEED: i32 = -10; // NEED - n: FUN_1800cb630 would refuse, "… needed" = TEXT_FEEDBACK_{n+1}
 
 impl Verdict {
     /// A tool the sim can't run: red ghost of the tool's footprint at the cursor.
@@ -124,7 +124,7 @@ pub fn is_drag(_: i32) -> bool { false }
 mod sim {
     use super::*;
     use crate::replay::ROTATION;
-    use shc_sim::{commands::Command, core, game as g, mapaction as ma, mem::Mem, placement, terrain as t};
+    use shc_sim::{buildings::cost, commands::Command, core, game as g, mapaction as ma, mem::Mem, placement, terrain as t};
     const PAUSE: u64 = 0x183668088;
 
     pub struct Live {
@@ -152,26 +152,27 @@ mod sim {
         editor: Option<i32>,                      // the map editor's brush size while its tool input repeats (editor.rs)
         pub hill: Option<crate::koth::Hill>,      // King of the Hill (koth.rs); a replay's is its Player's
         pub mission: Option<crate::saves::Mission>, // the trail / campaign mission this game is (saves::Mission, next to its saves)
+        #[cfg(test)]
+        pub autosave_next: Option<std::path::PathBuf>, // inject a due save without using the player's folder
     }
 
     impl Live {
         /// Load a .sav (DLL_LoadSaveGame, `world::load_save`).
         pub fn load(path: &str) -> Self {
-            let mut m = Mem::default();
-            shc_sim::world::load_save(&mut m, &std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"))).expect("parse save");
-            crate::extended::after_load(&mut m, std::path::Path::new(path));
-            Self::from_mem(m)
+            let (m, saved) = crate::saves::load(std::path::Path::new(path)).unwrap_or_else(|e| panic!("{e}"));
+            let mut live = Self::from_mem(m);
+            live.hill = saved.hill;
+            live
         }
 
-        /// Write a .sav the original can load (DLL_SaveSaveGame, `save::save_game`); play time grows by the time
-        /// since this Live was made.
-        pub fn save(&mut self, path: &std::path::Path) -> std::io::Result<()> {
-            // on a copy, written in the background (save_game takes 1-2 s; saves.rs)
-            // a LAN game's saves are .msv, like the original's multiplayer saves (the LAN lobby's Load lists those)
-            let path = if self.net.is_some() { path.with_extension("msv") } else { path.to_path_buf() };
-            crate::koth::Hill::write_beside(&self.hill, &path)?; // the score is not in the sim memory (koth.rs)
-            crate::saves::Mission::write_beside(self.mission, &path)?; // nor which trail / campaign mission it is
-            crate::saves::save_async(&self.m, path, self.t0.elapsed().as_millis() as u32, |_| {});
+        pub(super) fn save_snapshot(&self, save: crate::saves::Pending, auto_ms: Option<u32>) {
+            let elapsed = auto_ms.unwrap_or_else(|| self.t0.elapsed().as_millis() as u32);
+            save.save(&self.m, elapsed, self.hill.clone(), self.mission, auto_ms.is_some());
+        }
+
+        #[cfg(test)]
+        pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+            self.save_snapshot(crate::saves::Pending::manual(path, self.in_mp())?, None);
             Ok(())
         }
 
@@ -196,7 +197,8 @@ mod sim {
             let me = m.i32(ma::LOCAL).max(1);
             Self { radar_n, m, last: vec![[0; 21]; 320_800], tiles, t0: std::time::Instant::now(), sent: false, view: None, preview: vec![],
                 mouse: [-1, -1], centre: [400, 400, 30, 30], pos: None, flattened: false, ret: vec![0; shc_sim::hudstate::RET_LEN], sel: vec![], held: None,
-                troop: Default::default(), idx: vec![], ev: Default::default(), me, net: None, tap: Some(crate::game_replay::Tap::record()), editor: None, hill: None, mission: None }
+                troop: Default::default(), idx: vec![], ev: Default::default(), me, net: None, tap: Some(crate::game_replay::Tap::record()), editor: None, hill: None, mission: None,
+                #[cfg(test)] autosave_next: None }
         }
 
         /// A new game in King of the Hill to `target` points (0 = conquest): its hill, fort and guards, koth.rs.
@@ -308,14 +310,17 @@ mod sim {
             if let Some(n) = &mut self.net { n.before(&mut self.m); } // LAN: peers' chores in, exec-tick timing
             let out = shc_sim::frontend::run_tick(&mut self.m, &inp, &mut self.ret, None);
             if let Some(n) = &mut self.net { n.after(&mut self.m); } // LAN: own chores and the reached tick out
-            if let Some(tap) = &mut self.tap { tap.after(&mut self.m, &inp); }
+            let autosave = self.tap.as_mut().and_then(|tap| tap.after(&mut self.m, &inp))
+                .map(|ms| (crate::saves::autosave_path(), ms));
+            #[cfg(test)]
+            let autosave = self.autosave_next.take().map(|p| (p, 0)).or(autosave);
             // King of the Hill counts between ticks, after the tap: its end-of-game writes are recorded front-end
             // writes, which a replay plays back (it counts in its Player, koth.rs)
             crate::koth::after_tick(&mut self.hill, &mut self.m, true);
-            if let Some(crate::game_replay::Tap::Rec(r)) = &mut self.tap {
-                if let Some(p) = r.autosaved.take() { // after this tick's count
-                    let _ = crate::koth::Hill::write_beside(&self.hill, &p);
-                    let _ = crate::saves::Mission::write_beside(self.mission, &p);
+            if let Some((path, ms)) = autosave {
+                match crate::saves::Pending::reserve(path.clone()) {
+                    Ok(save) => self.save_snapshot(save, Some(ms)),
+                    Err(e) => crate::saves::report(&path, Err(e), true),
                 }
             }
             self.sel = out.selected.iter().flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes())).collect();
@@ -367,8 +372,8 @@ mod sim {
             h.available = (0..IDS).map(|id| shc_sim::hudstate::mapper_available(&self.m, id)).collect();
             h.costs = crate::hud::Table((0..IDS).map(|id| self.cost(id)).collect());
             h.coords = crate::hud::Table((0..IDS).map(|id| ma::mapper_coord(&self.m, id)).collect());
-            // the troops panel's siege build rollover: getStructureCosts(80..84, 54) gold (game_data_txt, as `cost`)
-            h.siege_gold = [80, 81, 82, 83, 84, 54].map(|kind: u64| self.m.i32(0x1867e2b7c + kind * 0x14 + 0x10));
+            // The troops panel's siege tent rollovers use the same gold prices (kinds 80..84, 54).
+            h.siege_gold = [0xbe, 0xbf, 0xc0, 0xc1, 0xc2, 0x166].map(|mapper: usize| h.costs.0[mapper][4]);
             // ours: a Sassanid Stable's panel (Extended rules) and whether its recruit can go now
             h.sassanid = (h.app_mode == 16 && h.app_sub_mode == 34 && shc_sim::ext::is_sassanid_stable(&self.m, h.in_structure))
                 .then(|| shc_sim::ext::can_recruit(&self.m, self.me).err().unwrap_or(0));
@@ -414,7 +419,7 @@ mod sim {
             shc_sim::hudmsg::f102bc0(&mut self.m, 0x181b60e70, 2, lord as i32, id);
         }
 
-        /// DLL_StartMapAction(mapper) for player 1 (0 = drop the tool). False when mapaction has no path for the tool
+        /// DLL_StartMapAction(mapper) for the local player (0 = drop the tool). False when mapaction has no path for the tool
         /// or the player can't act now.
         pub fn set_tool(&mut self, mapper: i32) -> bool {
             self.m.set_i32(ma::LOCAL, self.me);
@@ -531,55 +536,17 @@ mod sim {
 
         /// A valid spot the player can't pay for says why (the click would queue nothing).
         fn verdict(&self, tool: i32, x: i32, y: i32) -> Verdict {
-            let size = ma::footprint(self.m.i32(ma::TOOL)).max(1);
+            let mapper = self.m.i32(ma::TOOL);
+            let size = ma::footprint(mapper).max(1);
             let r = self.m.i32(placement::RESULT);
-            let need = if r == 0 { self.afford(self.m.i32(ma::TOOL)) } else { None };
-            let why = match (r, need) { (0, Some(n)) => NEED - n, (0, None) => -1, _ => self.m.i32(placement::REASON) };
+            let need = if r == 0 { cost::shortage(&self.m, self.me, mapper) } else { None };
+            let why = match (r, need) { (0, Some(n)) => NEED - n.feedback(), (0, None) => -1, _ => self.m.i32(placement::REASON) };
             Verdict { tool, x: x - size / 2, y: y - size / 2, size, ok: r == 0 && need.is_none(), why, tiles: vec![] }
         }
 
-        /// Wood, stone, iron, pitch, gold the local player pays for `mapper` (the table FUN_1800cb630 reads,
-        /// 0x1867e2b7c + kind × 0x14 = GameData.getStructureCosts' game_data_txt); 0 when it is free (first
-        /// woodcutter / granary, FUN_1800b8920) or not a building.
+        /// Build-button rollover: wood, stone, iron, pitch and gold for the local player.
         pub fn cost(&self, mapper: i32) -> [i32; 5] {
-            let kind = shc_sim::buildings::mapper_kind(mapper);
-            if kind <= 0 || self.free(kind) { return [0; 5]; }
-            let c = 0x1867e2b7c + kind as u64 * 0x14;
-            let mut v = [0, 4, 8, 0xc, 0x10].map(|o| self.m.i32(c + o));
-            if mapper == shc_sim::ext::MAPPER_STABLE { v[4] += shc_sim::ext::STABLE_EXTRA_GOLD; } // ours: a stables + 300 gold
-            v
-        }
-
-        /// FUN_1800b8920 (private `buildings::fb8920`): free placement for the local player.
-        fn free(&self, kind: i32) -> bool {
-            use shc_sim::buildings::{MODE, MP, PSTRIDE};
-            let (m, me) = (&self.m, 1u64);
-            let mode = m.i32(MODE);
-            if mode == 6 { return false; }
-            if (m.i32(MP) != 0 || (mode == 2 && m.i32(0x183666170) == 0)) && kind == 0x1a { return true; }
-            let yards = m.i32(0x183799238 + me * PSTRIDE);
-            match kind {
-                3 => m.u8(0x1867e53d8 + me) == 0 && yards < m.i32(0x1867e2bb8),
-                0x13 => m.u8(0x1867e53e1 + me) == 0 && m.u8(0x1867e53d8 + me) == 0 && yards < m.i32(0x1867e2cf8),
-                _ => false,
-            }
-        }
-
-        /// FUN_1800cb630 for the local human in single player, read-only: the original's UI calls pass sound = true,
-        /// which posts the "… needed" message and steps RNG a (`commands::fcb630` is pub(crate)), and its AI want
-        /// bookkeeping never applies to a human. None = affordable, Some(n) = TEXT_FEEDBACK_{n+1}: 1 iron, 2 pitch,
-        /// 3 gold, 4 wood and stone, 5 wood (fcb630's messages); 6 stone (fcb630 refuses silently there).
-        pub fn afford(&self, mapper: i32) -> Option<i32> {
-            let m = &self.m;
-            if m.i32(0x183663f58) != 0 || m.i32(shc_sim::buildings::MODE) == 1 || (0x3c..=0x3e).contains(&mapper) { return None; }
-            let kind = shc_sim::buildings::mapper_kind(mapper);
-            let [wood, stone, iron, pitch, gold] = self.cost(mapper);
-            let have = |o: u64| m.i32(0x18366a1a0 + shc_sim::buildings::PSTRIDE + o);
-            if have(0x12f0a8) < iron { return Some(1); }
-            if have(0x12f0ac) < pitch { return if kind != 0x44 || m.i16(0x18366a1a0 + shc_sim::buildings::PSTRIDE + 0x130e3c) == 0 { Some(2) } else { None }; }
-            if have(0x12f0cc) < gold { return Some(3); }
-            if have(0x12f098) < wood { return Some(if stone <= have(0x12f0a0) { 5 } else { 4 }); }
-            (stone > have(0x12f0a0)).then_some(6)
+            cost::display(&self.m, self.me, mapper)
         }
 
         /// Drag tool input: DLL_MapAction mouse state 0 hover / 1 press / 2 drag / 3 release at (x, y). The sim writes
@@ -590,6 +557,8 @@ mod sim {
             self.clear_preview();
             // after a press the line is held at its end tile; after a release the tool hovers again
             self.held = Some((tool, if state == 1 || state == 2 { 2 } else { 0 }, x, y));
+            // Sample when FUN_180093370 does: in mode 6 even the preview tally can change the balance.
+            let broke = ma::is_wall(tool) && cost::wall_capacity(&self.m, self.me) == 0;
             let n = match state {
                 0 => { ma::hover(&mut self.m, x, y, self.me); 0 }
                 1 => ma::press(&mut self.m, x, y, self.me).len(),
@@ -603,10 +572,6 @@ mod sim {
                 let v = u32::from_le_bytes(layer[i * 4..i * 4 + 4].try_into().unwrap());
                 (self.tiles[i].0 as i32, self.tiles[i].1 as i32, !matches!(v, 0x60013..=0x60015 | 0x3e))
             }).collect();
-            // walls: the release quits with "not enough stone" when FUN_1800ce850 (2 pieces per stone) is 0 although
-            // the line itself is fine. ponytail: player 1's stone (GAME + P + 0x12f0a0) read directly, as fce850 is
-            // pub(crate); free-build modes (always 100 pieces) not special-cased
-            let broke = ma::is_wall(tool) && self.m.i32(0x18366a1a0 + shc_sim::buildings::PSTRIDE + 0x12f0a0) == 0;
             let bad = broke || if ma::is_wall(tool) { self.m.i32(ma::LINE_BAD) != 0 } else { tiles.is_empty() || tiles.iter().any(|t| !t.2) };
             let why = if broke { NO_STONE } else if bad { self.m.i32(placement::REASON) } else { -1 };
             (Verdict { tool, x, y, size: 1, ok: !bad, why, tiles }, n)
@@ -906,6 +871,116 @@ mod sim {
         assert_eq!(l.hud().costs.0[54], l.cost(54));
     }
 
+    /// Two registered humans, viewing the game as the second. Exercise both directions of the stock difference.
+    #[test]
+    fn guest_placement_affordability() {
+        use shc_sim::{buildings::PSTRIDE, commands::CHORES, hudmsg, rng::RNG, sound};
+        let mut lobby = crate::lan::Lobby::new("Host");
+        if !crate::skirmish::maps_dir().join(&lobby.map).exists() { return; }
+        lobby.humans.push(crate::lan::Human { name: "Guest".into(), lord: -1, ..Default::default() });
+        let mut l = Live::from_mem(crate::lan::game(&lobby, 2, 1792400000).unwrap());
+        assert_eq!(l.me, 2);
+        // Let the starting buildings finish, as in lan::tests::placement_ghost_until_built.
+        l.view = Some([0, 40, 0, 40]);
+        for _ in 0..150 { l.step(); }
+        let (kx, ky) = l.keep().map(|(x, y)| (x as i32, y as i32)).unwrap();
+        let spots = || (8..40).step_by(3).flat_map(|d| [(kx + d, ky), (kx - d, ky), (kx, ky + d), (kx, ky - d)]);
+        let (host, guest) = (g::G + PSTRIDE, g::G + 2 * PSTRIDE);
+        let wood = 0x12f098;
+        let price = l.cost(54)[0];
+        assert!(price > 0);
+        l.m.set_i32(host + wood, price);
+        l.m.set_i32(guest + wood, price);
+        assert!(l.set_tool(54));
+        let (x, y) = spots().find(|&(x, y)| l.hover(54, x, y).ok).expect("guest hovel site");
+        l.m.set_i32(guest + wood, 0);
+        for flag in [0x1867e53d8, 0x1867e53e1] { l.m.set_u8(flag + 2, 0); }
+        let hud = l.hud();
+        for tool in [0x33, 0x50] {
+            assert_eq!(hud.costs.0[tool], [0; 5], "guest's first building");
+        }
+        l.m.set_u8(0x1867e53d8 + 2, 1);
+        assert!(l.cost(0x33)[0] > 0 && l.cost(0x50)[0] > 0);
+        let effects = |l: &Live| [RNG, RNG + 0x9c4c, CHORES + 0xda0, guest + 0x131638].map(|a| l.m.i32(a));
+        let before = effects(&l);
+        hudmsg::drain();
+        sound::drain();
+        let v = l.hover(54, x, y);
+        assert_eq!((v.ok, v.why), (false, NEED - 5));
+        assert_eq!(effects(&l), before);
+        assert!(hudmsg::drain().is_empty() && sound::drain().is_empty());
+        let (v, n) = l.click(54, x, y);
+        assert_eq!((v.ok, v.why, n), (false, NEED - 5, 0));
+        assert!(hudmsg::drain().iter().any(|r| r[0] == 0xe && r[11] == 5));
+        assert_eq!(effects(&l)[3], before[3], "no AI wants for a human");
+        l.m.set_i32(host + wood, 0);
+        l.m.set_i32(guest + wood, price);
+        assert!(l.hover(54, x, y).ok);
+        let (v, n) = l.click(54, x, y);
+        assert!(v.ok && n == 1, "{v:?}, {n} chores");
+
+        // A wall preview marks the stockpile, clearing the total if no actual stone is stored.
+        use shc_sim::{ai::market::store_goods, buildings::take_goods};
+        let stone = 0x12f0a0;
+        l.m.set_i32(guest + 0x130d10, 0);
+        assert!(store_goods(&mut l.m, 1, 4, 5));
+        assert!(store_goods(&mut l.m, 2, 4, 5));
+        assert!(l.set_tool(25));
+        let (x, y) = spots().find(|&(x, y)| {
+            l.drag_input(25, 1, x, y);
+            l.drag_input(25, 2, x, y + 2).0.ok
+        }).expect("guest wall site");
+        let stock = l.m.i32(guest + stone);
+        take_goods(&mut l.m, 2, 4, stock, false); // after tool selection, which also checks capacity
+        assert!(l.m.i32(host + stone) > 0 && l.m.i32(guest + stone) == 0);
+        assert_eq!(l.drag_input(25, 2, x, y + 2).0.why, NO_STONE);
+        let (v, n) = l.drag_input(25, 3, x, y + 2);
+        assert_eq!((v.why, n), (NO_STONE, 0));
+        let stock = l.m.i32(host + stone);
+        take_goods(&mut l.m, 1, 4, stock, false);
+        assert!(store_goods(&mut l.m, 2, 4, 5));
+        assert!(l.m.i32(host + stone) == 0 && l.m.i32(guest + stone) > 0);
+        assert!(l.drag_input(25, 1, x, y).0.ok);
+        assert!(l.drag_input(25, 2, x, y + 2).0.ok);
+        let (v, n) = l.drag_input(25, 3, x, y + 2);
+        assert!(v.ok && n == 1, "{v:?}, {n} chores");
+    }
+
+    #[test]
+    fn wall_drag_free_building_cheat() {
+        let p = crate::paths::test_save("Crater Lake-1test.sav");
+        if !std::path::Path::new(&p).exists() { return; }
+        let mut l = Live::load(&p);
+        l.step();
+        l.m.set_i32(g::G + shc_sim::buildings::PSTRIDE + 0x12f0a0, 0);
+        l.game_action(1044, 1, 0);
+        assert!(l.set_tool(25));
+        assert!(l.drag_input(25, 0, 379, 94).0.ok);
+        assert!(l.drag_input(25, 1, 379, 94).0.ok);
+        let v = l.drag_input(25, 2, 379, 98).0;
+        assert!(v.ok && v.tiles.len() >= 5, "{v:?}");
+        let (v, n) = l.drag_input(25, 3, 379, 98);
+        assert!(v.ok && n == 1, "{v:?}, {n} chores");
+    }
+
+    #[test]
+    fn wall_drag_mode6_uses_capacity_at_start_of_input() {
+        let p = crate::paths::test_save("Crater Lake-1test.sav");
+        if !std::path::Path::new(&p).exists() { return; }
+        let mut l = Live::load(&p);
+        l.step();
+        let g = g::G + shc_sim::buildings::PSTRIDE;
+        l.m.set_i32(t::GAME_MODE, 6);
+        l.m.set_i32(g + 0x12f0a0, 10);
+        l.m.set_i32(g + 0x12f03c, 1);
+        assert!(l.set_tool(25));
+        // The existing mode-6 preview tally consumes the last piece on press.
+        assert!(l.drag_input(25, 1, 379, 94).0.ok);
+        assert_eq!(l.m.i32(g + 0x12f03c), 0);
+        let (v, n) = l.drag_input(25, 3, 379, 94);
+        assert_eq!((v.why, n), (NO_STONE, 0));
+    }
+
     /// Wall drag through mapaction: press, drag along 6 tiles, release queues one wall chore (0x19); the preview
     /// shows the line while dragging.
     #[test]
@@ -1161,7 +1236,6 @@ impl Live {
     pub fn radar_zoom(&mut self, _: i32) -> i32 { 0 }
     pub fn keep(&self) -> Option<(i16, i16)> { None }
     pub fn keep_of(&self, _: i32) -> Option<(i16, i16)> { None }
-    pub fn save(&mut self, _: &std::path::Path) -> std::io::Result<()> { Ok(()) }
     pub fn editor_input(&mut self, _: EdIn) {}
     pub fn editor_player(&mut self, _: i32) {}
     pub fn editor_info(&self) -> Option<crate::menu::editor::Info> { None }
@@ -1193,7 +1267,7 @@ pub fn camera(r: [f32; 4]) -> [i32; 4] {
 /// buttons); `Troops`: mouse input for DLL_TroopSelection; `Radar(x, y)`: minimap click at radar px (top-down), the
 /// camera goes to that tile (`Frame::goto`); `Save`: write a .sav there (pause menu); `Rotate(rot, x, y)`:
 /// DLL_SetMapRotation, the camera centres on game tile (x, y) once the map has turned.
-pub enum Cmd { Run { playing: bool, rate: f32 }, View([i32; 4], [f32; 4]), Step, Tool(i32), Hover(i32, i32), Click(i32, i32), Drag(i32, i32, i32), Action([i32; 3]), Action4([i32; 4]), Delete(i32), Tax(i32), Rations, Troops(TroopIn), Radar(i32, i32), Save(std::path::PathBuf), SaveReplay, Rotate(i32, i32, i32), Tutorial(i32, i32), ViewPos([i32; 2]), Flatten(bool), AppMode(i32, i32), RadarZoom(i32),
+pub enum Cmd { Run { playing: bool, rate: f32 }, View([i32; 4], [f32; 4]), Step, Tool(i32), Hover(i32, i32), Click(i32, i32), Drag(i32, i32, i32), Action([i32; 3]), Action4([i32; 4]), Delete(i32), Tax(i32), Rations, Troops(TroopIn), Radar(i32, i32), Save(crate::saves::Pending), SaveReplay, Rotate(i32, i32, i32), Tutorial(i32, i32), ViewPos([i32; 2]), Flatten(bool), AppMode(i32, i32), RadarZoom(i32),
     /// Wake the worker with a complete sample, including for hover: it must
     /// never read a new tile with the previous cursor or unit positions.
     Pointer { button: Option<TroopIn>, tile: [i32; 2], world: [f32; 2], screen: [f32; 2], keys: [bool; 3], drawn: Vec<(i32, [f32; 2])>, quick: Option<QuickMove> },
@@ -1352,17 +1426,25 @@ pub struct Thread {
     drawn_sent: std::time::Instant,        // when the last TroopIn::Drawn went out
     pub cursor: Option<Rec>,       // the sim's cursor sprite of the last frame (draw record type 5), if any
     pub replay: bool,              // playing a replay: only Run / View / Step / Radar reach the sim (game_replay.rs)
+    multiplayer: bool,             // resolve the actual .msv destination before queueing a save
     pub stats: std::sync::Arc<std::sync::Mutex<crate::stats::History>>, // per-player values over time (stats.rs), sampled on the sim thread
     pub ed: std::sync::Arc<std::sync::Mutex<Option<crate::menu::editor::Info>>>, // the map editor's map info, after each frame
     pub saved: std::sync::Arc<std::sync::Mutex<Option<Result<std::path::PathBuf, String>>>>, // the last Cmd::SaveMap's result, taken by the editor HUD
 }
 
 impl Thread {
-    pub fn spawn(mut l: Live, mut playing: bool, mut rate: f32) -> Self {
+    #[cfg(test)]
+    pub fn spawn(l: Live, playing: bool, rate: f32) -> Self { Self::spawn_with_actions(l, playing, rate, vec![]) }
+
+    /// Queue the normal action commands before the worker can step. This keeps them after the
+    /// replay's initial draw, and gives a paused briefing its HUD redraw without advancing time.
+    pub fn spawn_with_actions(mut l: Live, mut playing: bool, mut rate: f32, actions: Vec<[i32; 3]>) -> Self {
         use std::{sync::mpsc, time::{Duration, Instant}};
         let (tx, crx) = mpsc::channel::<Cmd>();
+        for action in actions { tx.send(Cmd::Action(action)).unwrap(); }
         let (ftx, rx) = mpsc::channel::<Frame>();
         let (tick, rot) = (l.tick(), l.rotation());
+        let multiplayer = l.in_mp();
         #[cfg(feature = "live")]
         let replay = l.tap.as_ref().is_some_and(|t| t.playing());
         #[cfg(not(feature = "live"))]
@@ -1512,10 +1594,10 @@ impl Thread {
                         Ok(Cmd::Rotate(r, x, y)) => { l.rotate(r, x, y); rot_goto = Some((x, y)); }
                         // EngineInterface.TutorialAction: main.rs sends it while the tutorial runs (game type 4)
                         Ok(Cmd::Tutorial(id, v)) => { input = true; l.tutorial(id, v) }
-                        Ok(Cmd::Save(p)) => match l.save(&p) {
-                            Ok(()) => { input_log!("save ok"); println!("saved {}", p.display()); }
-                            Err(e) => { input_log!("save error={:?}", e.kind()); eprintln!("save {}: {e}", p.display()); }
-                        },
+                        #[cfg(feature = "live")]
+                        Ok(Cmd::Save(save)) => l.save_snapshot(save, None),
+                        #[cfg(not(feature = "live"))]
+                        Ok(Cmd::Save(_)) => {}
                         #[cfg(feature = "live")]
                         Ok(Cmd::SaveReplay) => crate::game_replay::save_replay(&mut l), // Saves/Replays (game_replay.rs)
                         #[cfg(not(feature = "live"))]
@@ -1583,7 +1665,7 @@ impl Thread {
             }
         });
         Self { tx, rx, tick, rot, verdict, tool: None, hover_at: [i32::MIN; 2], mouse_at: [i32::MIN; 2], outline: Default::default(),
-            keys: [false; 3], rect: Default::default(), sent: ([f32::NAN; 2], [0.0; 2], [false; 3]), drawn_sent: std::time::Instant::now(), cursor: None, stats, ed, saved, replay }
+            keys: [false; 3], rect: Default::default(), sent: ([f32::NAN; 2], [0.0; 2], [false; 3]), drawn_sent: std::time::Instant::now(), cursor: None, stats, ed, saved, replay, multiplayer }
     }
 
     /// Send DLL_StartMapAction once per change, ahead of any click or drag.
@@ -1652,6 +1734,14 @@ impl Thread {
     }
 
     pub fn verdict(&self) -> Option<Verdict> { self.verdict.lock().unwrap().clone() }
+
+    pub fn save(&self, path: std::path::PathBuf) {
+        if self.replay { return; }
+        let sent = crate::saves::Pending::manual(&path, self.multiplayer).and_then(|save| {
+            self.tx.send(Cmd::Save(save)).map_err(|_| std::io::Error::other("Game stopped"))
+        });
+        if let Err(e) = sent { crate::saves::report(&path, Err(e), false); }
+    }
 
     pub fn send(&self, c: Cmd) {
         if self.replay && !matches!(c, Cmd::Run { .. } | Cmd::View(..) | Cmd::ViewPos(..) | Cmd::Flatten(..) | Cmd::Step | Cmd::Radar(..) | Cmd::RadarZoom(..)) { return; } // a replay plays what was recorded

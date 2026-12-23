@@ -2,7 +2,7 @@
 //! Draw list semantics: re/CSHARP_NOTES.md §2. The list is incremental: type 0 tiles are dirty-only,
 //! objects (1 org, 2 chimp, 4 building anim) are keyed by objectID and `file == 0` deletes.
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
+use shc_formats::shcrec;
 
 pub type Rec = [i16; 21];
 pub const N: usize = 800; // world is 800×800 game tiles
@@ -42,62 +42,68 @@ pub fn from_west(rot: i16, x: i16, y: i16) -> (i16, i16) {
 }
 
 /// All `DLL_RunTick` draw lists of a log, in tick order, plus the HUD state the engine returned with each
-/// (blob 1 = `PlayStateReturnData`, blob 2 = selectedChimps; default if missing). Reader mirrors recorder/src/bin/dump.rs.
+/// (blob 1 = `PlayStateReturnData`, blob 2 = selectedChimps; default if missing).
 pub fn load(path: &str) -> (Vec<Vec<Rec>>, Vec<crate::hud::HudState>) {
-    let f = std::fs::File::open(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let mut r = lz4_flex::frame::FrameDecoder::new(std::io::BufReader::new(f));
-    let u32le = |b: &[u8]| u32::from_le_bytes(b[..4].try_into().unwrap());
-    let mut h = [0u8; 12];
-    r.read_exact(&mut h).unwrap();
-    assert!(&h[..8] == b"SHCREC01" || &h[..8] == b"SHCREC02", "not a recorder log"); // v2 adds per-tick state hashes (blob 3)
-    let mut calls = vec![];
-    for _ in 0..u32le(&h[8..]) {
-        let mut n = [0u8; 1];
-        r.read_exact(&mut n).unwrap();
-        let mut name = vec![0; n[0] as usize + 2];
-        r.read_exact(&mut name).unwrap();
-        let (ns, ret) = (name[n[0] as usize], name[n[0] as usize + 1]);
-        name.truncate(n[0] as usize);
-        calls.push((String::from_utf8_lossy(&name).into_owned(), ns as usize + ret as usize));
-    }
-    if &h[..8] == b"SHCREC02" {
-        // skip_v2_sections: u32 n + n × {i16 type_id, u64 addr, u32 size} (recorder/README.md)
-        let mut n = [0u8; 4];
-        r.read_exact(&mut n).unwrap();
-        let mut skip = vec![0u8; u32le(&n) as usize * 14];
-        r.read_exact(&mut skip).unwrap();
-    }
+    shcrec::Reader::open(path).and_then(load_ticks).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn load_ticks(mut reader: shcrec::Reader<impl std::io::Read>) -> std::io::Result<(Vec<Vec<Rec>>, Vec<crate::hud::HudState>)> {
     let (mut ticks, mut huds) = (vec![], vec![]);
     let mut pending: Vec<Rec> = vec![];
-    let mut h = [0u8; 9];
-    // a truncated tail (game killed mid-flush) just ends the log
-    while r.read_exact(&mut h).is_ok() {
-        let mut p = vec![0; u32le(&h[5..]) as usize];
-        if r.read_exact(&mut p).is_err() { break; }
-        let (name, ints) = &calls[h[0] as usize];
-        if name == "DLL_SetMapRotation" {
+    while let Some(call) = reader.next_record()? {
+        if call.name == "DLL_SetMapRotation" {
+            let Some(&rot) = call.scalars.first() else { continue };
             let mut m = [0i16; 21];
-            (m[0], m[1]) = (ROTATION, u32le(&p) as i16);
+            (m[0], m[1]) = (ROTATION, rot as i16);
             pending.push(m);
             continue;
         }
-        if name != "DLL_RunTick" { continue; }
-        let at = ints * 4; // blob 0 = draw list: u32 len + n × 21 i16
-        let end = at + 4 + u32le(&p[at..]) as usize;
-        let draw = &p[at + 4..end];
-        // blobs 1 (PlayStateReturnData) and 2 (selectedChimps) follow; missing = empty
-        let blob = |at: usize| -> (&[u8], usize) {
-            let Some(n) = p.get(at..at + 4) else { return (&[], at) };
-            let n = u32le(n) as usize;
-            (p.get(at + 4..at + 4 + n).unwrap_or(&[]), at + 4 + n)
-        };
-        let (state, next) = blob(end);
-        huds.push(crate::hud::HudState::decode(state, blob(next).0).unwrap_or_default());
+        if call.name != "DLL_RunTick" { continue; }
+        huds.push(crate::hud::HudState::decode(call.blob(1), call.blob(2)).unwrap_or_default());
         let mut tick = std::mem::take(&mut pending);
-        tick.extend(draw.chunks_exact(42).map(|c| std::array::from_fn::<i16, 21, _>(|k| i16::from_le_bytes([c[2 * k], c[2 * k + 1]]))));
+        tick.extend(shcrec::draw_records(call.blob(0)));
         ticks.push(tick);
     }
-    (ticks, huds)
+    Ok((ticks, huds))
+}
+
+#[test]
+fn recording_rotations_precede_the_next_draw_and_huds_stay_aligned() {
+    use std::io::Write;
+    let mut enc = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    enc.write_all(b"SHCREC02\x03\0\0\0\x12DLL_SetMapRotation\x01\0\x0bDLL_RunTick\0\x01\x05Other\0\0\0\0\0\0").unwrap();
+    let mut call = |id: u8, tick: u32, mut payload: Vec<u8>, blobs: &[&[u8]]| {
+        for b in blobs {
+            payload.extend((b.len() as u32).to_le_bytes());
+            payload.extend_from_slice(b);
+        }
+        enc.write_all(&[id]).unwrap();
+        enc.write_all(&tick.to_le_bytes()).unwrap();
+        enc.write_all(&(payload.len() as u32).to_le_bytes()).unwrap();
+        enc.write_all(&payload).unwrap();
+    };
+    let mut draw = [0; 42];
+    draw[..2].copy_from_slice(&2i16.to_le_bytes());
+    let mut state = [0; 2836];
+    state[116..120].copy_from_slice(&456i32.to_le_bytes());
+    call(0, 0, 2i32.to_le_bytes().to_vec(), &[]);
+    call(2, 0, vec![], &[b"ignored"]);
+    call(0, 0, 4i32.to_le_bytes().to_vec(), &[]);
+    call(1, 0, (-1i32).to_le_bytes().to_vec(), &[&draw]);
+    call(1, 1, vec![0; 4], &[b"", &state, b"\x03\0\0\0\x07\0\0\0", b"hashes", b"raw"]);
+    call(1, 2, vec![0; 4], &[b"", &state]);
+    call(0, 3, 6i32.to_le_bytes().to_vec(), &[]); // no following RunTick
+    let z = enc.finish().unwrap();
+    let (ticks, huds) = load_ticks(shcrec::Reader::new(&z[..]).unwrap()).unwrap();
+    assert_eq!(ticks.len(), 3);
+    assert_eq!(ticks[0].iter().map(|r| (r[0], r[1])).collect::<Vec<_>>(), [(ROTATION, 2), (ROTATION, 4), (2, 0)]);
+    assert!(ticks[1].is_empty() && ticks[2].is_empty());
+    assert_eq!(huds.len(), ticks.len());
+    assert_eq!(huds[0], crate::hud::HudState::default());
+    assert_eq!(huds[1].gold, 456);
+    assert_eq!(huds[1].troops, [(7, 1)]);
+    assert_eq!(huds[2].gold, 456);
+    assert!(huds[2].troops.is_empty());
 }
 
 /// Object alpha from transparency k11: (32-t)/32; orgs store negative values as -1-t (addUpdateOrg). None = fully

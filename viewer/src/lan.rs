@@ -1886,13 +1886,12 @@ impl crate::App {
         let crate::menu::mp_menu::Started { net, lobby, seed, delay } = s;
         let (state, save) = (net.state, net.save.clone());
         let me = net.me;
-        let saved_hill = save.as_deref().map(crate::koth::Hill::read_beside); // King of the Hill: a loaded game's score
+        let mut saved_hill = None;
         let r: Result<(shc_sim::mem::Mem, Option<Lockstep>), String> = if state {
             Lockstep::join(net, delay, Duration::from_secs(60)).map(|(ls, m)| (m, Some(ls)))
         } else if let Some(path) = save {
-            let m = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|f| load_game(&f, &lobby, me));
-            m.map(|mut m| {
-                crate::extended::after_load(&mut m, &path); // peers get the flag page with the host's state
+            crate::saves::load_with(&path, |bytes| load_game(bytes, &lobby, me)).map(|(m, saved)| {
+                saved_hill = Some(saved.hill);
                 let t = m.i32(shc_sim::core::TICK_COUNTER);
                 (m, Some(Lockstep::new(net, delay, t)))
             })
@@ -1904,7 +1903,7 @@ impl crate::App {
         };
         match r {
             Ok((mut m, Some(mut ls))) => {
-                (self.menu, self.last_lobby, self.campaign) = (None, None, None);
+                self.menu = None;
                 // King of the Hill (koth.rs): every peer finds the same hill in the same start, the host of a loaded game
                 // has the save's score, a peer that got the host's state got it with the hold's Go (here already, so the
                 // replay recorder starts with it)
@@ -1918,12 +1917,8 @@ impl crate::App {
                 *UI.lock().unwrap() = Some(ls.status());
                 *CHAT.lock().unwrap() = ChatUi::default();
                 l.net = Some(ls);
-                self.start_live(l, None);
-                self.trail = lobby.coop.map(|(t, k, _)| (20 + t, k, 1, false)); // co-op trail: win → progress, back to its map
-                if let Some(p) = &mut self.play {
-                    p.rate = lobby.speed as f32;
-                    if let Some(t) = &p.live { t.send(crate::live::Cmd::Run { playing: true, rate: p.rate }); }
-                }
+                let trail = lobby.coop.map(|(t, k, _)| (20 + t, k, 1)); // win → progress, back to its map
+                self.start_live(l, crate::Session { trail, rate: Some(lobby.speed as f32), ..Default::default() });
             }
             Ok((_, None)) => {}
             Err(e) => { let mut m = self.menu.take().unwrap_or_else(crate::menu::Menu::main); m.error = Some(e); self.menu = Some(m); }
@@ -2412,10 +2407,9 @@ mod tests {
         if !maps() { return; }
         let dir = std::env::temp_dir().join(format!("shc-msv-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut ls = start(1, 10);
+        let ls = start(1, 10);
         ls[0].save(&dir.join("lan game.sav")).unwrap();
-        let t0 = Instant::now();
-        while !dir.join("lan game.msv").exists() && t0.elapsed() < Duration::from_secs(30) { std::thread::sleep(Duration::from_millis(50)); }
+        crate::saves::wait(&dir.join("lan game.msv"));
         assert!(dir.join("lan game.msv").exists() && !dir.join("lan game.sav").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -16,7 +16,7 @@
 //! frames in between headless, ~1.75 ms CPU each); seeking forward plays on at full speed (`Controls`).
 //! The draw rect is replayed too: the engine's draw pass raises building heights (+0xec) it draws, so the camera is a
 //! sim input and the replay's camera follows the recording.
-use shc_sim::{commands::CHORES, core::TICK_COUNTER, frontend::TickInput, mem::{self, Mem}};
+use shc_sim::{commands::queue, core::TICK_COUNTER, frontend::TickInput, mem::{self, Mem}};
 use std::sync::{Arc, Mutex};
 
 /// Snapshot interval during playback, in RunTick frames.
@@ -68,55 +68,21 @@ impl Chore {
     pub fn payload(&self) -> &[u8] { &self.packet[8..] }
 }
 
-const SLOTS: i32 = 500;
-const SLOT_PAYLOAD: usize = 0x4ec;
-/// Chore slot i (commands.rs): +0 exec, +4 player, +8 type, +9 state (1..9 pending, 10 done), +0xc id, +0x11 payload.
-fn slot(i: i32) -> u64 { CHORES + 0xb0bf8 + i as u64 * 0x500 }
-/// FUN_180021eb0's due list: (slot, id) pairs at +0x370c00, count +0x372b40; scan start +0x370bf0.
-const DUE: u64 = CHORES + 0x370c00;
-const DUE_N: u64 = CHORES + 0x372b40;
-const SCAN_FROM: u64 = CHORES + 0x370bf0;
-
-fn read_slot(m: &Mem, i: i32) -> Chore {
-    let s = slot(i);
-    Chore::new(m.i32(s + 4), m.u8(s + 8), m.i32(s), m.i32(s + 0xc), m.slice(s + 0x11, SLOT_PAYLOAD))
-}
-fn pending(m: &Mem, i: i32) -> bool { matches!(m.u8(slot(i) + 9), 1..=9) }
-
-/// Before a RunTick (recording): the pending chores, so one that runs and whose slot is reused in the same tick is
-/// still known; the due count cleared, so after the tick it says what this tick ran (run_due may not run).
-fn before_record(m: &mut Mem) -> Vec<Chore> {
-    m.set_i32(DUE_N, 0);
-    (0..SLOTS).filter(|&i| pending(m, i)).map(|i| read_slot(m, i)).collect()
-}
-
-/// After a RunTick: the chores run_due ran (FUN_18001f7b0 marks them 10), in its order (by id).
-fn ran(m: &Mem, before: &[Chore]) -> Vec<Chore> {
-    (0..m.i32(DUE_N).clamp(0, 1000) as u64).filter_map(|k| {
-        let (i, id) = (m.i32(DUE + k * 8), m.i32(DUE + k * 8 + 4));
-        if m.i32(slot(i) + 0xc) == id { (m.u8(slot(i) + 9) >= 10).then(|| read_slot(m, i)) } else { before.iter().find(|c| c.id() == id).cloned() }
-    }).collect()
+fn record_chore(s: queue::Entry<'_>) -> Chore {
+    Chore::new(s.player, s.ty, s.exec, s.id, s.payload)
 }
 
 /// Playback: drop the chores the front end queued itself (the draw pass's 0x4f, stray UI input); the recorded ones
 /// are the truth. Slots are not in any save section.
 fn purge(m: &mut Mem) {
-    for i in 0..SLOTS { if pending(m, i) { m.set_u8(slot(i) + 9, 0); } }
+    queue::drop_pending(m, None);
 }
 
 /// Playback: file a recorded chore as due now (exec = tick), like FUN_180023ee0 files a peer's.
 fn inject(m: &mut Mem, c: &Chore) {
-    let from = m.i32(SCAN_FROM).clamp(0, SLOTS - 1);
-    let Some(i) = (from..SLOTS).find(|&i| !pending(m, i)) else { eprintln!("replay: no free chore slot"); return };
-    let s = slot(i);
-    m.fill(s + 0x11, SLOT_PAYLOAD, 0);
-    m.set_i32(s, m.i32(TICK_COUNTER));
-    m.set_i32(s + 4, c.player as i32);
-    m.set_u8(s + 8, c.ty());
-    m.set_u8(s + 9, 1);
-    m.set_i32(s + 0xc, c.id());
-    m.set_u8(s + 0x10, 0);
-    m.slice_mut(s + 0x11, c.payload().len()).copy_from_slice(c.payload());
+    if !queue::inject(m, m.i32(TICK_COUNTER), c.player as i32, c.ty(), c.id(), c.payload()) {
+        eprintln!("replay: chore does not fit in the queue");
+    }
 }
 
 // ---------------------------------------------------------------- state
@@ -196,6 +162,7 @@ fn decode(b: &[u8]) -> Option<Vec<Frame>> {
         let chores = (0..n).map(|_| {
             let player = r.u8()?;
             let len = u16::from_le_bytes(r.take(2)?.try_into().ok()?) as usize;
+            if len < 8 { return None; } // type, execution tick and chore ID
             Some(Chore { player, packet: r.take(len)?.to_vec() })
         }).collect::<Option<Vec<_>>>()?;
         let mut patches = vec![];
@@ -231,7 +198,7 @@ pub struct Recorder {
     buf: Vec<u8>,     // encoded frames
     prev: Vec<i32>,   // the last frame's inputs (delta encoding)
     frames: usize,
-    pending: Vec<Chore>,
+    capture: Option<queue::Capture<Chore>>,
     t0: Option<std::time::Instant>,
     pub hash_all: bool, // test: a section hash after every frame
     // the pages the front end ever wrote between ticks, as of the last tap call (ponytail: never shrinks; a few
@@ -241,8 +208,6 @@ pub struct Recorder {
     steps: u64, // stepping ticks recorded (autosave)
     /// King of the Hill at the start (Live sets it before the first tap call; None inside = conquest), koth.rs
     pub hill: Option<Option<crate::koth::Hill>>,
-    /// The autosave just written: Live puts the score's sidecar next to it once it has counted this tick.
-    pub autosaved: Option<std::path::PathBuf>,
 }
 
 /// The start snapshot: a copy of the memory (~60 ms) compressed on a worker (~200 ms), joined when a replay is made.
@@ -295,25 +260,25 @@ impl Recorder {
                 }
             }
         }
-        self.pending = before_record(m);
+        self.capture = Some(queue::Capture::begin(m, record_chore));
     }
-    fn after(&mut self, m: &mut Mem, inp: &TickInput) {
+    fn after(&mut self, m: &mut Mem, inp: &TickInput) -> Option<u32> {
         for (&p, old) in &mut self.shadow { old.copy_from_slice(page(m, p)); } // the tick's own writes
         m.track_writes(true); // the front end's, until the next tick
         let hash = (self.hash_all || steps(inp) && m.i32(TICK_COUNTER) % HASH_EVERY == 0).then(|| state_hash(m));
-        let f = Frame { inp: pack(inp), chores: ran(m, &std::mem::take(&mut self.pending)), hash, patches: std::mem::take(&mut self.patches) };
+        let chores = self.capture.take().expect("recording tick without a start").finish(m);
+        let f = Frame { inp: pack(inp), chores, hash, patches: std::mem::take(&mut self.patches) };
         encode(&mut self.buf, &self.prev, &f);
         self.prev = f.inp;
         self.frames += 1;
-        // autosave rotation (saves.rs), on a copy in the background; never from tests (saves_dir is the user's folder)
+        // Signal the elapsed play time only. Live takes the snapshot after this tick's Hill writes.
         if steps(inp) && !cfg!(test) {
             self.steps += 1;
             if self.steps % crate::saves::autosave_ticks() as u64 == 0 {
-                let path = crate::saves::autosave_path();
-                crate::saves::save_async(m, path.clone(), self.t0.map_or(0, |t| t.elapsed().as_millis() as u32), |_| {});
-                self.autosaved = Some(path);
+                return Some(self.t0.map_or(0, |t| t.elapsed().as_millis() as u32));
             }
         }
+        None
     }
 
     /// Everything recorded so far, as a file (`Replay::write`).
@@ -521,8 +486,8 @@ impl Tap {
     pub fn before(&mut self, m: &mut Mem, inp: &mut TickInput) -> bool {
         match self { Tap::Rec(r) => { r.before(m); true } Tap::Play(p) => p.before(m, inp) }
     }
-    pub fn after(&mut self, m: &mut Mem, inp: &TickInput) {
-        match self { Tap::Rec(r) => r.after(m, inp), Tap::Play(p) => p.after(m) }
+    pub fn after(&mut self, m: &mut Mem, inp: &TickInput) -> Option<u32> {
+        match self { Tap::Rec(r) => r.after(m, inp), Tap::Play(p) => { p.after(m); None } }
     }
     pub fn playing(&self) -> bool { matches!(self, Tap::Play(_)) }
     /// A replay's camera: the game tile the recorded view centred on, when it moved (Frame::goto).
@@ -699,6 +664,95 @@ fn inside(r: [f32; 4], c: [f32; 2]) -> bool { c[0] >= r[0] && c[0] < r[2] && c[1
 mod tests {
     use super::*;
     use crate::live::Live;
+    use shc_sim::{commands, game, mp};
+
+    #[test]
+    fn chore_recording_keeps_reused_slot_and_skips_stale_due_list() {
+        let mut m = Mem::default();
+        m.set_i32(mp::STATE, 1);
+        m.set_i32(TICK_COUNTER, 40);
+        // Fill a ring in arrival order. Only the first slot is due; the next parse will reuse it.
+        let tax = |id, tick, rate| Chore::new(2, commands::TAX, tick, id, &[rate]);
+        let first = tax(1, 40, 6);
+        mp::receive_chore(&mut m, 2, &first.packet);
+        for id in 2..=500 {
+            mp::receive_chore(&mut m, 2, &tax(id, 50, 7).packet);
+        }
+        mp::f235f0(&mut m, 0);
+        let capture = queue::Capture::begin(&mut m, record_chore);
+        commands::run_due(&mut m);
+        mp::receive_chore(&mut m, 2, &tax(501, 51, 8).packet);
+        mp::f235f0(&mut m, 1);
+        assert!(queue::pending(&m).any(|s| s.id == 501));
+        assert_eq!(capture.finish(&m), [first]);
+        let skipped = queue::Capture::begin(&mut m, record_chore); // no run_due
+        assert!(skipped.finish(&m).is_empty());
+    }
+
+    #[test]
+    fn chore_packets_replay_in_id_order_with_zero_tails_restored() {
+        const EXEC: i32 = 0x123456;
+        const ARGS: u64 = 0x1886be31c;
+        let mut sender = Mem::default();
+        sender.set_i32(mp::STATE, 1);
+        sender.set_i32(TICK_COUNTER, EXEC - 20);
+        mp::register_user(&mut sender, 2, 1, true, 0);
+        mp::set_timing_min(&mut sender, 10, EXEC);
+        mp::take_outgoing(&mut sender); // initialize the outgoing buffer
+        commands::send(&mut sender, commands::TAX); // zero
+        sender.set_i32(ARGS, 3);
+        commands::send(&mut sender, commands::FOOD);
+        for (k, arg) in [10, 20, 16, 20, 0x19, -3].into_iter().enumerate() {
+            sender.set_i32(ARGS + k as u64 * 4, arg);
+        }
+        commands::send(&mut sender, commands::WALL);
+        sender.set_u8(0x1867e5464 + 1249, 0x80);
+        sender.set_i32(ARGS, 257);
+        commands::send(&mut sender, commands::SELECT);
+        let out = mp::take_outgoing(&mut sender);
+        drop(sender);
+        assert_eq!(out.iter().map(|(_, p)| p.len() - 8).collect::<Vec<_>>(), [1, 3, 12, 1252]);
+        assert_eq!(&out[2].1[8..], &[10, 0, 20, 0, 16, 0, 20, 0, 0x19, 0xfd, 0xff, 0]);
+        assert_eq!(&out[3].1[8 + 1249..], &[0x80, 1, 1]);
+
+        let mut m = Mem::default();
+        m.set_i32(mp::STATE, 1);
+        m.set_i32(TICK_COUNTER, EXEC - 1);
+        for (_, p) in out.iter().rev() { mp::receive_chore(&mut m, 2, p); }
+        mp::f235f0(&mut m, 0);
+        commands::run_due(&mut m);
+        assert_eq!(queue::pending(&m).count(), 4);
+        m.set_i32(TICK_COUNTER, EXEC);
+        let capture = queue::Capture::begin(&mut m, record_chore);
+        commands::run_due(&mut m);
+        let chores = capture.finish(&m);
+        assert_eq!(chores.iter().map(|c| c.payload().len()).collect::<Vec<_>>(), [0, 1, 11, 1252]);
+        for (k, (c, (_, packet))) in chores.iter().zip(&out).enumerate() {
+            assert_eq!((c.player, c.id()), (2, 200_000_000 + k as i32));
+            assert_eq!(&c.packet[1..4], &[0x56, 0x34, 0x12]);
+            assert_eq!(c.packet, packet[..c.packet.len()]);
+        }
+        let prev = vec![0; FIELDS.len()];
+        let mut buf = vec![];
+        encode(&mut buf, &prev, &Frame { inp: prev.clone(), chores, ..Default::default() });
+        let frames = decode(&buf).unwrap();
+        m.set_i32(TICK_COUNTER, EXEC + 5);
+        m.set_i32(game::player(2) + game::P_TAX_LEVEL, 9);
+        m.set_i32(game::player(2) + game::P_RATIONS, 1);
+        purge(&mut m);
+        for c in &frames[0].chores { inject(&mut m, c); }
+        assert_eq!(queue::pending(&m).count(), 4);
+        for (s, (_, packet)) in queue::pending(&m).zip(&out) {
+            assert_eq!((s.exec, s.player, s.ty), (EXEC + 5, 2, packet[0]));
+            assert_eq!(s.id.to_le_bytes(), packet[4..8]);
+            assert_eq!(s.payload[..packet.len() - 8], packet[8..]);
+            assert!(s.payload[packet.len() - 8..].iter().all(|&b| b == 0));
+        }
+        commands::run_due(&mut m);
+        assert_eq!(m.i32(game::player(2) + game::P_TAX_LEVEL), 0);
+        assert_eq!(m.i32(game::player(2) + game::P_RATIONS), 3);
+        assert_eq!(queue::pending(&m).count(), 0);
+    }
 
     /// Per-section hashes (to name the sections a desync is in).
     fn sections(m: &Mem) -> Vec<(i32, u64)> {

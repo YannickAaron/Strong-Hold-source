@@ -1,20 +1,9 @@
-//! Log encoding shared by the proxy (writer) and `dump` (reader). Format: README.md.
+//! Log encoding for the proxy. Format: README.md and shc_formats::shcrec.
 
+pub use shc_formats::shcrec::Section;
 use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
-
-pub const MAGIC: &[u8; 8] = b"SHCREC02";
-pub const MAGIC_V1: &[u8; 8] = b"SHCREC01";
-
-/// One entry of the engine's save-section descriptor table (`re/sections.tsv`), with the
-/// address as found in the loaded `CrusaderDE_orig.dll` (relocated, runtime value).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Section {
-    pub type_id: i16,
-    pub addr: u64,
-    pub size: u32,
-}
 
 /// The engine's own checksum (`DLL_CRC`, FUN_180097910): IEEE CRC-32 table, register starts
 /// at 0, no final inversion. crc32fast keeps the *inverted* register as its state, so
@@ -58,7 +47,7 @@ impl Rec {
 }
 
 pub fn write_header(w: &mut impl Write, calls: &[CallInfo], secs: &[Section]) -> std::io::Result<()> {
-    w.write_all(MAGIC)?;
+    w.write_all(shc_formats::shcrec::MAGIC_V2)?;
     w.write_all(&(calls.len() as u32).to_le_bytes())?;
     for c in calls {
         w.write_all(&[c.name.len() as u8])?;

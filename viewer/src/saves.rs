@@ -2,11 +2,12 @@
 //! .sav header without loading it), quick save / load, autosave rotation, and saving on a copy of the sim memory in
 //! the background (`save_game` takes ~1-2 s; the game must not stall).
 use crate::skirmish::{crossover_saves, list, saves_dir};
+use std::{fs, io, sync::Mutex};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Autosave every this many stepping ticks (5 minutes at the default 40 ticks/s); `SHC_AUTOSAVE_TICKS` overrides.
-pub fn autosave_ticks() -> i32 { std::env::var("SHC_AUTOSAVE_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(12_000) }
+pub fn autosave_ticks() -> i32 { std::env::var("SHC_AUTOSAVE_TICKS").ok().and_then(|v| v.parse().ok()).filter(|&n| n != 0).unwrap_or(12_000) }
 /// Autosaves kept.
 pub const AUTOSAVES: usize = 5;
 
@@ -20,13 +21,6 @@ pub enum Mission { Trail(i32, i32, i32), Campaign(i32, i32) }
 
 impl Mission {
     pub fn sidecar(save: &Path) -> PathBuf { let mut s = save.as_os_str().to_owned(); s.push(".mission"); s.into() }
-    /// Written with the save; a save of any other game removes an old one (a reused name).
-    pub fn write_beside(m: Option<Mission>, save: &Path) -> std::io::Result<()> {
-        match m {
-            Some(m) => crate::paths::write_atomic(&Self::sidecar(save), m.encode()),
-            None => match std::fs::remove_file(Self::sidecar(save)) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) },
-        }
-    }
     pub fn read_beside(save: &Path) -> Option<Mission> { std::fs::read_to_string(Self::sidecar(save)).ok().and_then(|s| Self::decode(&s)) }
     fn encode(self) -> String {
         match self { Mission::Trail(t, id, d) => format!("trail {t} {id} {d}\n"), Mission::Campaign(id, d) => format!("campaign {id} {d}\n") }
@@ -45,45 +39,220 @@ fn secs() -> u64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_
 /// A file name from a map name (no path separators).
 fn clean(s: &str) -> String { s.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect::<String>().trim().to_string() }
 
-/// The next autosave's path (`Autosave-<unix secs>.sav`); the oldest beyond `AUTOSAVES` - 1 are deleted first.
-pub fn autosave_path() -> PathBuf { rotate(&saves_dir(), secs()) }
+pub fn autosave_path() -> PathBuf { saves_dir().join(format!("Autosave-{}.sav", secs())) }
 
-fn rotate(dir: &Path, now: u64) -> PathBuf {
+/// Only prune after a successful save. Always keep the save just published, even if the clock moved back.
+fn rotate(saved: &Path) {
+    let Some(dir) = saved.parent() else { return };
     // only ours (`Autosave-<unix secs>`): a player's own "Autosave-mine" save is never rotated away
     let time = |p: &PathBuf| p.file_stem().and_then(|s| s.to_str()?.strip_prefix("Autosave-")?.parse::<u64>().ok());
-    let mut old: Vec<(u64, PathBuf)> = list(dir, "sav").into_iter().filter_map(|p| Some((time(&p)?, p))).collect();
+    let mut old: Vec<(u64, PathBuf)> = list(dir, "sav").into_iter().filter(|p| p != saved).filter_map(|p| Some((time(&p)?, p))).collect();
     old.sort(); // the name carries the time
-    for (_, p) in old.iter().rev().skip(AUTOSAVES - 1) { let _ = std::fs::remove_file(p); let _ = std::fs::remove_file(crate::koth::Hill::sidecar(p)); let _ = std::fs::remove_file(Mission::sidecar(p)); }
-    dir.join(format!("Autosave-{now}.sav"))
+    for (_, p) in old.iter().rev().skip(AUTOSAVES - 1) {
+        if let Err(e) = delete(p) { eprintln!("rotate {}: {e}", p.display()); }
+    }
 }
 
 pub fn replay_path(map: &str) -> PathBuf {
     replays_dir().join(format!("{}-{}.shcreplay", if map.is_empty() { "Game".into() } else { clean(map) }, secs()))
 }
 
-/// DLL_SaveSaveGame on a copy of the memory, written on a worker thread: the caller only pays the copy (~60 ms).
-/// `elapsed_ms` = play time since the game was loaded / started (`save::save_game`). `done` runs with the result.
-#[cfg(feature = "live")]
-pub fn save_async(m: &shc_sim::mem::Mem, path: PathBuf, elapsed_ms: u32, done: impl FnOnce(std::io::Result<()>) + Send + 'static) {
-    let mut c = m.clone();
-    crate::achievements::to_save(&mut c); // the store counters into header block 4 (DE's DLL_SetAchValues)
-    PENDING.lock().unwrap().push(path.clone());
-    std::thread::spawn(move || {
-        let r = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| crate::paths::write_atomic(&path, shc_sim::save::save_game(&mut c, elapsed_ms)))
-            .and_then(|_| crate::extended::write_beside(&path, shc_sim::ext::on(&c))); // the rules are not in the save (extended.rs)
-        PENDING.lock().unwrap().retain(|p| *p != path);
-        match &r { Ok(()) => println!("saved {}", path.display()), Err(e) => eprintln!("save {}: {e}", path.display()) }
-        done(r);
-    });
+/// The metadata belonging to one memory snapshot. Absence removes a previous generation's sidecar.
+#[derive(Default)]
+pub(crate) struct Sidecars {
+    extended: bool,
+    pub hill: Option<crate::koth::Hill>,
+    pub mission: Option<Mission>,
 }
 
-/// Saves still being written (save_async): the Load list shows them at once ("Saving…"), they can't be picked yet.
-static PENDING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
-pub fn pending(p: &Path) -> bool { PENDING.lock().unwrap().iter().any(|q| q == p) }
+impl Sidecars {
+    fn files(&self, path: &Path) -> [(PathBuf, Option<String>); 3] {
+        [(crate::extended::sidecar(path), self.extended.then(|| "1".into())),
+         (crate::koth::Hill::sidecar(path), self.hill.as_ref().map(crate::koth::Hill::encode)),
+         (Mission::sidecar(path), self.mission.map(Mission::encode))]
+    }
+}
+
+/// Read one generation under the same reservation used by save, rotation and delete.
+/// A replacement after this point cannot change the sidecars returned to the UI.
+fn read_snapshot(path: &Path) -> io::Result<(Vec<u8>, Sidecars)> {
+    let _guard = Pending::reserve(path.to_owned())?;
+    let bytes = fs::read(path)?;
+    let sidecars = Sidecars {
+        extended: crate::extended::read_beside(path),
+        hill: crate::koth::Hill::read_beside(path),
+        mission: Mission::read_beside(path),
+    };
+    Ok((bytes, sidecars))
+}
+
+#[cfg(feature = "live")]
+pub fn load_with(path: &Path, decode: impl FnOnce(&[u8]) -> Result<shc_sim::mem::Mem, String>)
+    -> Result<(shc_sim::mem::Mem, Sidecars), String>
+{
+    let (bytes, sidecars) = read_snapshot(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut m = decode(&bytes)?;
+    // Keep Extended markers recovered by the sim when the sidecar is missing.
+    if sidecars.extended { shc_sim::ext::set(&mut m, true); }
+    Ok((m, sidecars))
+}
+
+#[cfg(feature = "live")]
+pub fn load(path: &Path) -> Result<(shc_sim::mem::Mem, Sidecars), String> {
+    load_with(path, |bytes| {
+        let mut m = shc_sim::mem::Mem::default();
+        shc_sim::world::load_save(&mut m, bytes).map_err(|e| format!("{}: {e:?}", path.display()))?;
+        Ok(m)
+    })
+}
+
+/// Stage everything on the same filesystem. Only the small sidecars need backups: the final
+/// rename replaces the main file atomically. Roll back ordinary I/O errors, not process crashes.
+fn publish(path: &Path, bytes: &[u8], sidecars: &Sidecars) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let stage = dir.join(format!(".save-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir(&stage)?;
+    let main = stage.join("game");
+    let files = sidecars.files(path);
+    let mut undo = Vec::new();
+    let result = (|| {
+        fs::write(&main, bytes)?;
+        for (i, (_, data)) in files.iter().enumerate() {
+            if let Some(data) = data { fs::write(stage.join(i.to_string()), data)?; }
+        }
+        for (i, (dest, data)) in files.iter().enumerate() {
+            let backup = stage.join(format!("old-{i}"));
+            let existed = match fs::symlink_metadata(dest) {
+                Ok(m) if m.is_file() => {
+                    fs::rename(dest, &backup)?;
+                    undo.push((dest, Some(backup)));
+                    true
+                }
+                Ok(_) => return Err(io::Error::other(format!("{} is not a file", dest.display()))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e),
+            };
+            if data.is_some() {
+                fs::rename(stage.join(i.to_string()), dest)?;
+                if !existed { undo.push((dest, None)); }
+            }
+        }
+        fs::rename(&main, path)
+    })();
+    if let Err(e) = &result {
+        let mut failed = None;
+        for (dest, backup) in undo.into_iter().rev() {
+            let r = match backup { Some(old) => fs::rename(old, dest), None => fs::remove_file(dest) };
+            if let Err(err) = r { failed = Some(err); }
+        }
+        if let Some(err) = failed {
+            return Err(io::Error::other(format!("{e}; rollback failed: {err}; backups in {}", stage.display())));
+        }
+    }
+    if let Err(e) = fs::remove_dir_all(&stage) { eprintln!("clean up {}: {e}", stage.display()); }
+    result
+}
+
+/// A failed main-file deletion must leave its metadata intact. Replays have no sidecars.
+pub fn delete(path: &Path) -> io::Result<()> {
+    let _guard = Pending::reserve(path.to_owned())?;
+    fs::remove_file(path)?;
+    if is_replay(path) { return Ok(()); }
+    let mut result = Ok(());
+    for (p, _) in Sidecars::default().files(path) {
+        if let Err(e) = fs::remove_file(&p) {
+            if e.kind() != io::ErrorKind::NotFound { result = Err(io::Error::new(e.kind(), format!("{}: {e}", p.display()))); }
+        }
+    }
+    result
+}
+
+/// Reserve before sending the command to the sim, through publication and rotation. Dropping
+/// an undelivered command or unwinding a worker also releases its reservation.
+pub struct Pending(PathBuf);
+static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+fn same_path(p: &Path, q: &Path) -> bool {
+    p == q || (cfg!(any(target_os = "macos", target_os = "ios", windows)) && p.to_string_lossy().to_lowercase() == q.to_string_lossy().to_lowercase())
+}
+pub fn pending(p: &Path) -> bool { PENDING.lock().unwrap().iter().any(|q| same_path(p, q)) }
+
+impl Pending {
+    /// Manual and quick LAN saves use the lobby's .msv suffix. Autosaves keep their .sav path.
+    pub fn manual(path: &Path, multiplayer: bool) -> io::Result<Self> {
+        Self::reserve(if multiplayer { path.with_extension("msv") } else { path.to_owned() })
+    }
+
+    pub fn reserve(path: PathBuf) -> io::Result<Self> {
+        let mut paths = PENDING.lock().unwrap();
+        if paths.iter().any(|p| same_path(p, &path)) {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "Save already in progress"));
+        }
+        paths.push(path.clone());
+        Ok(Self(path))
+    }
+
+    fn write(&self, bytes: &[u8], sidecars: &Sidecars, auto: bool) -> io::Result<()> {
+        static ROTATION: Mutex<()> = Mutex::new(());
+        let _lock = auto.then(|| ROTATION.lock().unwrap());
+        publish(&self.0, bytes, sidecars)?;
+        if auto { rotate(&self.0); }
+        Ok(())
+    }
+
+    /// DLL_SaveSaveGame on a copy: only the snapshot (~60 ms) is taken on the sim thread.
+    #[cfg(feature = "live")]
+    pub fn save(self, m: &shc_sim::mem::Mem, elapsed_ms: u32, hill: Option<crate::koth::Hill>, mission: Option<Mission>, auto: bool) {
+        let path = self.0.clone();
+        let sidecars = Sidecars { extended: shc_sim::ext::on(m), hill, mission };
+        let mut c = m.clone();
+        crate::achievements::to_save(&mut c); // the store counters into header block 4 (DE's DLL_SetAchValues)
+        let worker = std::thread::Builder::new().spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.write(&shc_sim::save::save_game(&mut c, elapsed_ms), &sidecars, auto)
+            })).unwrap_or_else(|e| Err(io::Error::other(crate::skirmish::panic_text(e))));
+            report(&self.0, result, auto);
+        });
+        if let Err(e) = worker { report(&path, Err(e), auto); }
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) { PENDING.lock().unwrap().retain(|p| *p != self.0); }
+}
+
+static NOTICES: Mutex<std::collections::VecDeque<(PathBuf, io::Result<()>)>> = Mutex::new(std::collections::VecDeque::new());
+pub fn take_notice() -> Option<String> {
+    let (path, result) = NOTICES.lock().unwrap().pop_front()?;
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    Some(match result {
+        Ok(()) => crate::lang::trf("Saved {}", &[&name]),
+        Err(e) => crate::lang::trf("Can't save: {}", &[&format!("{name}: {e}")]),
+    })
+}
+
+pub fn report(path: &Path, result: io::Result<()>, auto: bool) {
+    match &result {
+        Ok(()) => {
+            input_log!("save ok");
+            println!("saved {}", path.display());
+            *SHOWN.lock().unwrap() = None; // an open browser may still show the overwritten preview
+            if auto { return; }
+        }
+        Err(e) => {
+            input_log!("save error={:?}", e.kind());
+            eprintln!("save {}: {e}", path.display());
+        }
+    }
+    NOTICES.lock().unwrap().push_back((path.to_owned(), result));
+}
+
 /// `v` plus the pending saves with extension `ext` in `dir` it doesn't hold yet.
 fn with_pending(mut v: Vec<PathBuf>, dir: &Path, ext: &str) -> Vec<PathBuf> {
     for p in PENDING.lock().unwrap().iter() {
-        if p.parent() == Some(dir) && p.extension().is_some_and(|e| e == ext) && !v.contains(p) { v.push(p.clone()); }
+        if p.parent() == Some(dir) && p.extension().is_some_and(|e| e == ext) && !v.iter().any(|q| same_path(p, q)) { v.push(p.clone()); }
     }
     v
 }
@@ -258,39 +427,138 @@ fn sav_entry(p: &Path) -> Option<Entry> {
     Some(e)
 }
 
-/// Autosave rotation: the 5 newest are kept (the next one counted), whatever else is in the folder stays.
+#[cfg(test)]
+pub fn wait(path: &Path) {
+    let start = std::time::Instant::now();
+    while pending(path) {
+        assert!(start.elapsed().as_secs() < 30, "still saving {}", path.display());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(test)]
+fn test_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("shc-save-{name}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    dir
+}
+
+#[cfg(test)]
+fn metadata() -> Sidecars {
+    Sidecars { extended: true, hill: Some(crate::koth::Hill { target: 300, ..Default::default() }), mission: Some(Mission::Campaign(7, 2)) }
+}
+
+#[test]
+fn failed_overwrite_restores_sidecars_and_cleans_stage() {
+    let dir = test_dir("rollback");
+    let path = dir.join("old.sav");
+    publish(&path, b"old", &metadata()).unwrap();
+    // Fail on the last sidecar after the other two have been moved aside.
+    let mission = Mission::sidecar(&path);
+    fs::remove_file(&mission).unwrap();
+    fs::create_dir(&mission).unwrap();
+    assert!(Pending::reserve(path.clone()).unwrap().write(b"new", &Sidecars::default(), false).is_err());
+    assert!(!pending(&path));
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    assert!(crate::extended::read_beside(&path));
+    assert_eq!(crate::koth::Hill::read_beside(&path), metadata().hill);
+    assert!(mission.is_dir());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+    // Fail at the final rename: remove newly installed sidecars and restore replaced ones.
+    fs::remove_dir(&mission).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let mut new = metadata();
+    new.hill.as_mut().unwrap().target = 600;
+    assert!(publish(&path, b"new", &new).is_err());
+    assert!(!mission.exists());
+    assert_eq!(crate::koth::Hill::read_beside(&path), metadata().hill);
+    assert!(delete(&path).is_err());
+    assert!(crate::extended::read_beside(&path));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pending_excludes_overwrite_and_delete() {
+    let dir = test_dir("pending");
+    let path = dir.join("Quick.sav");
+    let target = path.with_extension("msv");
+    let save = Pending::manual(&path, true).unwrap();
+    assert!(pending(&target) && !pending(&path));
+    assert!(Pending::reserve(target.clone()).is_err());
+    save.write(b"old", &metadata(), false).unwrap();
+    assert_eq!(read_snapshot(&target).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(delete(&target).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert!(pending(&target));
+    drop(save);
+    assert!(!pending(&target));
+    let (bytes, saved) = read_snapshot(&target).unwrap();
+    Pending::reserve(target.clone()).unwrap().write(b"new", &Sidecars::default(), false).unwrap();
+    assert_eq!(bytes, b"old");
+    assert!(saved.extended);
+    assert_eq!((saved.hill, saved.mission), (metadata().hill, metadata().mission));
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    publish(&target, b"new", &metadata()).unwrap();
+    delete(&target).unwrap();
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::remove_dir(dir).unwrap();
+}
+
+/// Autosave rotation: the 5 newest are kept, whatever else is in the folder stays.
 #[test]
 fn autosave_rotation() {
-    let dir = std::env::temp_dir().join(format!("shc-autosave-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = test_dir("rotate");
     std::fs::write(dir.join("Mine.sav"), b"x").unwrap();
     std::fs::write(dir.join("Autosave-mine.sav"), b"x").unwrap(); // a player's own name: never rotated
-    for t in [900, 1000, 99, 5000, 7, 60000] {
-        let p = rotate(&dir, t);
-        std::fs::write(&p, b"x").unwrap();
+    for t in [900, 1000, 99, 5000, 7] {
+        let p = dir.join(format!("Autosave-{t}.sav"));
+        Pending::reserve(p).unwrap().write(b"x", &metadata(), true).unwrap();
     }
+    let oldest = dir.join("Autosave-7.sav");
+    let next = dir.join("Autosave-60000.sav");
+    fs::create_dir(Mission::sidecar(&next)).unwrap();
+    assert!(Pending::reserve(next.clone()).unwrap().write(b"new", &metadata(), true).is_err());
+    assert!(!next.exists() && !pending(&next) && oldest.exists());
+    for (p, _) in metadata().files(&oldest) { assert!(p.exists()); }
+    fs::remove_dir(Mission::sidecar(&next)).unwrap();
+    Pending::reserve(next.clone()).unwrap().write(b"new", &metadata(), true).unwrap();
+    for (p, _) in metadata().files(&oldest) { assert!(!p.exists()); }
+    Pending::reserve(next).unwrap().write(b"again", &metadata(), true).unwrap(); // same second
     let mut left: Vec<String> = list(&dir, "sav").iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
     left.sort();
     assert_eq!(left, ["Autosave-1000.sav", "Autosave-5000.sav", "Autosave-60000.sav", "Autosave-900.sav", "Autosave-99.sav", "Autosave-mine.sav", "Mine.sav"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// save_async: the game goes on at once; the worker writes a .sav the browser reads (preview, map, play time).
+/// The game goes on at once; the worker writes a .sav the browser reads (preview, map, play time).
 #[cfg(feature = "live")]
 #[test]
 fn background_save() {
     let map = crate::skirmish::maps_dir().join("Crater Lake.map");
     if !map.exists() { return; } // needs the game install
     let m = crate::skirmish::start(&crate::skirmish::Lobby { seed: 5, ..crate::skirmish::Lobby::new(map) }).unwrap();
-    let path = std::env::temp_dir().join(format!("shc-bg-save-{}.sav", std::process::id()));
-    let (tx, rx) = std::sync::mpsc::channel();
+    let dir = test_dir("background");
+    let path = dir.join("new folder/game.sav");
     let t = std::time::Instant::now();
-    save_async(&m, path.clone(), 61_000, move |r| tx.send(r.is_ok()).unwrap());
+    let mission = Some(Mission::Campaign(3, 1));
+    Pending::reserve(path.clone()).unwrap().save(&m, 61_000, None, mission, false);
     println!("caller back after {:?}", t.elapsed());
-    assert!(rx.recv().unwrap());
+    wait(&path);
+    assert_eq!(Mission::read_beside(&path), mission);
     let e = entry(&path);
-    std::fs::remove_file(&path).ok();
     assert_eq!((e.map.as_str(), e.preview.is_some(), e.play_ms), ("Crater Lake", true, 61_000));
+    // A worker-side error reports failure, clears pending, and leaves the existing save playable.
+    let old = fs::read(&path).unwrap();
+    fs::create_dir(crate::koth::Hill::sidecar(&path)).unwrap();
+    Pending::reserve(path.clone()).unwrap().save(&m, 62_000, None, None, false);
+    wait(&path);
+    assert_eq!(Mission::read_beside(&path), mission);
+    assert!(fs::read(&path).unwrap() == old);
+    let outcomes: Vec<_> = NOTICES.lock().unwrap().iter().filter(|(p, _)| p == &path).map(|(_, r)| r.is_ok()).collect();
+    assert_eq!(outcomes, [true, false]);
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Save dialog names and the browser's column sort.
@@ -344,12 +612,12 @@ fn mission_beside_save() {
     std::fs::create_dir_all(&dir).unwrap();
     let save = dir.join("Trail 3.sav");
     for m in [Mission::Trail(0, 3, 2), Mission::Trail(13, 0, 1), Mission::Campaign(7, 4)] {
-        Mission::write_beside(Some(m), &save).unwrap();
+        publish(&save, b"x", &Sidecars { mission: Some(m), ..Default::default() }).unwrap();
         assert_eq!(Mission::read_beside(&save), Some(m));
     }
-    Mission::write_beside(None, &save).unwrap();
+    publish(&save, b"x", &Sidecars::default()).unwrap();
     assert_eq!(Mission::read_beside(&save), None);
-    Mission::write_beside(None, &save).unwrap(); // nothing to remove
+    publish(&save, b"x", &Sidecars::default()).unwrap(); // nothing to remove
     assert_eq!((Mission::decode("trail 1 2"), Mission::decode("campaign x 1"), Mission::decode("")), (None, None, None));
     std::fs::remove_dir_all(&dir).ok();
 }

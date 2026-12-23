@@ -503,7 +503,6 @@ impl Menu {
         *LAST_SAVE.lock().unwrap() = self.name.trim().to_string();
         crate::audio::speech(1, "General_Saving.wav");
         *self = self.home();
-        self.error = Some(crate::lang::trf("Saved {}", &[&path.file_stem().unwrap_or_default().to_string_lossy()]));
         Some(Go::Save(path))
     }
     /// Save dialog name box: a typed key (keys.rs Unity name with modifiers). Letters (Shift = capitals), digits,
@@ -615,6 +614,10 @@ impl Menu {
 
     pub fn click(&mut self, c: [f32; 2]) -> Option<Go> {
         let &(hit, a) = self.hits.iter().rev().find(|(p, _)| c[0] >= p[0] && c[0] < p[2] && c[1] >= p[1] && c[1] < p[3])?;
+        // A save may have started since the row was drawn, including in the LAN Load list.
+        if let (Screen::Load | Screen::Save, Act::Pick(i) | Act::Delete(i)) = (&self.screen, a) {
+            if self.files.get(i).is_none_or(|p| crate::saves::pending(p)) { return None; }
+        }
         if let Some(r) = self.mp_click_first(a) { return r; } // LAN screen, LAN lobby Play / a client's edits (mp_menu.rs)
         if a != Act::Lobby(lobby::A::Search) { self.lst.typing = false; } // a click elsewhere leaves the search box
         if let Screen::Options(op) = &mut self.screen { op.typing = a == Act::NameBox; } // and the name box
@@ -652,11 +655,10 @@ impl Menu {
                 }
                 Some(Confirm::Delete(p)) => {
                     self.confirm = None;
-                    let _ = std::fs::remove_file(crate::koth::Hill::sidecar(&p)); // a King of the Hill save's score
-                    let _ = std::fs::remove_file(crate::saves::Mission::sidecar(&p)); // a trail / campaign save's mission
-                    match std::fs::remove_file(&p) {
-                        Ok(()) => { self.files.retain(|f| *f != p); self.scroll = self.scroll.min(self.files.len().saturating_sub(ROWS)); }
-                        Err(e) => self.error = Some(format!("{}: {e}", p.display())),
+                    if let Err(e) = crate::saves::delete(&p) { self.error = Some(format!("{}: {e}", p.display())); }
+                    if !p.exists() && !crate::saves::pending(&p) {
+                        self.files.retain(|f| *f != p);
+                        self.scroll = self.scroll.min(self.files.len().saturating_sub(ROWS));
                     }
                 }
                 None => {}
@@ -978,7 +980,7 @@ impl Menu {
             let name = self.name.clone();
             self.text(ui, out, &format!("{name}{caret}"), 452.0, 836.0, 24.0, 0.0, CREAM);
         }
-        if let Some(i) = hover.or((!self.files.is_empty() && !save).then_some(self.scroll)) {
+        if let Some(i) = hover.or((!self.files.is_empty() && !save).then_some(self.scroll)).filter(|&i| !saves::pending(&self.files[i])) {
             let (f, e) = (&self.files[i], saves::entry(&self.files[i]));
             if saves::shown(f) { self.preview = e.preview.clone(); } // main.rs uploads it into texture 2, once per change
             self.frame(out, 1160.0, 230.0, 400.0, 400.0, true);

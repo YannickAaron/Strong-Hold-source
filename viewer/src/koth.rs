@@ -110,13 +110,6 @@ impl Hill {
         s.push(".hill");
         s.into()
     }
-    /// Next to a save: written with it; a conquest save removes an old one (a reused name).
-    pub fn write_beside(h: &Option<Hill>, path: &std::path::Path) -> std::io::Result<()> {
-        match h {
-            Some(h) => crate::paths::write_atomic(&Self::sidecar(path), h.encode()),
-            None => match std::fs::remove_file(Self::sidecar(path)) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) },
-        }
-    }
     pub fn read_beside(path: &std::path::Path) -> Option<Hill> { std::fs::read_to_string(Self::sidecar(path)).ok().and_then(|s| Hill::decode(&s)) }
 
     /// The hill's tiles: those within RADIUS of the centre.
@@ -1417,6 +1410,30 @@ pub mod tests {
         assert!(on_tower(l.mem_ref(), &h, &sent) >= 4, "its crossbowmen on its tower: {}", on_tower(l.mem_ref(), &h, &sent));
     }
 
+    /// Force an autosave exactly when scoring changes both the sidecar and the engine's remaining score.
+    #[test]
+    fn autosave_counts_the_same_tick() {
+        let Some(mut l) = game(1000) else { return };
+        let h = hill(&l);
+        let mine = spawn(l.mem(), &Hill { x: h.x - 5, ..h.clone() }, 1, 22, 6);
+        second(&mut l);
+        for g in guards(l.mem_ref(), &h) { units::helpers::apply_hit(l.mem(), mine[0], g, 10_000_000); }
+        while (l.tick() + 1) % SECOND != 0 { l.step(); }
+        let dir = std::env::temp_dir().join(format!("shc-auto-hill-{}", std::process::id()));
+        let path = dir.join("Autosave-1.sav");
+        l.autosave_next = Some(path.clone());
+        l.step();
+        let saved = hill(&l);
+        assert_eq!((saved.last, saved.score[sides(l.mem_ref())[1] as usize]), (l.tick(), 1));
+        second(&mut l); // the worker must keep the original snapshot
+        crate::saves::wait(&path);
+        let back = Live::load(path.to_str().unwrap());
+        assert_eq!(back.tick(), saved.last);
+        assert_eq!(back.mem_ref().i32(shc_sim::game::player(1) + 0x229c), 999);
+        assert_eq!(Hill::read_beside(&path), Some(saved));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A save mid-game keeps the mode: the engine's side (flag, hill player, scores, the tower, its guards) is in the
     /// save, the rest in its sidecar; the loaded game counts and takes the fort like the running one.
     #[test]
@@ -1432,8 +1449,7 @@ pub mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("koth.sav");
         l.save(&path).unwrap();
-        let t0 = std::time::Instant::now();
-        while (crate::saves::pending(&path) || !path.exists()) && t0.elapsed() < std::time::Duration::from_secs(30) { std::thread::sleep(std::time::Duration::from_millis(20)); }
+        crate::saves::wait(&path);
         let saved = l.hill.clone();
         let me = sides(l.mem_ref())[1] as usize;
         assert!(saved.as_ref().is_some_and(|s| s.score[me] == 4 && s.taking == me as i32), "{saved:?}");
@@ -1450,9 +1466,8 @@ pub mod tests {
         assert_eq!(fort(back.mem_ref(), &h).map(|f| f.1), Some(1), "and takes the fort");
         back.hill = None;
         back.save(&path).unwrap(); // a conquest save over it drops the sidecar
+        crate::saves::wait(&path);
         assert!(!Hill::sidecar(&path).exists());
-        let t0 = std::time::Instant::now();
-        while crate::saves::pending(&path) && t0.elapsed() < std::time::Duration::from_secs(30) { std::thread::sleep(std::time::Duration::from_millis(20)); }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

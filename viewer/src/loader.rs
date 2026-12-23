@@ -189,91 +189,351 @@ pub mod tables {
     }
 }
 
-/// A game start whose sim setup runs on a worker thread (`App::load_in_background`), and its result once in.
+#[cfg(feature = "live")]
+use crate::{menu, skirmish, live, saves, achievements, engine_view};
+#[cfg(feature = "live")]
+use std::path::PathBuf;
+
+/// Everything needed to finish the start is captured at the click, including which mission
+/// the briefing belongs to. Menu navigation can continue while the worker is running.
+#[cfg(feature = "live")]
+pub(crate) enum Request {
+    Skirmish(skirmish::Lobby),
+    Load(PathBuf),
+    Mission { id: i32, from_story: bool },
+    ChangeDifficulty { id: i32, difficulty: i32 },
+    FreeBuild(PathBuf, skirmish::FreeBuild),
+    Scenario(PathBuf, i32),
+    Trail(i32, i32, i32),
+    Tutorial,
+}
+
+#[cfg(feature = "live")]
+type Prepared = Result<(Request, shc_sim::mem::Mem, saves::Sidecars), StartError>;
+
+#[cfg(feature = "live")]
+#[derive(Debug)]
+struct StartError { message: String, fallback_menu: bool }
+
+#[cfg(feature = "live")]
+impl Request {
+    fn prepare(self) -> Prepared {
+        let mut saved = saves::Sidecars::default();
+        let m = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &self {
+            Self::Skirmish(l) => skirmish::start(l),
+            Self::Load(f) => {
+                let (m, sidecars) = saves::load(f)?;
+                saved = sidecars;
+                crate::custom_lords::restore(&m);
+                Ok(m)
+            }
+            Self::Mission { id, .. } => skirmish::start_mission(*id, 1),
+            Self::ChangeDifficulty { id, difficulty } => skirmish::start_mission(*id, *difficulty),
+            Self::FreeBuild(map, fb) => skirmish::start_solo(map, fb, None),
+            Self::Scenario(map, d) => skirmish::start_solo(map, &Default::default(), Some(*d)),
+            Self::Trail(t, id, d) => menu::trail_menu::start(*t, *id, *d),
+            Self::Tutorial => skirmish::start_tutorial(),
+        })).unwrap_or_else(|e| Err(skirmish::panic_text(e))).map_err(|message| StartError {
+            message, fallback_menu: matches!(self, Self::Trail(..) | Self::Tutorial | Self::Skirmish(_)),
+        })?;
+        Ok((self, m, saved))
+    }
+}
+
+/// Only one background start at a time. Inline starts never consume the pending result.
 #[derive(Default)]
 pub struct Loading {
     #[cfg(feature = "live")]
-    job: Option<(crate::menu::Go, Receiver<Result<shc_sim::mem::Mem, String>>, std::time::Instant)>,
-    #[cfg(feature = "live")]
-    ready: Option<Result<shc_sim::mem::Mem, String>>,
+    job: Option<(Receiver<Prepared>, std::time::Instant)>,
 }
-#[cfg(all(feature = "live", target_os = "macos"))]
+#[cfg(feature = "live")]
 impl Loading {
     pub fn in_progress(&self) -> bool { self.job.is_some() }
-}
 
-/// A .sav into a fresh sim state (DLL_LoadSaveGame, `world::load_save`): `Live::load` without the panic.
-#[cfg(feature = "live")]
-pub fn load_save(path: &std::path::Path) -> Result<shc_sim::mem::Mem, String> {
-    let file = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut m = shc_sim::mem::Mem::default();
-    shc_sim::world::load_save(&mut m, &file).map_err(|e| format!("{}: {e:?}", path.display()))?;
-    crate::extended::after_load(&mut m, path);
-    crate::custom_lords::restore(&m); // which custom lord each custom slot is: his clips, voice and reactions
-    Ok(m)
-}
-
-#[cfg(feature = "live")]
-impl crate::App {
-    /// menu_go's game starts (Start / Load / Mission / Brief at a new difficulty / FreeBuild / Scenario / Trail): their sim
-    /// setup (0.3-0.75 s) goes to a worker thread and the menu stays live with "Loading..."; `loading_tick` runs the
-    /// same `go` again once it is in, and the branch's `loaded` call takes the result. None = started (or another
-    /// start is still loading); Some = run `go` now.
-    pub(crate) fn load_in_background(&mut self, go: crate::menu::Go) -> Option<crate::menu::Go> {
-        use crate::{menu::Go, skirmish};
-        type Job = Box<dyn FnOnce() -> Result<shc_sim::mem::Mem, String> + Send>;
-        if self.loading.ready.is_some() { return Some(go); }
-        if self.loading.job.is_some() { return if matches!(go, Go::Start(_) | Go::Load(_) | Go::Mission(_) | Go::Brief(_) | Go::FreeBuild(..) | Go::Scenario(..) | Go::Trail(..)) { None } else { Some(go) }; }
-        let job: Job = match &go {
-            Go::Start(l) => { let l = l.clone(); Box::new(move || skirmish::start(&l)) }
-            Go::Load(f) => { let f = f.clone(); Box::new(move || load_save(&f)) }
-            Go::Mission(id) => { let id = *id; Box::new(move || skirmish::start_mission(id, 1)) }
-            Go::Brief(d) => match self.campaign {
-                Some((id, d0, _)) if *d != d0 => { let d = *d; Box::new(move || skirmish::start_mission(id, d)) }
-                _ => return Some(go),
-            },
-            Go::FreeBuild(map, fb) => { let (map, fb) = (map.clone(), *fb); Box::new(move || skirmish::start_solo(&map, &fb, None)) }
-            Go::Scenario(map, d) => { let (map, d) = (map.clone(), *d); Box::new(move || skirmish::start_solo(&map, &Default::default(), Some(d))) }
-            Go::Trail(t, id, d) => { let (t, id, d) = (*t, *id, *d); Box::new(move || crate::menu::trail_menu::start(t, id, d)) }
-            _ => return Some(go),
-        };
+    fn start(&mut self, request: Request, inline: bool) -> Option<Prepared> {
+        if inline { return Some(request.prepare()); }
+        if self.in_progress() { return None; }
         let (tx, rx) = channel();
         input_log!("loading start");
         std::thread::spawn(move || {
-            // a sim panic (corrupt save, unported path) comes back as an error: a dropped channel would leave
-            // "Loading..." up for good and refuse every later start
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or_else(|e| Err(crate::skirmish::panic_text(e)));
-            crate::audio::forward(shc_sim::sound::drain()); // anything the setup queued plays on the UI thread
-            let _ = tx.send(r);
+            let result = request.prepare();
+            crate::audio::forward(shc_sim::sound::drain()); // setup sounds are thread-local
+            let _ = tx.send(result);
         });
-        self.loading.job = Some((go, rx, std::time::Instant::now()));
+        self.job = Some((rx, std::time::Instant::now()));
         None
     }
 
-    /// The sim setup of the game start menu_go is running: the worker's result when it was loaded in the background,
-    /// else `f` right here.
-    pub(crate) fn loaded(&mut self, f: impl FnOnce() -> Result<shc_sim::mem::Mem, String>) -> Result<shc_sim::mem::Mem, String> {
-        self.loading.ready.take().unwrap_or_else(f)
+    fn poll(&mut self) -> Option<Prepared> {
+        use std::sync::mpsc::TryRecvError;
+        let (rx, t0) = self.job.as_ref()?;
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(StartError { message: "Game setup stopped unexpectedly".into(), fallback_menu: false }),
+        };
+        input_log!("loading finished ok={} ms={}", result.is_ok(), t0.elapsed().as_millis());
+        println!("game setup on the worker thread: {:.2}s", t0.elapsed().as_secs_f32());
+        self.job = None;
+        Some(result)
+    }
+}
+
+/// Initial viewer state. The default is a running game at the configured speed.
+/// A saved campaign/trail's identity comes from Live::mission, independently of a briefing.
+#[derive(Default)]
+pub(crate) struct Session {
+    pub cam: Option<(i16, i16)>,
+    pub paused: bool,
+    pub rate: Option<f32>,
+    pub actions: Vec<[i32; 3]>,
+    pub lobby: Option<crate::skirmish::Lobby>,
+    pub trail: Option<(i32, i32, i32)>, // LAN co-op and --trail have no mission sidecar
+    pub solo: Option<(std::path::PathBuf, Option<i32>)>, // None difficulty = Free Build
+    pub tutorial: bool,
+    pub editor: Option<crate::menu::editor::Hud>,
+}
+
+#[cfg(feature = "live")]
+const HIDE: [i32; 3] = [1045, 1, 1];
+#[cfg(feature = "live")]
+const BEGIN: [[i32; 3]; 2] = [[1045, 0, 0], [1071, 0, 0]]; // show objectives, then reset time
+
+#[cfg(feature = "live")]
+impl crate::App {
+    pub(crate) fn menu_start(&mut self, request: Request) {
+        let inline = crate::scripted() || matches!(request, Request::Tutorial);
+        self.begin_start(request, inline);
+    }
+
+    pub(crate) fn begin_start(&mut self, request: Request, inline: bool) {
+        if let Some(result) = self.loading.start(request, inline) { self.finish_start(result); }
+    }
+
+    /// Start on the initial briefing. A mid-game briefing uses Go::Resume without these actions.
+    pub(crate) fn begin_briefing(&mut self, difficulty: i32) {
+        if !crate::scripted() && self.loading.in_progress() { return; }
+        if let Some((id, ..)) = self.campaign.filter(|&(_, d, _)| d != difficulty) {
+            self.menu_start(Request::ChangeDifficulty { id, difficulty });
+            return;
+        }
+        self.menu = None;
+        if let Some(p) = &mut self.play {
+            if let Some(l) = &p.live { for a in BEGIN { l.send(live::Cmd::Action(a)); } }
+            p.playing = true;
+        }
+    }
+
+    /// Only successful preparation replaces a session. Both execution paths finish here on the UI thread.
+    fn finish_start(&mut self, result: Prepared) {
+        let (request, m, saved) = match result {
+            Ok(start) => start,
+            Err(e) => {
+                if e.fallback_menu { self.menu.get_or_insert_with(menu::Menu::main); }
+                if let Some(menu) = &mut self.menu { menu.error = Some(e.message); }
+                else { eprintln!("game setup: {}", e.message); } // QuickLoad without a menu
+                return;
+            }
+        };
+        let mut session = Session::default();
+        let mut briefing = None;
+        let mut counters = None;
+        let l = match request {
+            Request::Load(_) => {
+                counters = Some(achievements::saved_counters(&m));
+                let mut l = live::Live::from_mem(m);
+                l.hill = saved.hill;
+                l.mission = saved.mission;
+                l
+            }
+            Request::Skirmish(lobby) => {
+                if lobby.competitive { session.rate = Some(skirmish::COMPETITIVE_SPEED as f32); }
+                let hill = lobby.hill;
+                session.lobby = Some(lobby);
+                live::Live::from_mem(m).with_hill(hill)
+            }
+            Request::Mission { id, from_story } => {
+                briefing = Some(menu::Menu::briefing(id, from_story));
+                session.campaign(m, id, 1)
+            }
+            Request::ChangeDifficulty { id, difficulty } => {
+                let l = session.campaign(m, id, difficulty);
+                session.actions.extend(BEGIN);
+                session.paused = false;
+                l
+            }
+            Request::Trail(t, id, d) => {
+                briefing = menu::Menu::trail_brief(t, id, d, false); // None for co-op
+                session.cam = engine_view(&m);
+                session.paused = briefing.is_some();
+                session.actions = menu::trail_menu::start_actions(t);
+                let mut l = live::Live::from_mem(m);
+                l.mission = Some(saves::Mission::Trail(t, id, d));
+                l
+            }
+            Request::FreeBuild(map, _) => {
+                session.cam = engine_view(&m);
+                session.solo = Some((map, None));
+                session.actions.push(HIDE);
+                live::Live::from_mem(m)
+            }
+            Request::Scenario(map, d) => {
+                briefing = Some(menu::Menu::scenario_briefing(map.clone(), d, false));
+                session.cam = engine_view(&m);
+                session.solo = Some((map, Some(d)));
+                session.paused = true;
+                session.actions.push(HIDE);
+                live::Live::from_mem(m)
+            }
+            Request::Tutorial => {
+                session.cam = engine_view(&m);
+                session.tutorial = true;
+                live::Live::from_mem(m)
+            }
+        };
+        self.menu = briefing;
+        self.start_live(l, session);
+        if let Some(ach) = counters { achievements::save_loaded(ach); }
+    }
+}
+
+#[cfg(feature = "live")]
+impl Session {
+    /// --mission also starts paused, but without opening a briefing.
+    pub(crate) fn campaign(&mut self, m: shc_sim::mem::Mem, id: i32, d: i32) -> live::Live {
+        self.cam = engine_view(&m);
+        self.paused = true;
+        self.actions.push(HIDE);
+        let mut l = live::Live::from_mem(m);
+        l.mission = Some(saves::Mission::Campaign(id, d));
+        l
     }
 }
 
 impl crate::App {
     /// Once per frame: finished map atlases into the bind groups; a background game start that is in continues.
-    pub(crate) fn loading_tick(&mut self, el: &winit::event_loop::ActiveEventLoop) {
+    pub(crate) fn loading_tick(&mut self) {
         if let Some(g) = &mut self.gfx {
             if let Some(l) = &mut g.loading { l.take(&mut g.groups); }
             if g.loading.as_ref().is_some_and(|l| l.progress().is_none()) { g.loading = None; }
         }
         #[cfg(feature = "live")]
-        if let Some(r) = self.loading.job.as_ref().and_then(|j| j.1.try_recv().ok()) {
-            let (go, _, t0) = self.loading.job.take().unwrap();
-            input_log!("loading finished ok={} ms={}", r.is_ok(), t0.elapsed().as_millis());
-            println!("game setup on the worker thread: {:.2}s", t0.elapsed().as_secs_f32());
-            self.loading.ready = Some(r);
-            self.menu_go(go, el);
-            self.loading.ready = None; // a branch that didn't load (error path) must not leave it for the next start
+        if let Some(result) = self.loading.poll() { self.finish_start(result); }
+    }
+}
+
+#[cfg(all(test, feature = "live"))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait<T>(mut poll: impl FnMut() -> Option<T>) -> T {
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(value) = poll() { return value; }
+            assert!(Instant::now() < until, "startup stalled");
+            std::thread::sleep(Duration::from_millis(1));
         }
-        let _ = el;
+    }
+
+    #[test]
+    fn failure_disconnect_and_retry() {
+        let mut loading = Loading::default();
+        let missing = || Request::Load(PathBuf::new());
+        let inline = loading.start(missing(), true).unwrap().err().unwrap();
+        assert!(!loading.in_progress());
+        let (tx, rx) = channel();
+        loading.job = Some((rx, Instant::now()));
+        assert!(loading.poll().is_none() && loading.in_progress());
+        drop(tx);
+        assert!(loading.poll().unwrap().is_err());
+        for _ in 0..2 {
+            assert!(!loading.in_progress());
+            assert!(loading.start(missing(), false).is_none());
+            assert!(loading.in_progress());
+            assert!(loading.start(Request::Load("second.sav".into()), false).is_none()); // ignored while busy
+            let err = wait(|| loading.poll()).err().unwrap();
+            assert_eq!(err.message, inline.message);
+            assert!(loading.poll().is_none());
+        }
+    }
+
+    fn app() -> Option<crate::App> {
+        if !["sprites.tsv", "atlases.tsv"].iter().all(|f| crate::cache_dir().join(f).is_file()) { return None; }
+        skirmish::set_test_profile(std::env::temp_dir().join("shc-session-start-test"));
+        Some(crate::App::with_assets())
+    }
+
+    fn complete(app: &mut crate::App) {
+        wait(|| { app.loading_tick(); (!app.loading.in_progress()).then_some(()) });
+    }
+
+    /// No UI tick or Run command between installation and this first frame. The startup
+    /// commands alone must produce the paused redraw, at exactly the original world tick.
+    fn paused_frame(app: &mut crate::App) {
+        let p = app.play.as_mut().unwrap();
+        assert!(!p.playing && app.menu.is_some());
+        let worker = p.live.as_mut().unwrap();
+        let tick = worker.tick;
+        let first = wait(|| worker.frames().into_iter().next());
+        assert_eq!((first.tick, first.hud.game_paused), (tick, 1));
+    }
+
+    #[test]
+    fn campaign_inline_and_worker_start_paused() {
+        if !skirmish::maps_dir().join("crusaders_mission1a.map").exists() { return; }
+        let Some(mut app) = app() else { return };
+        for inline in [true, false] {
+            app.begin_start(Request::Mission { id: 1, from_story: false }, inline);
+            assert_eq!(app.loading.in_progress(), !inline);
+            complete(&mut app);
+            assert_eq!(app.campaign, Some((1, 1, false)));
+            paused_frame(&mut app);
+            app.begin_start(Request::Load(PathBuf::new()), inline);
+            complete(&mut app);
+            assert!(app.menu.as_ref().unwrap().error.is_some());
+            assert!(!app.play.as_ref().unwrap().playing);
+            assert_eq!(app.campaign, Some((1, 1, false)));
+            if inline {
+                app.begin_briefing(1); // same difficulty resumes the existing game
+                assert!(app.menu.is_none() && app.play.as_ref().unwrap().playing && !app.loading.in_progress());
+            }
+        }
+        app.begin_start(Request::ChangeDifficulty { id: 1, difficulty: 2 }, false);
+        app.campaign = None; // navigation during the load must not change its captured identity
+        complete(&mut app);
+        assert_eq!(app.campaign, Some((1, 2, false)));
+        assert!(app.menu.is_none() && app.play.as_ref().unwrap().playing);
+        if skirmish::maps_dir().join("A New Land.map").exists() {
+            app.begin_start(Request::Trail(0, 0, 1), false);
+            complete(&mut app);
+            assert!(app.campaign.is_none());
+            assert_eq!(app.trail, Some((0, 0, 1, false)));
+            paused_frame(&mut app);
+        }
+    }
+
+    #[test]
+    fn scenario_zero_is_distinct_from_free_build_and_competitive_start() {
+        let Some((scenario, _)) = skirmish::solo_maps(1, false, true).into_iter().next() else { return };
+        let Some((free, _)) = skirmish::solo_maps(3, false, true).into_iter().next() else { return };
+        let Some(mut app) = app() else { return };
+        app.begin_start(Request::Scenario(scenario.clone(), 0), true);
+        paused_frame(&mut app);
+        assert_eq!(app.scenario, Some((scenario, 0, false)));
+        app.begin_start(Request::FreeBuild(free.clone(), Default::default()), true);
+        assert_eq!(app.solo, Some((free, 0)));
+        assert!(app.scenario.is_none() && app.menu.is_none() && app.play.as_ref().unwrap().playing);
+        let map = skirmish::maps_dir().join("Crater Lake.map");
+        if !map.is_file() { return; }
+        let mut lobby = skirmish::Lobby::new(map);
+        lobby.competitive = true;
+        app.begin_start(Request::Skirmish(lobby), true);
+        assert!(app.solo.is_none() && app.last_lobby.is_some());
+        let p = app.play.as_mut().unwrap();
+        assert_eq!(p.rate, skirmish::COMPETITIVE_SPEED as f32);
+        let worker = p.live.as_mut().unwrap();
+        assert_eq!(wait(|| worker.frames().into_iter().next()).hud.speed, p.rate);
     }
 }
 

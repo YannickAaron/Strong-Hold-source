@@ -46,6 +46,7 @@ mod speed; // game speeds above 90 ticks/s, one Frame per display frame (speed.r
 mod stats; // per-player stats over time: F3 overlay + end screen (stats.rs)
 mod achievements; // DE's achievements, kept locally (achievements.rs)
 mod loader; // start-up loading off the UI thread (loader.rs)
+use loader::Session;
 #[cfg(test)]
 mod perf; // load-time / game-speed measurements
 #[cfg(test)]
@@ -569,7 +570,8 @@ struct Play {
 }
 
 impl App {
-    fn new() -> Self {
+    /// Before command-line starts, the main menu or the intro.
+    fn with_assets() -> Self {
         let (mut atlases, mut named) = load_tables();
         custom_lords::add_sprites(&mut atlases, &mut named); // the custom lords' own map sprites (their sprite/ folders)
         let mut anims: BTreeMap<String, Vec<(u32, usize)>> = BTreeMap::new();
@@ -588,8 +590,13 @@ impl App {
         println!("{} sprites, {} animations, hunter has {} frames", named.len(), anims.len(), hero.len());
         let now = Instant::now();
         let names: Vec<String> = named.iter().map(|(n, _)| n.clone()).collect();
-        let mut app = Self { #[cfg(target_os = "ios")] touches: Default::default(), atlases, sprites: named.into_iter().map(|(_, s)| s).collect(), cells, hero, gfx: None, scene: None, scene_rows: vec![], sheet: false,
-            cam: Cam { zoom: 1.0, use_bld: true, zoom_pos: 3.0, ..Default::default() }, start: now, last: now, frame_times: vec![], frames: 0, play: None, ui: None, focus: None, drag_from: None, menu: None, last_lobby: None, campaign: None, scenario: None, trail: None, solo: None, tutorial: None, screen_image: None, names: names.clone(), end: Default::default(), intro: None, menu_loop: video::MenuLoop::new(), cursors: None, mods: Default::default(), keys: keys::Keys::load(), #[cfg(feature = "live")] rp: None, ux: Default::default(), stats: Default::default(), loading: Default::default(), fps: None, editor: None };
+        Self { #[cfg(target_os = "ios")] touches: Default::default(), atlases, sprites: named.into_iter().map(|(_, s)| s).collect(), cells, hero, gfx: None, scene: None, scene_rows: vec![], sheet: false,
+            cam: Cam { zoom: 1.0, use_bld: true, zoom_pos: 3.0, ..Default::default() }, start: now, last: now, frame_times: vec![], frames: 0, play: None, ui: None, focus: None, drag_from: None, menu: None, last_lobby: None, campaign: None, scenario: None, trail: None, solo: None, tutorial: None, screen_image: None, names, end: Default::default(), intro: None, menu_loop: video::MenuLoop::new(), cursors: None, mods: Default::default(), keys: keys::Keys::load(), #[cfg(feature = "live")] rp: None, ux: Default::default(), stats: Default::default(), loading: Default::default(), fps: None, editor: None }
+    }
+
+    fn new() -> Self {
+        let mut app = Self::with_assets();
+        let names = app.names.clone();
         let args: Vec<String> = std::env::args().collect();
         let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
         if let Some(m) = arg("--map") { app.scene = Some(app.build_map(&m, &names)); }
@@ -597,16 +604,14 @@ impl App {
             let t0 = Instant::now();
             #[allow(unused_mut)]
             let mut l = live::Live::load(&f);
-            #[cfg(feature = "live")]
-            { l.hill = koth::Hill::read_beside(std::path::Path::new(&f)); } // King of the Hill's score (koth.rs)
             println!("live {f}: loaded in {:.2}s", t0.elapsed().as_secs_f32());
             #[cfg(feature = "live")]
             let ach = achievements::saved_counters(l.mem());
-            app.start_live(l, None);
+            // --trail 11,4: the save is that trail's mission (0-based) at difficulty 1 (end screens; endgame write_trail_won_saves)
+            let trail = arg("--trail").as_deref().and_then(|v| v.split_once(',')).and_then(|(t, id)| Some((t.parse().ok()?, id.parse().ok()?, 1)));
+            app.start_live(l, Session { trail, ..Default::default() });
             #[cfg(feature = "live")]
             achievements::save_loaded(ach);
-            // --trail 11,4: the save is that trail's mission (0-based) at difficulty 1 (end screens; endgame write_trail_won_saves)
-            if let Some((t, id)) = arg("--trail").as_deref().and_then(|v| v.split_once(',')).and_then(|(t, id)| Some((t.parse().ok()?, id.parse().ok()?))) { app.trail = Some((t, id, 1, false)); }
         }
         #[cfg(feature = "live")]
         if let Some(m) = arg("--skirmish") { // --skirmish "Crater Lake": new skirmish vs the Rat, skipping the lobby
@@ -615,18 +620,21 @@ impl App {
             if let Some(n) = dev_ai() { lobby.ais = vec![(n, 0)]; }
             lobby.hill = std::env::var("SHC_KOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0); // SHC_KOTH=300: King of the Hill
             match skirmish::start(&lobby) {
-                Ok(mem) => { let mut l = live::Live::from_mem(mem).with_hill(lobby.hill); dev_fight(&mut l); app.start_live(l, None); app.last_lobby = Some(lobby) }
+                Ok(mem) => { let mut l = live::Live::from_mem(mem).with_hill(lobby.hill); dev_fight(&mut l); app.start_live(l, Session { lobby: Some(lobby), ..Default::default() }); }
                 Err(e) => panic!("{e}"),
             }
         }
         #[cfg(feature = "live")]
         if let Some(n) = arg("--mission").and_then(|n| n.parse().ok()) { // --mission 1: campaign mission n, no briefing (screenshots)
-            match skirmish::start_mission(n, 1) { Ok(m) => app.start_mission(n, 1, m, false, false), Err(e) => panic!("{e}") }
+            let m = skirmish::start_mission(n, 1).unwrap_or_else(|e| panic!("{e}"));
+            let mut session = Session::default();
+            let l = session.campaign(m, n, 1);
+            app.start_live(l, session);
         }
         #[cfg(feature = "live")]
         if let Some(n) = arg("--freebuild").and_then(|n| n.parse::<usize>().ok()) { // --freebuild 0: the nth built-in Free Build map, extreme powers on (screenshots)
             let (map, _) = skirmish::solo_maps(3, false, true).into_iter().nth(n).expect("no such Free Build map");
-            match skirmish::start_solo(&map, &skirmish::FreeBuild { extreme_powers: true, ..Default::default() }, None) { Ok(m) => app.start_live(live::Live::from_mem(m), None), Err(e) => panic!("{e}") }
+            match skirmish::start_solo(&map, &skirmish::FreeBuild { extreme_powers: true, ..Default::default() }, None) { Ok(m) => app.start_live(live::Live::from_mem(m), Session::default()), Err(e) => panic!("{e}") }
         }
         #[cfg(feature = "live")]
         if let Some(role) = arg("--lan") { // --lan host / join: a two-player LAN game on this machine, one team vs the Rat (screenshots)
@@ -650,8 +658,7 @@ impl App {
         if args.iter().any(|a| a == "--tutorial") { // --tutorial: the tutorial map and its panel (screenshots)
             let m = skirmish::start_tutorial().unwrap_or_else(|e| panic!("{e}"));
             let cam = engine_view(&m);
-            app.start_live(live::Live::from_mem(m), cam);
-            app.tutorial = Some(Default::default());
+            app.start_live(live::Live::from_mem(m), Session { cam, tutorial: true, ..Default::default() });
         }
         if ["--live", "--replay", "--map", "--sheet", "--skirmish", "--mission", "--freebuild"].iter().all(|k| arg(k).is_none()) && !args.iter().any(|a| a == "--tutorial") && arg("--lan").is_none() || args.iter().any(|a| a == "--menu") {
             app.ui = hud::Ui::load(&cache_dir().join("ui"));
@@ -678,16 +685,24 @@ impl App {
         app
     }
 
-    /// --live / menu: run `l` on the sim thread, camera on the own keep, else on `cam` (west-frame tile).
-    fn start_live(&mut self, mut l: live::Live, cam: Option<(i16, i16)>) {
+    /// Install the mode before the first frame and start the sim with the same pause state and speed.
+    fn start_live(&mut self, mut l: live::Live, session: Session) {
         #[cfg(feature = "live")]
         if !l.tap.as_ref().is_some_and(|t| t.playing()) { self.rp = None; } // any other game ends a replay
-        self.trail = None; // any other game start leaves the trail (Go::Trail sets it again after this)
+        self.last_lobby = session.lobby;
+        self.campaign = None;
+        self.trail = session.trail.map(|(t, id, d)| (t, id, d, false));
+        #[cfg(feature = "live")]
+        match l.mission {
+            Some(saves::Mission::Trail(t, id, d)) => self.trail = Some((t, id, d, false)),
+            Some(saves::Mission::Campaign(id, d)) => self.campaign = Some((id, d, false)),
+            None => {}
+        }
+        self.scenario = session.solo.as_ref().and_then(|(map, d)| d.map(|d| (map.clone(), d, false)));
+        self.solo = session.solo.map(|(map, d)| (map, d.unwrap_or(0)));
+        self.tutorial = session.tutorial.then(Default::default);
+        self.editor = session.editor;
         achievements::mission_start(); // AchievementsCommon.ResetOnMissionStart
-        self.solo = None; // and the Sandbox map (Go::FreeBuild / Scenario set it again)
-        self.tutorial = None; // and the tutorial (Go::Tutorial sets it again)
-        self.editor = None; // and the map editor (start_editor sets it again)
-        self.scenario = None; // and the Custom Scenario (Go::Scenario sets it again)
         // a new map: camera limits and the cursor pick's heights refill from its first draw list (loads from the
         // pause menu / restarts come here without going through the main menu)
         (self.cam.map, self.cam.heights) = (None, vec![]);
@@ -696,32 +711,15 @@ impl App {
         let hud = l.hud();
         // SHC_KEEP=p (screenshots): the camera on player p's keep instead
         let keep = match std::env::var("SHC_KEEP").ok().and_then(|v| v.parse().ok()) { Some(p) => l.keep_of(p), None => l.keep() };
-        self.focus = keep.map(|(x, y)| replay::to_west_pub(l.rotation(), x, y)).or(cam);
+        self.focus = keep.map(|(x, y)| replay::to_west_pub(l.rotation(), x, y)).or(session.cam);
         let names = std::mem::take(&mut self.names);
-        self.start_play(vec![recs], vec![hud], 0, &names);
+        self.start_play(vec![recs], vec![hud], 0, &names, !session.paused, session.rate);
         self.names = names;
         let p = self.play.as_mut().unwrap();
-        p.playing = true;
-        p.live = Some(live::Thread::spawn(l, p.playing, p.rate));
+        p.live = Some(live::Thread::spawn_with_actions(l, p.playing, p.rate, session.actions));
         menu::game_started(); // Show Play Time counts from here
         if self.ui.is_none() { self.ui = hud::Ui::load(&cache_dir().join("ui")); }
         if self.gfx.is_some() { self.upload_scene(); } // started from the menu: the window exists already
-    }
-
-    /// A campaign mission loaded: run it paused (under its briefing when `briefing`), objective progress hidden
-    /// until Start (GameAction HideObjectiveProgress 1045).
-    #[cfg(feature = "live")]
-    fn start_mission(&mut self, id: i32, d: i32, m: shc_sim::mem::Mem, briefing: bool, from_story: bool) {
-        (self.last_lobby, self.campaign) = (None, Some((id, d, false)));
-        let cam = engine_view(&m);
-        let mut l = live::Live::from_mem(m);
-        l.mission = Some(saves::Mission::Campaign(id, d)); // next to its saves
-        self.start_live(l, cam);
-        if let Some(p) = &mut self.play {
-            p.playing = false;
-            if let Some(l) = &p.live { l.send(live::Cmd::Action([1045, 1, 1])); }
-        }
-        if briefing { self.menu = Some(menu::Menu::briefing(id, from_story)); }
     }
 
     /// Escape: in game the pause menu (sim paused), in the menu one screen back; quits the --replay / --map viewers.
@@ -844,8 +842,7 @@ impl App {
     /// Menu result: load / start a game, leave it, quit.
     fn menu_go(&mut self, go: menu::Go, el: &ActiveEventLoop) {
         #[cfg(feature = "live")]
-        // game starts: sim setup on a worker thread (loader.rs); scripted runs stay inline (frame-numbered clicks)
-        let Some(go) = (if scripted() { Some(go) } else { self.load_in_background(go) }) else { return };
+        use loader::Request;
         match go {
             menu::Go::Quit => el.exit(),
             menu::Go::Resume => { self.menu = None; if let Some(p) = &mut self.play { p.playing = true; } }
@@ -871,105 +868,37 @@ impl App {
             // Save Game (the pause menu's Save dialog, menu.rs): the sim thread writes the .sav into the save folder, where
             // the real game and Load Game list it
             #[cfg(feature = "live")]
-            menu::Go::Save(path) => if let Some(l) = self.play.as_mut().and_then(|p| p.live.as_mut()) { l.send(live::Cmd::Save(path)); },
+            menu::Go::Save(path) => if let Some(l) = self.play.as_ref().and_then(|p| p.live.as_ref()) { l.save(path); },
             #[cfg(feature = "live")]
             menu::Go::Replay(f) => match game_replay::open(&f) {
-                Ok((l, c)) => { (self.menu, self.last_lobby, self.campaign) = (None, None, None); self.start_live(l, None); self.rp = Some(c); }
+                Ok((l, c)) => { self.menu = None; self.rp = Some(c); self.start_live(l, Session::default()); }
                 Err(e) => if let Some(m) = &mut self.menu { m.error = Some(e) },
             },
+            // Frame-numbered scripted clicks run inline. Both paths finish in loader.rs.
             #[cfg(feature = "live")]
-            menu::Go::Load(f) => match self.loaded(|| loader::load_save(&f)) {
-                Ok(m) => {
-                    (self.menu, self.last_lobby, self.campaign) = (None, None, None);
-                    let ach = achievements::saved_counters(&m);
-                    let mut l = live::Live::from_mem(m);
-                    l.hill = koth::Hill::read_beside(&f); // a King of the Hill game's score (koth.rs)
-                    // a trail / campaign mission's save: its win still counts and Continue goes to the next mission
-                    l.mission = saves::Mission::read_beside(&f);
-                    let mission = l.mission;
-                    self.start_live(l, None);
-                    match mission {
-                        Some(saves::Mission::Trail(t, id, d)) => self.trail = Some((t, id, d, false)),
-                        Some(saves::Mission::Campaign(id, d)) => self.campaign = Some((id, d, false)),
-                        None => {}
-                    }
-                    achievements::save_loaded(ach); // UpdateAfterLoadingASave
-                }
-                Err(e) => if let Some(m) = &mut self.menu { m.error = Some(e) },
-            },
-            // Restart Mission: the same lobby again
+            menu::Go::Load(f) => self.menu_start(Request::Load(f)),
             #[cfg(feature = "live")]
-            menu::Go::Restart if self.trail.is_some() => if let Some((t, id, d, _)) = self.trail { self.menu_go(menu::Go::Trail(t, id, d), el) },
-            #[cfg(feature = "live")]
-            menu::Go::Restart => match (self.campaign, self.last_lobby.clone()) {
-                (Some((id, ..)), _) => self.menu_go(menu::Go::Mission(id), el), // back to its briefing
-                (None, Some(l)) => self.menu_go(menu::Go::Start(l), el),
+            menu::Go::Restart => match (self.trail, self.campaign, &self.last_lobby) {
+                (Some((t, id, d, _)), ..) => self.menu_start(Request::Trail(t, id, d)),
+                (_, Some((id, ..)), _) => self.menu_start(Request::Mission { id, from_story: false }),
+                (_, _, Some(l)) => self.menu_start(Request::Skirmish(l.clone())),
                 _ => {}
             },
-            // campaign mission: loaded at difficulty 1 under its briefing (MainViewModel.StartCampaignMission)
             #[cfg(feature = "live")]
-            menu::Go::Mission(id) => match self.loaded(|| skirmish::start_mission(id, 1)) {
-                Ok(m) => { let story = self.menu.as_ref().is_some_and(|m| m.is_story()); self.start_mission(id, 1, m, true, story) }
-                Err(e) => if let Some(m) = &mut self.menu { m.error = Some(e) },
-            },
-            // the briefing's Start: another difficulty reloads the mission at it; objectives shown, clock reset
+            menu::Go::Mission(id) => {
+                let from_story = self.menu.as_ref().is_some_and(|m| m.is_story());
+                self.menu_start(Request::Mission { id, from_story });
+            }
             #[cfg(feature = "live")]
-            // (a Custom Scenario's briefing: its difficulty was set before the load, so just start)
-            menu::Go::Brief(d) => {
-                if let Some((id, ..)) = self.campaign.filter(|&(_, d0, _)| d != d0) {
-                    match self.loaded(|| skirmish::start_mission(id, d)) {
-                        Ok(m) => self.start_mission(id, d, m, false, false),
-                        Err(e) => { if let Some(m) = &mut self.menu { m.error = Some(e) } return; }
-                    }
-                }
-                self.menu = None;
-                if let Some(p) = &mut self.play {
-                    p.playing = true;
-                    if let Some(l) = &p.live { l.send(live::Cmd::Action([1045, 0, 0])); l.send(live::Cmd::Action([1071, 0, 0])); }
-                }
-            },
-            // a Crusader Trail mission (menu/trail_menu.rs): StartSkirmishTrailMission hides the objectives, then its
-            // briefing over the paused game
+            menu::Go::Brief(d) => self.begin_briefing(d),
             #[cfg(feature = "live")]
-            // the main menu's tutorial book (MainViewModel InitNewScene(Tutorial) -> HUD_Tutorial.StartTutorial): the
-            // tutorial map, its panel open (OpenTutorial)
+            menu::Go::Tutorial => self.menu_start(Request::Tutorial),
             #[cfg(feature = "live")]
-            menu::Go::Tutorial => match self.loaded(skirmish::start_tutorial) {
-                Ok(m) => {
-                    (self.menu, self.last_lobby, self.campaign) = (None, None, None);
-                    let cam = engine_view(&m);
-                    self.start_live(live::Live::from_mem(m), cam);
-                    self.tutorial = Some(Default::default());
-                }
-                Err(e) => { let mut m = self.menu.take().unwrap_or_else(menu::Menu::main); m.error = Some(e); self.menu = Some(m); }
-            },
-            #[cfg(feature = "live")]
-            menu::Go::Trail(t, id, d) => match self.loaded(|| menu::trail_menu::start(t, id, d)) {
-                Ok(m) => {
-                    (self.menu, self.last_lobby, self.campaign) = (None, None, None);
-                    let cam = engine_view(&m);
-                    let mut l = live::Live::from_mem(m);
-                    l.mission = Some(saves::Mission::Trail(t, id, d)); // next to its saves
-                    self.start_live(l, cam);
-                    self.trail = Some((t, id, d, false));
-                    if let Some(l) = self.play.as_ref().and_then(|p| p.live.as_ref()) { for a in menu::trail_menu::start_actions(t) { l.send(live::Cmd::Action(a)); } }
-                    // the trail briefing over the paused mission until its Start (trail_menu.rs, ButtonGotoBriefing)
-                    if let Some(b) = menu::Menu::trail_brief(t, id, d, false) { if let Some(p) = &mut self.play { p.playing = false; } self.menu = Some(b); }
-                }
-                Err(e) => { let mut m = self.menu.take().unwrap_or_else(menu::Menu::main); m.error = Some(e); self.menu = Some(m); }
-            },
+            menu::Go::Trail(t, id, d) => self.menu_start(Request::Trail(t, id, d)),
             #[cfg(feature = "live")]
             menu::Go::Lan(s) => self.lan_start(*s), // a LAN game (lan.rs, menu/mp_menu.rs)
             #[cfg(feature = "live")]
-            menu::Go::Start(l) => match self.loaded(|| skirmish::start(&l)) {
-                Ok(m) => {
-                    let (hill, competitive) = (l.hill, l.competitive);
-                    (self.menu, self.last_lobby, self.campaign) = (None, Some(l), None);
-                    self.start_live(live::Live::from_mem(m).with_hill(hill), None);
-                    if competitive { if let Some(p) = &mut self.play { p.rate = skirmish::COMPETITIVE_SPEED as f32; } } // its speed; + / - change it
-                }
-                Err(e) => self.menu.as_mut().unwrap().error = Some(e),
-            },
+            menu::Go::Start(l) => self.menu_start(Request::Skirmish(l)),
             // Options changed settings.cfg: the running game's speed (Director.SetEngineFrameRate); Apply's screen mode
             menu::Go::Settings(mode) => {
                 let speed = skirmish::Settings::load().game_speed();
@@ -989,26 +918,9 @@ impl App {
             menu::Go::Action(a) => if let Some(l) = self.play.as_ref().and_then(|p| p.live.as_ref()) { l.send(live::Cmd::Action(a)); },
             // Sandbox Play: Free Build / Custom Scenarios (FRONT_StandaloneMission.StartMap)
             #[cfg(feature = "live")]
-            menu::Go::FreeBuild(..) | menu::Go::Scenario(..) => {
-                let r = self.loaded(|| match &go { menu::Go::FreeBuild(map, fb) => skirmish::start_solo(map, fb, None), menu::Go::Scenario(map, d) => skirmish::start_solo(map, &Default::default(), Some(*d)), _ => unreachable!() });
-                match r {
-                    // StartMap: HideObjectiveProgress(1, 1). A Custom Scenario then waits, paused, under its briefing
-                    // (PostStartMapMission -> ButtonGotoBriefing); the briefing's Start runs it (Go::Brief)
-                    Ok(m) => {
-                        (self.menu, self.last_lobby, self.campaign) = (None, None, None);
-                        let cam = engine_view(&m);
-                        self.start_live(live::Live::from_mem(m), cam);
-                        if let Some(l) = self.play.as_ref().and_then(|p| p.live.as_ref()) { l.send(live::Cmd::Action([1045, 1, 1])); }
-                        self.solo = match &go { menu::Go::Scenario(map, d) => Some((map.clone(), *d)), menu::Go::FreeBuild(map, _) => Some((map.clone(), 0)), _ => None };
-                        if let menu::Go::Scenario(map, d) = go {
-                            self.scenario = Some((map.clone(), d, false));
-                            if let Some(p) = &mut self.play { p.playing = false; }
-                            self.menu = Some(menu::Menu::scenario_briefing(map, d, false));
-                        }
-                    }
-                    Err(e) => if let Some(m) = &mut self.menu { m.error = Some(e) },
-                }
-            }
+            menu::Go::FreeBuild(map, fb) => self.menu_start(Request::FreeBuild(map, fb)),
+            #[cfg(feature = "live")]
+            menu::Go::Scenario(map, d) => self.menu_start(Request::Scenario(map, d)),
             #[cfg(not(feature = "live"))]
             _ => if let Some(m) = &mut self.menu { m.error = Some("built without the sim (`live` feature)".into()) },
         }
@@ -1068,13 +980,14 @@ impl App {
         let span = |k: usize| t0recs.iter().filter(|r| r[0] == 0).map(|r| r[k]).fold((i16::MAX, i16::MIN), |(a, b), v| (a.min(v), b.max(v)));
         println!("replay {path}: {} ticks, tick 0 has {} records, tile x {:?} y {:?}, loaded in {:.2}s",
             ticks.len(), t0recs.len(), span(1), span(2), t0.elapsed().as_secs_f32());
-        self.start_play(ticks, huds, start, names);
+        self.start_play(ticks, huds, start, names, std::env::var_os("SHC_SHOT").is_none(), None);
     }
 
     /// Shared by --replay and --live: tick 0's tiles become the static buffer, then ticks 1..=start are applied.
-    fn start_play(&mut self, ticks: Vec<Vec<replay::Rec>>, huds: Vec<hud::HudState>, start: usize, names: &[String]) {
+    fn start_play(&mut self, ticks: Vec<Vec<replay::Rec>>, huds: Vec<hud::HudState>, start: usize, names: &[String], playing: bool, rate: Option<f32>) {
+        let rate = rate.unwrap_or_else(|| skirmish::Settings::load().game_speed());
         let mut p = Play { ticks, huds, at: 0, world: replay::World::new(), gm: replay::Gm::new(names), slot: vec![], dirty: vec![],
-            objs: vec![], obj_rows: vec![], playing: std::env::var_os("SHC_SHOT").is_none(), rate: skirmish::Settings::load().game_speed(), ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: HashMap::new(), title: (false, 0, -1), live: None };
+            objs: vec![], obj_rows: vec![], playing, rate, ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: HashMap::new(), title: (false, 0, -1), live: None };
         let mut dirty = vec![];
         p.world.apply(&p.ticks[0], &mut dirty);
         // Slots only for cells tick 0 draws (it resends every tile; GM 38 = off-map ring, never drawn).
@@ -1333,9 +1246,8 @@ impl App {
     fn tick_replay(&mut self, dt: f32, steps: usize) {
         #[cfg(feature = "live")]
         if let Some(l) = self.rp.as_mut().and_then(|c| c.poll()) { // a replay seek is in: run on from there
-            let keep = self.play.as_ref().map(|p| (p.playing, p.rate));
-            self.start_live(l, None);
-            if let (Some(p), Some((on, r))) = (&mut self.play, keep) { (p.playing, p.rate) = (on, r); }
+            let session = self.play.as_ref().map(|p| Session { paused: !p.playing, rate: Some(p.rate), ..Default::default() });
+            self.start_live(l, session.unwrap_or_default());
         }
         #[cfg(feature = "live")]
         if let (Some(c), Some(p)) = (&mut self.rp, &mut self.play) { c.update(&mut p.rate); } // a fast-forward got there
@@ -1655,9 +1567,13 @@ impl App {
             },
             "Pause" => { p.playing = !p.playing; self.tick_replay(0.0, 0) }
             // F5 / F9 (and Home): Saves/Quicksave.sav, written in the background (saves.rs)
-            "QuickSave" => if let Some(l) = &p.live { l.send(live::Cmd::Save(saves::quick_path())) },
+            "QuickSave" => if let Some(l) = &p.live { l.save(saves::quick_path()) },
             #[cfg(feature = "live")]
-            "QuickLoad" => { let q = saves::quick_path(); if q.exists() { let _ = self.load_in_background(menu::Go::Load(q)); } }
+            "QuickLoad" => {
+                let q = saves::quick_path();
+                if saves::pending(&q) { self.ux.note(lang::tr("Saving…")); }
+                else if q.exists() { self.begin_start(loader::Request::Load(q), false); }
+            }
             "ToggleStats" => self.stats.on = !self.stats.on, // the port's stats overlay (stats.rs), F3 by default (keys.rs EXTRA)
             // a LAN game: the host sets it for everyone (lan.rs)
             "IncreaseEngineSpeed" | "DecreaseEngineSpeed" => { let r = live::speed_step(p.rate, f == "IncreaseEngineSpeed"); if !lan::ask_speed(r) { p.rate = r } }
@@ -2302,7 +2218,7 @@ impl App {
                 let moving = |p: &Play| !p.world.next.is_empty() || p.world.turns.values().any(|t| t.secs > 0.0 && p.now.saturating_duration_since(t.at).as_secs_f32() < t.secs);
                 if self.play.as_ref().is_some_and(|p| moving(p) && p.world.drawn_at != Some(p.now)) { self.rebuild_objs(); }
                 self.scripted_input(el);
-                self.loading_tick(el); // loader.rs: finished map atlases in, a background game start that is ready
+                self.loading_tick(); // loader.rs: finished map atlases in, a background game start that is ready
                 #[cfg(feature = "live")]
                 self.lan_tick(el); // lan.rs: the LAN lobby session / a client's game start / a LAN game that stopped
                 // DLL_RunTick mouse tile: hover (building interiors, panels on click); off the map over the HUD
@@ -2326,6 +2242,7 @@ impl App {
                     }
                 }
                 self.editor_frame(el); // the map editor's strokes (menu/editor.rs)
+                if let Some(text) = saves::take_notice() { self.ux.note(text); }
                 let ghost = self.build_ghost();
                 // panel buttons -> DLL_GameAction on the sim thread
                 // SideTabs' options button: the in-game menu, as Escape opens it (HUD_Main.InGameOptions)

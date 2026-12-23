@@ -1,26 +1,13 @@
 //! `cargo run --bin dump -- <log.shcrec> [-v]` — per-tick summary of a recorder log.
 //! -v prints every non-RunTick call with its scalar args.
 
+#[cfg(test)]
 #[path = "../log.rs"]
 #[allow(dead_code)]
 mod log;
 
+use shc_formats::shcrec::{Reader, draw_records};
 use std::collections::BTreeMap;
-use std::io::Read;
-
-struct Call {
-    id: u8,
-    tick: u32,
-    scalars: Vec<i32>,
-    ret: Option<i32>,
-    blobs: Vec<Vec<u8>>,
-}
-
-struct Reader<R> {
-    r: R,
-    calls: Vec<(String, u8, bool)>,
-    secs: Vec<log::Section>,
-}
 
 /// Blob 3 of a RunTick (SHCREC02): engine tick, hash cost, (type_id, crc) pairs.
 fn state_hashes(b: &[u8]) -> Option<(u32, u32, Vec<(i16, u32)>)> {
@@ -35,71 +22,12 @@ fn u32le(b: &[u8]) -> u32 {
     u32::from_le_bytes(b[..4].try_into().unwrap())
 }
 
-impl<R: Read> Reader<R> {
-    fn new(mut r: R) -> std::io::Result<Self> {
-        let mut h = [0u8; 12];
-        r.read_exact(&mut h)?;
-        let v2 = &h[..8] == log::MAGIC;
-        assert!(v2 || &h[..8] == log::MAGIC_V1, "not a recorder log");
-        let mut calls = Vec::new();
-        for _ in 0..u32le(&h[8..]) {
-            let mut n = [0u8; 1];
-            r.read_exact(&mut n)?;
-            let mut name = vec![0; n[0] as usize];
-            r.read_exact(&mut name)?;
-            let mut m = [0u8; 2];
-            r.read_exact(&mut m)?;
-            calls.push((String::from_utf8_lossy(&name).into_owned(), m[0], m[1] != 0));
-        }
-        let mut secs = Vec::new();
-        if v2 {
-            let mut n = [0u8; 4];
-            r.read_exact(&mut n)?;
-            for _ in 0..u32le(&n) {
-                let mut e = [0u8; 14];
-                r.read_exact(&mut e)?;
-                secs.push(log::Section {
-                    type_id: i16::from_le_bytes([e[0], e[1]]),
-                    addr: u64::from_le_bytes(e[2..10].try_into().unwrap()),
-                    size: u32le(&e[10..]),
-                });
-            }
-        }
-        Ok(Reader { r, calls, secs })
-    }
-
-    /// None at end of stream (or a truncated tail after a crash).
-    fn next(&mut self) -> Option<Call> {
-        let mut h = [0u8; 9];
-        self.r.read_exact(&mut h).ok()?;
-        let mut p = vec![0; u32le(&h[5..]) as usize];
-        self.r.read_exact(&mut p).ok()?;
-        let (_, ns, has_ret) = self.calls[h[0] as usize];
-        let ints: Vec<i32> = p.chunks(4).take(ns as usize + has_ret as usize).map(|c| u32le(c) as i32).collect();
-        let mut at = ints.len() * 4;
-        let mut blobs = Vec::new();
-        while at < p.len() {
-            let n = u32le(&p[at..]) as usize;
-            blobs.push(p[at + 4..at + 4 + n].to_vec());
-            at += 4 + n;
-        }
-        Some(Call {
-            id: h[0],
-            tick: u32le(&h[1..]),
-            scalars: ints[..ns as usize].to_vec(),
-            ret: has_ret.then(|| ints[ns as usize]),
-            blobs,
-        })
-    }
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let path = args.get(1).expect("usage: dump <log.shcrec> [-v] [-s <tick>]");
     let verbose = args.iter().any(|a| a == "-v");
     let size = std::fs::metadata(path).unwrap().len();
-    let f = std::io::BufReader::new(std::fs::File::open(path).unwrap());
-    let mut rd = Reader::new(lz4_flex::frame::FrameDecoder::new(f)).unwrap();
+    let mut rd = Reader::open(path).unwrap();
 
     let mut per_call: BTreeMap<u8, u32> = BTreeMap::new();
     // (call, blob index) -> (min, max) bytes, so a missing or short blob is visible in the summary
@@ -111,29 +39,29 @@ fn main() {
     let mut hist_state: BTreeMap<i16, (u32, u32, u32)> = BTreeMap::new();
     let mut cost: Vec<u32> = Vec::new();
     let show = args.iter().position(|a| a == "-s").map(|i| args[i + 1].parse::<u32>().unwrap());
-    while let Some(c) = rd.next() {
+    while let Some(c) = rd.next_record().expect("read recorder call") {
         *per_call.entry(c.id).or_default() += 1;
         for (i, b) in c.blobs.iter().enumerate() {
             let e = blob_sizes.entry((c.id, i)).or_insert((usize::MAX, 0));
             *e = (e.0.min(b.len()), e.1.max(b.len()));
         }
         raw += 9 + c.scalars.len() as u64 * 4 + c.blobs.iter().map(|b| 4 + b.len() as u64).sum::<u64>();
-        let name = rd.calls[c.id as usize].0.as_str();
+        let name = c.name;
         match name {
             "DLL_RunTick" => {
                 ticks += 1;
-                let draw = &c.blobs[0];
-                let n = draw.len() / 42;
+                let mut n = 0;
+                let mut hist: BTreeMap<i16, u32> = BTreeMap::new();
+                for rec in draw_records(c.blob(0)) {
+                    n += 1;
+                    *hist.entry(rec[0]).or_default() += 1;
+                }
                 recs_total += n as u64;
                 recs_max = recs_max.max(n);
-                let mut hist: BTreeMap<i16, u32> = BTreeMap::new();
-                for rec in draw.chunks_exact(42) {
-                    *hist.entry(i16::from_le_bytes([rec[0], rec[1]])).or_default() += 1;
-                }
                 for (t, k) in &hist {
                     *types.entry(*t).or_default() += *k as u64;
                 }
-                let st = c.blobs.get(3).and_then(|b| state_hashes(b));
+                let st = state_hashes(c.blob(3));
                 if let Some((eng, us, pairs)) = &st {
                     cost.push(*us);
                     for &(id, crc) in pairs {
@@ -156,7 +84,7 @@ fn main() {
                     let (eng, us) = st.as_ref().map_or((0, 0), |s| (s.0, s.1));
                     println!(
                         "tick {:6} eng {:6} hash {:5}us rng {} units {} bld {} ret {:6} recs {:6} paused {} sel {:3} types [{}]",
-                        c.tick, eng, us, find(1040), find(1015), find(1013), c.ret.unwrap(), n, c.scalars[6], c.blobs[2].len() / 8, h.join(" ")
+                        c.tick, eng, us, find(1040), find(1015), find(1013), c.ret.unwrap(), n, c.scalars[6], c.blob(2).len() / 8, h.join(" ")
                     );
                 }
             }
@@ -199,7 +127,7 @@ fn main() {
         sorted.sort_unstable();
         println!(
             "state hashes: {} sections in table, {} hashed; cost/tick median {} us, p90 {} us, max {} us",
-            rd.secs.len(), hist_state.len(), sorted[sorted.len() / 2], sorted[sorted.len() * 9 / 10], sorted[sorted.len() - 1]
+            rd.sections.len(), hist_state.len(), sorted[sorted.len() / 2], sorted[sorted.len() * 9 / 10], sorted[sorted.len() - 1]
         );
         let changing: Vec<String> = hist_state.iter().filter(|(_, v)| v.1 > 0).map(|(k, v)| format!("{k}:{}/{}", v.1, v.2)).collect();
         let constant: Vec<String> = hist_state.iter().filter(|(_, v)| v.1 == 0).map(|(k, _)| k.to_string()).collect();
@@ -216,7 +144,7 @@ fn main() {
             .range((id, 0)..(id, usize::MAX))
             .map(|(_, (lo, hi))| if lo == hi { format!("{lo}") } else { format!("{lo}..{hi}") })
             .collect();
-        println!("  {:6} {:32} {}", k, rd.calls[id as usize].0, blobs.join(" "));
+        println!("  {:6} {:32} {}", k, rd.call_name(id).unwrap(), blobs.join(" "));
     }
 }
 
@@ -241,24 +169,27 @@ mod tests {
         r.i32(2); // ret
         r.blob(&[0u8; 84]);
         r.blob(b"");
+        r.blob(&[0; 8]);
+        let mut hashes = 7u32.to_le_bytes().to_vec();
+        hashes.extend(300u32.to_le_bytes());
+        hashes.extend(1040i16.to_le_bytes());
+        hashes.extend(0xdeadbeefu32.to_le_bytes());
+        r.blob(&hashes);
         raw.extend(r.finish());
 
         let mut enc = lz4_flex::frame::FrameEncoder::new(Vec::new());
         std::io::Write::write_all(&mut enc, &raw).unwrap();
         let z = enc.finish().unwrap();
-        let mut rd = Reader::new(lz4_flex::frame::FrameDecoder::new(&z[..])).unwrap();
-        assert_eq!(rd.secs[0].type_id, 1046);
-        let a = rd.next().unwrap();
-        assert_eq!((a.id, a.scalars.clone(), a.ret, a.blobs.len()), (0, vec![1234], None, 0));
-        let b = rd.next().unwrap();
-        assert_eq!((b.tick, b.scalars.clone(), b.ret), (7, vec![-1, 5], Some(2)));
-        assert_eq!((b.blobs[0].len(), b.blobs[1].len()), (84, 0));
-        assert!(rd.next().is_none());
-        let mut b = 7u32.to_le_bytes().to_vec();
-        b.extend(300u32.to_le_bytes());
-        b.extend(1040i16.to_le_bytes());
-        b.extend(0xdeadbeefu32.to_le_bytes());
-        assert_eq!(state_hashes(&b), Some((7, 300, vec![(1040, 0xdeadbeef)])));
+        let mut rd = Reader::new(&z[..]).unwrap();
+        assert_eq!(rd.sections[0].type_id, 1046);
+        let a = rd.next_record().unwrap().unwrap();
+        assert_eq!((a.id, a.scalars, a.ret, a.blobs.len()), (0, vec![1234], None, 0));
+        let b = rd.next_record().unwrap().unwrap();
+        assert_eq!((b.tick, b.scalars.as_slice(), b.ret), (7, &[-1, 5][..], Some(2)));
+        assert_eq!((b.blob(0).len(), b.blob(1).len(), b.blob(2).len()), (84, 0, 8));
+        assert_eq!(state_hashes(b.blob(3)), Some((7, 300, vec![(1040, 0xdeadbeef)])));
+        assert!(rd.next_record().unwrap().is_none());
+        assert_eq!(rd.call_name(1), Some("DLL_RunTick"));
     }
 
     /// A record must reach the file within ~1 s without `finish()` (the game never
@@ -278,10 +209,13 @@ mod tests {
         r.blob(b"C:\\save.sav");
         tx.send(r.finish()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2500));
-        let f = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
-        let mut rd = Reader::new(lz4_flex::frame::FrameDecoder::new(f)).unwrap();
-        let c = rd.next().expect("record not on disk after flush");
+        let mut rd = Reader::open(&path).unwrap();
+        let c = rd.next_record().unwrap().expect("record not on disk after flush");
         assert_eq!((c.tick, c.scalars, c.ret, c.blobs[0].len()), (42, vec![7], Some(1), 11));
+        let calls = shc_formats::shcrec::read(path.to_str().unwrap()).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].ints, [7, 1]);
+        assert_eq!(calls[0].blobs[0], b"C:\\save.sav");
         drop(tx);
         let _ = std::fs::remove_file(path);
     }

@@ -942,8 +942,7 @@ mod tests {
         let Some(mut l) = save("Crater Lake-1test.sav") else { return };
         l.step();
         let before = own(l.mem(), 70).len(); // arab archer from the mercenary post (Crater Lake has no barracks)
-        // chore slots: +8 type, +9 state (1 = pending)
-        let pending = |m: &Mem| (0..500u64).filter(|i| { let s = commands::CHORES + 0xb0bf8 + i * 0x500; m.u8(s + 8) == 0x1f && m.u8(s + 9) == 1 }).count();
+        let pending = |m: &Mem| commands::queue::pending(m).filter(|s| s.ty == commands::RECRUIT && s.state == 1).count();
         let n0 = pending(l.mem());
         l.game_action(1007, 1, 70);
         let n1 = pending(l.mem());

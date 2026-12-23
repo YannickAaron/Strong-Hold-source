@@ -27,11 +27,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "shc-formats"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "lz4_flex",
+]
+
+[[package]]
 name = "shc-recorder"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
  "lz4_flex",
+ "shc-formats",
 ]
 
 [[package]]

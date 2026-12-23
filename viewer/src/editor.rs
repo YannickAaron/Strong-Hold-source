@@ -638,12 +638,11 @@ impl crate::App {
             if let Some(mm) = &mut self.menu { mm.error = Some(format!("Can't open the map: {e}")); }
             return;
         }
-        (self.menu, self.last_lobby, self.campaign) = (None, None, None);
+        self.menu = None;
         let mut l = crate::live::Live::from_mem(m);
         l.tap = None;
         let cam = Some(crate::replay::to_west_pub(l.rotation(), 400, 400));
-        self.start_live(l, cam);
-        self.editor = Some(Hud::new(&s));
+        self.start_live(l, crate::Session { cam, editor: Some(Hud::new(&s)), ..Default::default() });
     }
 
     /// A left press / release while editing: the editor HUD's buttons (`Out`), else the stroke on the map

@@ -34,29 +34,37 @@ fn ready(d: &Dirs) -> bool { shc_extract::is_complete(&d.cache) && is_game(&path
 
 /// Called first in main. Returns when the game's data is ready (possibly after restarting the process).
 pub fn ensure() {
-    let d = dirs();
+    ensure_with(&dirs(), ensure_exports);
+}
+
+/// A first terminal export creates dll/ in this process. Check afterwards, leaving the sim's
+/// SHC_SIM_DATA and checkout fallbacks intact for developer caches without that directory.
+fn ensure_with(d: &Dirs, prepare: impl FnOnce(&Dirs)) {
+    prepare(d);
     #[cfg(feature = "live")]
     if d.cache.join("dll").is_dir() { shc_sim::data::set_dir(d.cache.join("dll")); }
+}
+
+fn ensure_exports(d: &Dirs) {
     // iOS: the Mac's IPA builder ran this setup and packed its exports into the app; nothing to download or export here
-    #[cfg(target_os = "ios")]
-    return;
+    if cfg!(target_os = "ios") { return; }
     // the main menu's "New game files available — Download" (start_update): the setup window in update mode, then the game
     #[cfg(target_os = "macos")]
     if std::env::var_os("SHC_SETUP_UPDATE").is_some() {
-        if let Some(u) = update_todo() { if !window::run(&d, Some(&u)) { std::process::exit(0); } }
+        if let Some(u) = update_todo() { if !window::run(d, Some(&u)) { std::process::exit(0); } }
         restart("SHC_SETUP_UPDATE", None);
     }
     #[cfg(target_os = "macos")]
     std::thread::spawn(|| { let _ = PENDING.set(update_todo()); });
     // SHC_CACHE: a developer's own export folder (re/scripts/export_*.py or `extract`): never re-exported
-    if std::env::var_os("SHC_CACHE").is_some() || ready(&d) { colour_atlases(&d); *MORE.lock().unwrap() = more(&d); drop_sc2(&d); return; }
+    if std::env::var_os("SHC_CACHE").is_some() || ready(d) { colour_atlases(d); *MORE.lock().unwrap() = more(d); drop_sc2(d); return; }
     if std::env::var_os("SHC_SETUP_DONE").is_some() {
         eprintln!("setup: finished but the data still isn't complete ({}); giving up", d.cache.display());
         std::process::exit(1);
     }
     #[cfg(target_os = "macos")]
     {
-        if !window::run(&d, None) { std::process::exit(0); }
+        if !window::run(d, None) { std::process::exit(0); }
         // a fresh process for the game: winit starts its own NSApplication launch cleanly
         restart("SHC_SETUP_DONE", Some("1"));
     }
@@ -222,6 +230,36 @@ pub fn bmp(w: usize, h: usize, px: impl Fn(usize, usize) -> [u8; 3]) -> Vec<u8> 
         b.resize(b.len() + row - w * 3, 0);
     }
     b
+}
+
+#[cfg(feature = "live")]
+#[test]
+fn sim_data_after_first_export_and_restart() {
+    // The sim remembers its directory for the process lifetime. Exercise its first read in a
+    // fresh process each time, so neither the checkout nor other tests can mask a missed export.
+    const CASE: &str = "SHC_TEST_SIM_DATA_CASE";
+    if let Ok(case) = std::env::var(CASE) {
+        ensure_with(&dirs(), |d| {
+            if case == "cold" {
+                std::fs::create_dir(d.cache.join("dll")).unwrap();
+                std::fs::write(d.cache.join("dll/probe"), "export").unwrap();
+            }
+        });
+        let expected = if case == "fallback" { "developer" } else { "export" };
+        assert_eq!(shc_sim::data::read("probe"), expected.as_bytes());
+        return;
+    }
+    let cache = std::env::temp_dir().join(format!("shc-setup-{}", std::process::id()));
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::write(cache.join("probe"), "developer").unwrap();
+    for case in ["fallback", "cold", "warm"] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "setup::sim_data_after_first_export_and_restart"])
+            .env(CASE, case).env("SHC_CACHE", &cache).env("SHC_SIM_DATA", &cache).output().unwrap();
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && log.contains("1 passed"), "{case}: {log}\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+    std::fs::remove_dir_all(cache).unwrap();
 }
 
 #[test]
