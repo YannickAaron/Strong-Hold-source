@@ -1,0 +1,325 @@
+# Polish translations for the native interface. Preserve the order of {} arguments.
+Language	Język
+Game text or speech is missing for this language.	Brakuje tekstów lub nagrań w tym języku.
+Download the game files in this language	Pobierz pakiet językowy
+No release notes yet: they come with the update check (online, once a day).	Lista zmian pojawi się po sprawdzeniu aktualizacji. Gra sprawdza aktualizacje online raz dziennie.
+ (this version)	 (ta wersja)
+native port {}	wersja natywna {}
+Extras	Dodatki
+Check for updates, see this build's details and import custom lords.	Sprawdź dostępność aktualizacji, zobacz szczegóły wersji i zaimportuj własnych władców.
+Not in the native port yet.	Ta funkcja nie jest jeszcze dostępna w wersji natywnej.
+New game files available{} — Download	Nowe pliki gry{} — Pobierz
+A custom lord has an update	Dostępna aktualizacja władcy
+{} custom lords have updates	Dostępne aktualizacje władców: {}
+Restart to update to {}	Uruchom grę ponownie, aby zainstalować wersję {}
+Update failed — open the download page	Nie udało się zaktualizować gry — otwórz stronę pobierania
+Version {} is available — Update	Dostępna jest wersja {} — Aktualizuj
+Version {} is available — Download	Dostępna jest wersja {} — Pobierz
+Downloading	Pobieranie
+Installing	Instalowanie
+Save Game	Zapisz grę
+Load Game	Wczytaj grę
+No saves found	Brak zapisanych gier
+No preview	Brak podglądu
+Saving…	Zapisywanie…
+Replay	Powtórka
+Autosave	Zapis automatyczny
+Quick save	Szybki zapis
+Map	Mapa
+Saved	Zapisano
+Length	Czas trwania
+Play time	Czas gry
+Back	Wstecz
+Type a name for the save	Wpisz nazwę zapisu
+Saved {}	Zapisano: {}
+Can't save: {}	Nie udało się zapisać: {}
+This build	Bieżąca wersja
+Strong Hold {} (native port)	Strong Hold {} (wersja natywna)
+Game files	Pliki gry
+Player folder	Folder gracza
+Open player folder	Otwórz folder gracza
+Report a Problem	Zgłoś problem
+Finish Recording	Zakończ nagrywanie
+Achievements	Osiągnięcia
+Updates	Aktualizacje
+Not checked yet.	Jeszcze nie sprawdzono.
+Checking…	Sprawdzanie…
+Version {} is available.	Dostępna jest wersja {}.
+Couldn't reach GitHub. Offline?	Nie udało się połączyć z serwisem GitHub. Sprawdź połączenie z internetem.
+Up to date (latest release: {}).	Masz najnowszą wersję ({}).
+Check for updates	Sprawdź aktualizacje
+Patch notes	Lista zmian
+Custom lords	Własni władcy
+On-device replies in English (LLM)	Angielskie odpowiedzi (lokalny LLM)
+On-device replies unavailable in this build	Ta wersja nie obsługuje odpowiedzi generowanych lokalnie
+Check again	Sprawdź ponownie
+Checking Apple Intelligence…	Sprawdzanie Apple Intelligence…
+Apple Intelligence ready for English replies	Apple Intelligence jest gotowe do rozmów po angielsku
+LLM requires macOS 26+ · Using written replies	LLM wymaga macOS 26 lub nowszego · Gotowe odpowiedzi
+Mac unsupported · Using written replies	Ten Mac nie obsługuje modelu · Gotowe odpowiedzi
+Apple Intelligence is off · Using written replies	Apple Intelligence jest wyłączone · Gotowe odpowiedzi
+Model not ready · Using written replies	Model nie jest jeszcze gotowy · Gotowe odpowiedzi
+English unavailable · Using written replies	Brak obsługi angielskiego · Gotowe odpowiedzi
+LLM unavailable · Using written replies	Model niedostępny · Gotowe odpowiedzi
+Couldn’t check Apple Intelligence	Nie udało się sprawdzić Apple Intelligence
+Using written replies	Gotowe odpowiedzi
+Learn my attacks locally (neural network)	Ucz się, jak atakuję (lokalna sieć neuronowa)
+Save predictions & weights for manual sharing	Zapisuj prognozy i wagi modelu do udostępnienia
+{} games · {} forecasts checked	Rozgrywki: {} · Sprawdzone prognozy: {}
+Open local files	Otwórz pliki lokalne
+Previous	Poprzednia
+Next	Następna
+Maps	Mapy
+{} Map	Mapy: {}
+{} Maps	Mapy: {}
+Search maps	Szukaj map
+All players	Liczba graczy
+{} players	Gracze: {}
+All sizes	Każdy rozmiar
+Size: {}	Rozmiar: {}
+Any balance	Dowolny balans
+Balanced	Zrównoważone
+Unbalanced	Niezrównoważone
+Any outposts	Posterunki
+With outposts	Z posterunkami
+No outposts	Bez posterunków
+Players	Gracze
+Size	Rozmiar
+Balance	Balans
+Fits {}+	{}+ miejsc
+Reset	Resetuj
+Custom	Własne
+Built-in	Oficjalne
+Workshop	Warsztat
+The host chooses the map	Mapę wybiera gospodarz
+No maps match these filters	Żadna mapa nie spełnia wybranych kryteriów
+Show all maps	Pokaż wszystkie mapy
+None installed yet.	Brak zainstalowanych władców.
+Get	Pobierz
+Update	Aktualizuj
+Up to date	Aktualna wersja
+{} already installed. Replace?	Już zainstalowano: {}. Zastąpić?
+Yes, replace	Tak, zastąp
+No	Nie
+Import lord (.zip)	Importuj władcę (.zip)
+Or drop a lord's .zip on the window. Imported lords join the skirmish's lords.	Możesz też przeciągnąć plik .zip do okna gry. Władca pojawi się na liście w trybie potyczki.
+No maps published yet (or offline).	Brak opublikowanych map lub połączenia z internetem.
+Open maps folder	Otwórz folder z mapami
+Maps there, or a .map dropped on the window, show in the skirmish's map list. In a LAN game the host sends its map to players who lack it.	Aby dodać mapę do potyczek, umieść ją w tym folderze lub przeciągnij plik .map do okna gry. W sieci LAN gospodarz prześle mapę graczom, którzy jej nie mają.
+{} of {} unlocked · kept in the player folder, not on Steam	Odblokowano {} z {} · Postępy są zapisywane w folderze gracza, poza Steam.
+Achievement unlocked	Odblokowano osiągnięcie
+Tutorial Complete	Ukończono samouczek
+Complete the tutorial.	Ukończ samouczek.
+Campaign 1 Complete	Ukończono kampanię 1
+Campaign 2 Complete	Ukończono kampanię 2
+Campaign 3 Complete	Ukończono kampanię 3
+Campaign 4 Complete	Ukończono kampanię 4
+Campaign 5 Complete	Ukończono kampanię 5
+Campaign 6 Complete	Ukończono kampanię 6
+Campaign 7 Complete	Ukończono kampanię 7
+Complete the first historical campaign.	Ukończ pierwszą kampanię historyczną.
+Complete the second historical campaign.	Ukończ drugą kampanię historyczną.
+Complete the third historical campaign.	Ukończ trzecią kampanię historyczną.
+Complete the fourth historical campaign.	Ukończ czwartą kampanię historyczną.
+Complete the fifth historical campaign.	Ukończ piątą kampanię historyczną.
+Complete the sixth historical campaign.	Ukończ szóstą kampanię historyczną.
+Complete the seventh historical campaign.	Ukończ siódmą kampanię historyczną.
+Crusader Trail Complete	Ukończono Szlak Krzyżowca
+Warchest Trail Complete	Ukończono Szlak Krzyżowca „Warchest”
+Extreme Trail Complete	Ukończono Szlak Krzyżowca Extreme
+Win all 50 missions of the Crusader Trail.	Wygraj wszystkie 50 misji na Szlaku Krzyżowca.
+Win all 30 missions of the Warchest Trail.	Wygraj wszystkie 30 misji na Szlaku Krzyżowca „Warchest”.
+Win all 20 missions of the Extreme Trail.	Wygraj wszystkie 20 misji na Szlaku Krzyżowca Extreme.
+Sands of Time Trail 1	Piaski czasu – szlak 1
+Sands of Time Trail 2	Piaski czasu – szlak 2
+Sands of Time Trail 3	Piaski czasu – szlak 3
+Sands of Time Trail 4	Piaski czasu – szlak 4
+Sands of Time Trail 5	Piaski czasu – szlak 5
+Sands of Time Trail 6	Piaski czasu – szlak 6
+Sands of Time Trail 7	Piaski czasu – szlak 7
+Finish Sands of Time trail 1 at Warrior rank or better, no chicken.	Ukończ szlak 1 w trybie „Piaski czasu” z rangą wojownika lub wyższą. Nie pomijaj misji.
+Finish Sands of Time trail 2 at Warrior rank or better, no chicken.	Ukończ szlak 2 w trybie „Piaski czasu” z rangą wojownika lub wyższą. Nie pomijaj misji.
+Finish Sands of Time trail 3 at Warrior rank or better, no chicken.	Ukończ szlak 3 w trybie „Piaski czasu” z rangą wojownika lub wyższą. Nie pomijaj misji.
+Finish Sands of Time trail 4 at Warrior rank or better, no chicken.	Ukończ szlak 4 w trybie „Piaski czasu” z rangą wojownika lub wyższą. Nie pomijaj misji.
+Finish Sands of Time trail 5 at Warrior rank or better, no chicken.	Ukończ szlak 5 w trybie „Piaski czasu” z rangą wojownika lub wyższą. Nie pomijaj misji.
+Finish Sands of Time trail 6 at Warrior rank or better, no chicken.	Ukończ szlak 6 w trybie „Piaski czasu” z rangą wojownika lub wyższą. Nie pomijaj misji.
+Finish Sands of Time trail 7 at Warrior rank or better, no chicken.	Ukończ szlak 7 w trybie „Piaski czasu” z rangą wojownika lub wyższą. Nie pomijaj misji.
+10,000 Kills	10 000 zabitych jednostek
+100,000 Kills	100 000 zabitych jednostek
+1,000,000 Kills	1 000 000 zabitych jednostek
+Kill 10,000 units.	Zabij 10 000 jednostek.
+Kill 100,000 units.	Zabij 100 000 jednostek.
+Kill 1,000,000 units.	Zabij 1 000 000 jednostek.
+Sands Warrior	Wojownik piasków
+Sands Champion	Pogromca piasków
+Sands Prince	Książę piasków
+Win a Sands of Time mission at Warrior rank.	Wygraj misję w trybie „Piaski czasu” i zdobądź rangę wojownika.
+Win a Sands of Time mission at Champion rank.	Wygraj misję w trybie „Piaski czasu” i zdobądź rangę pogromcy.
+Win a Sands of Time mission at Prince rank.	Wygraj misję w trybie „Piaski czasu” i zdobądź rangę księcia piasków.
+Skirmish Victory	Zwycięstwo w potyczce
+Win a skirmish game.	Wygraj potyczkę.
+Victory vs 7	Zwycięstwo nad siedmioma władcami
+Win a skirmish against 7 AI lords.	Pokonaj w potyczce siedmiu władców SI.
+Victory vs a Team of 7	Zwycięstwo nad drużyną siedmiu władców
+Win a skirmish against a team of 7 AI lords.	Wygraj potyczkę przeciwko drużynie siedmiu władców SI.
+Victory vs the New Lords	Zwycięstwo nad nowymi władcami
+Win a skirmish against a team of four or more holding all four new lords.	Pokonaj w potyczce drużynę, w której walczą wszyscy czterej nowi władcy.
+Beat Every Lord	Pokonaj każdego władcę
+Beat each of the 20 AI lords in a won skirmish.	Pokonaj w wygranych potyczkach każdego z 20 władców SI.
+Victory Without Ranged	Zwycięstwo bez strzelców
+Win a skirmish with melee troops only.	Wygraj potyczkę, używając wyłącznie jednostek walczących wręcz.
+Victory With Ranged Only	Tylko strzelcy
+Win a skirmish with ranged troops only.	Wygraj potyczkę, używając wyłącznie strzelców.
+Workshop Upload	Publikacja w Warsztacie
+Upload a map to the Steam Workshop (not available in this port).	Opublikuj mapę w Warsztacie Steam (funkcja niedostępna w tej wersji).
+Scribe Unlocked	Odblokowano skrybę
+Sign up to the newsletter (not available in this port).	Zapisz się do newslettera (funkcja niedostępna w tej wersji).
+1,000 Lions	1000 lwów
+Kill 1,000 lions.	Zabij 1000 lwów.
+Store 1,000 Food	1000 jednostek żywności
+Store 1,000 food in one game.	Zgromadź 1000 jednostek żywności w jednej rozgrywce.
+Store 1,000 Weapons	1000 sztuk broni
+Store 1,000 weapons in one game.	Zgromadź 1000 sztuk broni w jednej rozgrywce.
+Store 10,000 Wood	10 000 jednostek drewna
+Store 10,000 wood in one game.	Zgromadź 10 000 jednostek drewna w jednej rozgrywce.
+Amass Gold	Zgromadź złoto
+Hold 50,000 gold at once.	Zgromadź w skarbcu 50 000 sztuk złota.
+Population 300	300 mieszkańców
+Reach a population of 300.	Zwiększ liczbę mieszkańców do 300.
+30 Dairy Farms	30 farm mlecznych
+Place 30 dairy farms.	Zbuduj 30 farm mlecznych.
+Multiplayer (LAN)	Gra wieloosobowa (LAN)
+Host a game	Utwórz grę
+Games on your network	Gry w sieci lokalnej
+No games found yet. Ask the other player to host.	Nie znaleziono gier. Poproś drugiego gracza, aby utworzył grę.
+Searching the network...	Wyszukiwanie gier w sieci…
+Or join by address	Lub wpisz adres gry
+Join	Dołącz
+Host	Gospodarz
+Player	Gracz
+The host left the game.	Gospodarz opuścił grę.
+Different game version.	Wersje gry się różnią.
+The game is full.	Brak wolnych miejsc.
+The game is running: watch it instead.	Gra już trwa. Możesz dołączyć jako widz.
+The saved game has no free player: watch it instead.	W zapisanej grze nie ma wolnych miejsc. Możesz dołączyć jako widz.
+No such player is missing in that game.	Twoje miejsce w tej grze nie jest już dostępne.
+No pauses left (3 per game).	Wykorzystano wszystkie 3 pauzy w tej grze.
+Connection: good	Dobre połączenie
+Connection: fair	Przeciętne połączenie
+Connection: poor	Słabe połączenie
+Input delay: {} ticks	Opóźnienie poleceń (w taktach): {}
+Rules	Zasady
+Competitive Start	Start turniejowy
+Mode: {}	Tryb: {}
+Extended: Sassanid Knight	Rozszerzenie: rycerz sasanidzki
+Game Mode	Tryb gry
+The host picks the mode.	Tryb wybiera gospodarz.
+Conquest	Podbój
+Last lord standing wins, together with his allies.	Wygrywa ostatni żyjący władca wraz z sojusznikami.
+King of the Hill	Król wzgórza
+Hold the hill with soldiers to score 1 point per second while no enemies are on it. If there is a fort, hold for 20 seconds to take it. The first side to the target wins.	Zajmij wzgórze wojskiem. Dopóki nie ma tam wrogów, zdobywasz 1 pkt na sekundę. Przejęcie fortu trwa 20 sekund. Wygrywa strona, która pierwsza zdobędzie wymaganą liczbę punktów.
+Short	Krótka
+Normal	Normalna
+Long	Długa
+{} points	{} pkt
+{}: {} points ({} min on the hill)	{}: {} pkt ({} min na wzgórzu)
+The first side to {} points wins: at least {} minutes alone on the hill.	Kto pierwszy zdobędzie {} pkt, wygrywa. Trzeba utrzymać wzgórze bez wrogów przez co najmniej {} min.
+Contested!	Walka o wzgórze!
+Taking fort	Przejmowanie fortu
+Fort guards: {}	Strażnicy fortu: {}
+Unclaimed	Wzgórze niczyje
+King: {}	Król: {}
+Team {}	Drużyna {}
+You	Ty
+Side	Strona
+Hold to win	Do wygranej
+{} to win	Do wygranej: {}
+Battle over	Koniec bitwy
+Mission over	Koniec misji
+Winner	Zwycięzca
+Winners	Zwycięzcy
+Battle statistics	Statystyki bitwy
+Replay saved	Zapisano powtórkę
+Save Replay	Zapisz powtórkę
+Main Menu	Menu główne
+Keep Watching	Oglądaj dalej
+Continue	Kontynuuj
+Play Again	Zagraj ponownie
+Graphs	Wykresy
+Player {}	Gracz {}
+Gold	Złoto
+Population	Populacja
+Food	Żywność
+Troops	Wojska
+Buildings	Budynki
+Collecting data...	Zbieranie danych…
+No history available	Brak danych do wyświetlenia
+months	mies.
+Score	Wynik
+Name	Nazwa
+Time	Czas
+Not ported in the sim yet	Ta funkcja nie jest jeszcze dostępna w symulacji
+Not enough resources	Za mało zasobów
+Can't build here	Nie można tu budować
+Too many buildings	Za dużo budynków
+Flattened view on: buildings hidden	Spłaszczono krajobraz — budynki są ukryte
+Flattened view off	Przywrócono widok budynków
+Sound off	Dźwięk wyłączony
+Sound on	Dźwięk włączony
+Pause in background: on	Automatyczna pauza w tle włączona
+Pause in background: off	Automatyczna pauza w tle wyłączona
+Trackpad scroll: pans	Przewijanie na gładziku przesuwa mapę
+Trackpad scroll: zooms	Przewijanie na gładziku zmienia skalę mapy
+Replay: {}	Powtórka: {}
+Seeking...	Przewijanie…
+Play	Odtwórz
+Game menu	Menu gry
+Game	Gra
+Save game	Zapisz grę
+Load game	Wczytaj grę
+Options	Opcje
+Full screen	Pełny ekran
+Minimize	Minimalizuj
+Hide	Ukryj
+Bigger / smaller UI	Zmień skalę interfejsu
+Normal UI size	Domyślna skala interfejsu
+This sheet	Pokaż skróty
+Cmd+/ (F1 in menus)	Cmd+/ (F1 w menu)
+Ctrl+/ (F1 in menus)	Ctrl+/ (F1 w menu)
+Quit	Zakończ
+Keyboard & Trackpad	Klawiatura i gładzik
+Shortcuts	Skróty
+Trackpad & mouse	Gładzik i mysz
+Zoom	Zmiana skali
+Pinch / wheel	Zsuń/rozsuń palce · kółko
+Pan	Przesuwanie mapy
+Two-finger scroll (View menu: or zoom)	Dwa palce (menu Widok)
+Middle-drag / edges	Przeciągaj kółkiem · brzegi
+Turn the map	Obrót mapy
+Rotate two fingers	Obrót dwoma palcami
+Cancel tool	Anuluj działanie
+Right click	Prawy przycisk myszy
+Host co-op game	Utwórz grę kooperacyjną
+Play with an AI ally	Graj z sojusznikiem SI
+Swap keeps	Zamień pozycje startowe
+Choose your AI ally	Wybierz sojusznika SI
+Waiting for your partner (Multiplayer → join)	Oczekiwanie na gracza (Gra wieloosobowa → Dołącz)
+Ready: Start the mission	Rozpocznij misję
+Waiting for the host to start	Czekaj, aż gospodarz rozpocznie grę
+Play with a partner or an AI ally	Graj z drugim graczem lub sojusznikiem SI
+ (you)	 (Ty)
+{} (you)	{} (Ty)
+{} (AI ally)	{} (sojusznik SI)
+No maps found	Nie znaleziono map
+New Map	Nowa mapa
+A multiplayer map: the lobby sets the starting goods.	Mapa wieloosobowa. Zasoby początkowe wybierzesz w poczekalni.
+Watch his story	Poznaj jego historię
+Preparing his story...	Przygotowywanie opowieści…
+Version {}	Wersja {}
+Loading…	Wczytywanie…
+The game's coat of arms pictures (Assets/GUI/Avatars) are missing.	Brakuje grafik herbów w folderze Assets/GUI/Avatars.
+Sassanid Stable	Stajnia sasanidzka
+You need a barracks to train Sassanid Knights.	Aby szkolić rycerzy sasanidzkich, musisz zbudować koszary.
+Sassanid Knight: a lancer, lighter than a knight. After riding 6 tiles in one order its first blow strikes twice as hard. Strong against archers and horse archers, weak against pikemen.	Rycerz sasanidzki to kopijnik lżej uzbrojony od zwykłego rycerza. Jeśli na jeden rozkaz przejedzie 6 pól, pierwszy cios zada podwójne obrażenia. Dobrze radzi sobie z łucznikami pieszymi i konnymi, ale jest słaby przeciwko pikinierom.
+Sassanid Stable: breeds horses like a stables and trains Sassanid Knights (60 gold, a pike, metal armour and a horse; needs a barracks).	W stajni sasanidzkiej hodujesz konie i szkolisz rycerzy sasanidzkich. Do szkolenia potrzebujesz koszar, a na każdego rycerza — 60 sztuk złota, piki, stalowej zbroi i konia.
+Sassanid Knight	Rycerz sasanidzki

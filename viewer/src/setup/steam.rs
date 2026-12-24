@@ -10,9 +10,18 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 pub const APP: &str = "3024040";
 /// Build 24816905 (V2.8.2, 2026-10-17): the build extract/data/crusaderde.delta was made from.
 pub const DEPOTS: [(&str, &str); 2] = [("3024041", "5418660808748515994"), ("3024042", "8845825763831995554")];
-/// The German language depot (German `Assets/Text/crusader.txt` + `Assets/GUI/Speech`), V2.8.2: used instead of the
-/// English 3024042 when the app's language is German.
+/// Text and voice depots from the same build. English speech lives in the shared depot.
 pub const GERMAN: (&str, &str) = ("3024043", "2394700362195335195");
+pub const POLISH: (&str, &str) = ("3024047", "739154483750127226");
+
+pub fn language_depot(locale: &str) -> Option<(&'static str, &'static str)> {
+    match locale {
+        "enUS" => Some(DEPOTS[1]),
+        "deDE" => Some(GERMAN),
+        "plPL" => Some(POLISH),
+        _ => None,
+    }
+}
 pub const STORE: &str = "https://store.steampowered.com/app/3024040/";
 
 #[derive(Debug, PartialEq)]
@@ -50,12 +59,6 @@ impl Fail {
     }
 }
 
-/// The depots for `language` (Steam language name): German swaps the English depot for the German one (which holds
-/// the German text and speech); every other language keeps the shared + English depots.
-fn deps(language: &str) -> Vec<(&'static str, &'static str)> {
-    if language.eq_ignore_ascii_case("german") { vec![DEPOTS[0], GERMAN] } else { DEPOTS.to_vec() }
-}
-
 pub enum Login { Qr, Password(String) }
 
 pub struct Download { child: Child, stdin: Option<ChildStdin>, pub rx: Receiver<Ev> }
@@ -69,13 +72,9 @@ pub fn tool() -> PathBuf {
 }
 
 impl Download {
-    /// `pinned`: the build we support (`DEPOTS`' manifests); false = Steam's current one. `language`: the Steam
-    /// language name (`lang::steam`): German swaps the English depot 3024042 for the German 3024043, which holds the
-    /// German `Assets/Text/crusader.txt` and the German speech (`Assets/GUI/Speech`); the shared depot carries the
-    /// English speech. Other languages keep the English depot (their texts just aren't downloaded).
-    pub fn start(dir: &Path, filelist: &Path, login: Login, pinned: bool, language: &str) -> std::io::Result<Download> {
+    /// Full installs request both base depots. Language downloads request one depot in a separate directory.
+    pub fn start(dir: &Path, filelist: &Path, login: Login, pinned: bool, deps: &[(&str, &str)]) -> std::io::Result<Download> {
         std::fs::create_dir_all(dir)?;
-        let deps = deps(language);
         let mut c = Command::new(tool());
         c.args(["-app", APP, "-os", "windows", "-osarch", "64", "-max-downloads", "8", "-depot"]).args(deps.iter().map(|d| d.0));
         if pinned { c.arg("-manifest").args(deps.iter().map(|d| d.1)); }
@@ -176,10 +175,13 @@ fn classify(lines: &[String]) -> Result<(), Fail> {
 }
 
 #[test]
-fn german_swaps_the_english_depot() {
-    assert_eq!(deps("english"), vec![("3024041", "5418660808748515994"), ("3024042", "8845825763831995554")]);
-    assert_eq!(deps("german"), vec![("3024041", "5418660808748515994"), ("3024043", "2394700362195335195")]);
-    assert_eq!(deps("GERMAN"), deps("german"));
+fn language_depots() {
+    assert_eq!(DEPOTS.map(|d| d.0), ["3024041", "3024042"]);
+    for code in crate::lang::OURS { assert!(language_depot(code).is_some(), "{code}"); }
+    assert_eq!(language_depot("enUS"), Some(DEPOTS[1]));
+    assert_eq!(language_depot("deDE"), Some(("3024043", "2394700362195335195")));
+    assert_eq!(language_depot("plPL"), Some(("3024047", "739154483750127226")));
+    assert_eq!(language_depot("../plPL"), None);
 }
 
 #[test]
@@ -193,6 +195,11 @@ fn parses_depotdownloader_output() {
     }
     assert_eq!(ev, vec![Ev::Qr(vec![vec![false, false], vec![false, true]]),
         Ev::LoggedIn, Ev::Progress(1, 0.0), Ev::Progress(1, 0.125), Ev::Progress(1, 1.0)]);
+    assert_eq!(p.line("Downloading depot 3024042"), vec![Ev::Progress(2, 0.0)]);
+    let mut pack = Parser::default();
+    assert_eq!(pack.line("Downloading depot 3024047"), vec![Ev::Progress(1, 0.0)]);
+    assert_eq!(pack.line("100.00% Assets/Text/crusader.txt"), vec![Ev::Progress(1, 1.0)]);
+    assert_eq!(classify(&["Total downloaded: 5 bytes (5 bytes uncompressed) from 1 depot".into()]), Ok(()));
     assert_eq!(prompt("Enter account password for \"bob\": "), Some(Ev::Password));
     assert_eq!(prompt("STEAM GUARD! Please enter your 2-factor auth code from your authenticator app: "), Some(Ev::TwoFactor));
     assert_eq!(classify(&["Depot 3024041 is not available from this account.".into()]), Err(Fail::NotOwned));

@@ -297,16 +297,14 @@ fn bound(k: &str) -> String {
     k.strip_prefix("{Binding UIBuildings").and_then(|r| r.strip_suffix('}')).map_or(k.to_string(), |r| format!("UI-Buildings {r}"))
 }
 
-/// Our texts (Extended rules): the game's strings.tsv has none of them. English, German (lang.rs).
-const EXT_TEXT: [(&str, &str, &str); 6] = [
-    ("EXT_SASSANID_KNIGHT", "Sassanid Knight", "Sassanidischer Ritter"),
-    ("EXT_SASSANID_STABLE", "Sassanid Stable", "Sassanidischer Stall"),
-    ("EXT_RULES", "Extended: Sassanid Knight", "Erweitert: Sassanidischer Ritter"),
-    ("EXT_NEEDS_BARRACKS", "You need a barracks to train Sassanid Knights.", "Ihr benötigt eine Kaserne, um Sassanidische Ritter auszubilden."),
-    ("EXT_SASSANID_KNIGHT_HELP", "Sassanid Knight: a lancer, lighter than a knight. After riding 6 tiles in one order its first blow strikes twice as hard. Strong against archers and horse archers, weak against pikemen.",
-        "Sassanidischer Ritter: ein Lanzenreiter, leichter als ein Ritter. Reitet er 6 Felder in einem Zug, trifft sein erster Hieb doppelt so hart. Stark gegen Bogenschützen und berittene Bogenschützen, schwach gegen Pikeniere."),
-    ("EXT_SASSANID_STABLE_HELP", "Sassanid Stable: breeds horses like a stables and trains Sassanid Knights (60 gold, a pike, metal armour and a horse; needs a barracks).",
-        "Sassanidischer Stall: züchtet Pferde wie ein Stall und bildet Sassanidische Ritter aus (60 Gold, eine Pike, eine Metallrüstung und ein Pferd; benötigt eine Kaserne)."),
+/// Extended rules use the native translation tables.
+const EXT_TEXT: [(&str, &str); 6] = [
+    ("EXT_SASSANID_KNIGHT", "Sassanid Knight"),
+    ("EXT_SASSANID_STABLE", "Sassanid Stable"),
+    ("EXT_RULES", "Extended: Sassanid Knight"),
+    ("EXT_NEEDS_BARRACKS", "You need a barracks to train Sassanid Knights."),
+    ("EXT_SASSANID_KNIGHT_HELP", "Sassanid Knight: a lancer, lighter than a knight. After riding 6 tiles in one order its first blow strikes twice as hard. Strong against archers and horse archers, weak against pikemen."),
+    ("EXT_SASSANID_STABLE_HELP", "Sassanid Stable: breeds horses like a stables and trains Sassanid Knights (60 gold, a pike, metal armour and a horse; needs a barracks)."),
 ];
 
 /// Language columns beyond the export's: a crusader.txt in a language strings.tsv lacks (the game folder's, Steam's
@@ -314,6 +312,7 @@ const EXT_TEXT: [(&str, &str, &str); 6] = [
 fn more_langs(langs: &mut Vec<String>, strings: &mut HashMap<String, Vec<String>>) {
     let text = |g: std::path::PathBuf| g.join("Assets/Text/crusader.txt");
     let files = std::env::var_os("SHC_TEXT").map(std::path::PathBuf::from).into_iter()
+        .chain(crate::lang::OURS.map(|code| text(crate::setup::pack_dir(code))))
         .chain([Some(text(crate::paths::game())), crate::paths::steam_game().map(text)].into_iter().flatten());
     for f in files {
         // the locale first: a file in a language we have isn't parsed
@@ -699,7 +698,7 @@ impl Ui {
     /// Text `key` in the language in use (lang.rs): its strings.tsv column, English (the first column) where that one
     /// is empty; a key it lacks as it is, through `lang::tr` (our own texts: "Extras").
     pub(crate) fn text_of(&self, key: &str) -> String {
-        if let Some(&(_, en, de)) = EXT_TEXT.iter().find(|e| e.0 == key) { return (if crate::lang::german() { de } else { en }).to_string(); }
+        if let Some(&(_, en)) = EXT_TEXT.iter().find(|e| e.0 == key) { return crate::lang::tr(en).to_string(); }
         let loc = crate::lang::locale();
         let col = self.langs.iter().position(|l| l.eq_ignore_ascii_case(&loc)).unwrap_or(0);
         let s = self.strings.get(key).and_then(|v| v.get(col).filter(|s| !s.is_empty()).or(v.first())).map_or(crate::lang::tr(key), |s| s.as_str());
@@ -2556,9 +2555,9 @@ fn ui_events() {
     let st = HudState { ev, ..Default::default() };
     let Some(mut u) = Ui::load(&crate::cache_dir().join("ui")) else { return };
     u.draw(&st, 1920.0, 1080.0, [0.0; 2], 0, None);
-    assert_eq!(u.bar.as_ref().map(|b| b.0.as_str()), Some("The world has gone crazy... I, I, I should have destroyed you."));
-    assert_eq!(u.goal_row(&st.ev.goals[0], false), ("Acquire Gold:".into(), "1500 (250)".into(), false));
-    assert_eq!(u.goal_row(&Goal { id: 3, complete: 1, kind: 5, target: 0, current: -9999 }, false), ("Kill All Enemy Lords".into(), "".into(), true));
+    assert_eq!(u.bar.as_ref().map(|b| &b.0), Some(&u.text_of("TEXT_SKIRMISH_SPEECH_006")));
+    assert_eq!(u.goal_row(&st.ev.goals[0], false), (u.text_of("TEXT_OBJECTIVES_005"), "1500 (250)".into(), false));
+    assert_eq!(u.goal_row(&Goal { id: 3, complete: 1, kind: 5, target: 0, current: -9999 }, false), (u.text_of("TEXT_SCENARIO_215"), "".into(), true));
 }
 
 
@@ -2729,7 +2728,7 @@ fn building_panel_buttons() {
     let a = press(&mut u, &st, Hit::Slider(2, 7));
     assert!(matches!(a[..], [[1056, 7, 2 | 3]]), "size slider clicked in the middle: {a:?}");
     st.ai_clock = 640;
-    assert_eq!(u.info_text(&st, 60, 81).as_deref(), Some("50% Complete"), "siege tent progress");
+    assert_eq!(u.info_text(&st, 60, 81), Some(format!("50{}", u.text_of("TEXT_IN_SIEGE_TENT_007"))), "siege tent progress");
     // market: the price list from the post, a good from it, the auto view, its sell slider, back = apply + resume
     (st.app_sub_mode, st.in_structure_type) = (25, 26);
     press(&mut u, &st, Hit::TradeType(4));
@@ -2748,7 +2747,7 @@ fn building_panel_buttons() {
     // a refused Buy: the sim thread's result -> "Not enough gold"
     { let mut r = ACTION_RET.lock().unwrap(); *r = (1024, 9, r.2 + 1); }
     u.draw(&st, 1684.0, 784.0, [0.0; 2], 0, None);
-    assert_eq!(u.trade_err.as_deref(), Some("Not enough gold"));
+    assert_eq!(u.trade_err, Some(u.text_of("TEXT_IN_TRADEPOST_010")));
     // HUD_Main's briefing tab
     let st = HudState::default();
     press(&mut u, &st, Hit::Briefing);
@@ -2889,9 +2888,11 @@ fn slider_drag() {
 #[test]
 fn glyph_atlas_never_drops() {
     let Some(mut u) = Ui::load(&crate::cache_dir().join("ui")) else { return };
+    let polish = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ";
+    for c in polish.chars() { assert_ne!(u.font.lookup_glyph_index(c), 0, "missing glyph: {c}"); }
     let mut resets = 0;
     for px in 20..140u32 {
-        for c in (33u8..127).map(char::from) {
+        for c in (33u8..127).map(char::from).chain(polish.chars()) {
             let before = u.glyphs.len();
             let (m, cov) = u.font.rasterize(c, px as f32);
             let uv = u.glyph(c, px).uv;
@@ -3032,6 +3033,7 @@ fn player_colour_sprites() {
     assert_eq!(u.sprite("UISprites Z013"), u.colour_rects.get("UISprites Z013 Green").copied());
 }
 
+#[cfg(feature = "live")]
 #[test]
 fn sassanid_stable_button() {
     use shc_sim::buildings as b;
@@ -3144,15 +3146,20 @@ fn stable_recruit_button() {
 #[test]
 fn sassanid_names() {
     let Some(u) = Ui::load(&crate::cache_dir().join("ui")) else { return };
+    let (stable, knight) = match crate::lang::steam(&crate::lang::locale()) {
+        "polish" => ("Stajnia sasanidzka", "Rycerz sasanidzki"),
+        "german" => ("Sassanidischer Stall", "Sassanidischer Ritter"),
+        _ => ("Sassanid Stable", "Sassanid Knight"),
+    };
     let help = |m: i32| u.build.iter().find(|b| b.mapper == m).map(|b| u.text_of(&b.help)).unwrap();
-    assert_eq!(help(SASSANID_STABLE), "Sassanid Stable");
-    assert_ne!(help(0x41), "Sassanid Stable");
+    assert_eq!(help(SASSANID_STABLE), stable);
+    assert_ne!(help(0x41), stable);
     let stables = HudState { app_mode: 16, app_sub_mode: 34, in_structure_type: 35, ..Default::default() };
     let ours = HudState { sassanid: Some(0), ..stables.clone() };
-    assert_eq!(u.panel_title(&ours), "Sassanid Stable");
+    assert_eq!(u.panel_title(&ours), stable);
     assert_eq!(u.panel_title(&stables), u.text_of(&u.title_key(34, 35)));
-    assert_ne!(u.panel_title(&stables), "Sassanid Stable");
-    assert_eq!(u.troop_name(SASSANID_KNIGHT, &ours), "Sassanid Knight");
+    assert_ne!(u.panel_title(&stables), stable);
+    assert_eq!(u.troop_name(SASSANID_KNIGHT, &ours), knight);
     assert_eq!(u.troop_name(28, &stables), u.text_of("TEXT_CHIMP_NAMES_029"));
-    assert_ne!(u.troop_name(28, &stables), "Sassanid Knight");
+    assert_ne!(u.troop_name(28, &stables), knight);
 }

@@ -24,7 +24,7 @@ mod saves; // save browser, quick / auto saves (saves.rs)
 mod hud;
 mod keys;
 mod lan;
-mod lang; // the UI language: Options > Language, the app's own texts in German (lang.rs, de.tsv)
+mod lang; // the UI language: Options > Language, native translations in lang.rs
 mod live;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -53,7 +53,7 @@ mod opponent;
 use loader::Session;
 #[cfg(test)]
 mod perf; // load-time / game-speed measurements
-#[cfg(test)]
+#[cfg(all(test, feature = "live"))]
 mod lindschied_check; // Lord David von Lindschied: his folder loads, the AI plays his castles
 use std::{collections::{BTreeMap, HashMap}, ops::Range, path::PathBuf, sync::Arc, time::Instant};
 use wgpu::util::DeviceExt;

@@ -50,8 +50,9 @@ fn ensure_exports(d: &Dirs) {
     if cfg!(target_os = "ios") { return; }
     // the main menu's "New game files available — Download" (start_update): the setup window in update mode, then the game
     #[cfg(target_os = "macos")]
-    if std::env::var_os("SHC_SETUP_UPDATE").is_some() {
-        if let Some(u) = update_todo() { if !window::run(d, Some(&u)) { std::process::exit(0); } }
+    if let Ok(request) = std::env::var("SHC_SETUP_UPDATE") {
+        let todo = if request == "1" { update_todo() } else { Update::language(&request) };
+        if let Some(u) = todo { if !window::run(d, Some(&u)) { std::process::exit(0); } }
         restart("SHC_SETUP_UPDATE", None);
     }
     #[cfg(target_os = "macos")]
@@ -110,6 +111,50 @@ pub struct Update {
     pub bytes: u64,
     /// The download is an older pinned build: everything is refreshed (DepotDownloader fetches only what changed).
     pub new_build: bool,
+    pub locale: Option<&'static str>,
+}
+
+impl Update {
+    fn language(request: &str) -> Option<Self> {
+        let locale = crate::lang::OURS.into_iter().find(|code| code.eq_ignore_ascii_case(request))?;
+        Some(Self { files: Vec::new(), bytes: 0, new_build: false, locale: Some(locale) })
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+const LANGUAGE_FILES: &str = "Assets/Text/crusader.txt\nregex:^Stronghold Crusader Definitive Edition_Data/Assets/GUI/Speech/\n";
+
+/// Keep each pack separate from the base installation, including imported Steam folders.
+pub fn pack_dir(locale: &str) -> PathBuf {
+    paths::app_data().join("Languages").join(locale)
+}
+
+/// Only use voice files paired with the requested translation.
+pub fn speech_in(game: &Path, locale: &str) -> Option<PathBuf> {
+    use std::io::BufRead;
+    let speech = game.join(shc_extract::GAME_DATA).join("Assets/GUI/Speech");
+    let mut lines = std::fs::read_dir(speech.join("Scribe")).ok()?.flatten();
+    if !lines.any(|f| f.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))) {
+        return None;
+    }
+    let text = std::fs::File::open(game.join("Assets/Text/crusader.txt")).ok()?;
+    let language = std::io::BufReader::new(text).lines().next()?.ok()?;
+    language.trim().eq_ignore_ascii_case(locale).then_some(speech)
+}
+
+/// Only publish a completed download. Cancelled downloads stay in the staging folder for a retry.
+fn install_pack(staging: &Path, destination: &Path, code: &str) -> Result<(), String> {
+    let texts = shc_extract::ui::texts(&staging.join("Assets/Text/crusader.txt"));
+    let valid = texts.is_ok_and(|(lang, rows)| lang == code && !rows.is_empty());
+    if !valid || (code != "enUS" && speech_in(staging, code).is_none()) {
+        return Err("Steam did not download the expected language files. Try again.".into());
+    }
+    std::fs::rename(staging, destination).map_err(|e| format!("Could not install the language files: {e}"))
+}
+
+pub fn start_language() {
+    #[cfg(target_os = "macos")]
+    restart("SHC_SETUP_UPDATE", Some(&crate::lang::locale()));
 }
 
 /// None when the game comes from elsewhere (CrossOver, a chosen folder, SHC_GAME: those have every file) or is complete.
@@ -119,7 +164,7 @@ pub fn update_todo() -> Option<Update> {
     // ponytail: no marker = downloaded by a release before markers existed; their DEPOTS are today's
     let build = std::fs::read_to_string(build_file()).map(|s| s.trim().to_string()).unwrap_or_else(|_| pinned_build());
     let (pinned, latest) = (build == pinned_build(), build == "latest");
-    let mut u = Update { files: vec![], bytes: 0, new_build: !pinned && !latest };
+    let mut u = Update { files: vec![], bytes: 0, locale: None, new_build: !pinned && !latest };
     for (size, path) in INDEX.lines().filter_map(|l| l.split_once(' ')).filter_map(|(n, p)| Some((n.parse::<u64>().ok()?, p))) {
         // sizes only hold for the pinned build; a "latest" copy only needs the file to be there
         let have = std::fs::metadata(g.join(path)).is_ok_and(|m| latest || m.len() == size);
@@ -264,6 +309,13 @@ fn sim_data_after_first_export_and_restart() {
 
 #[test]
 fn update_filelist() {
+    let mut lines = LANGUAGE_FILES.lines();
+    assert_eq!(lines.next(), Some("Assets/Text/crusader.txt"));
+    let speech = regex::Regex::new(lines.next().unwrap().strip_prefix("regex:").unwrap()).unwrap();
+    let gui = format!("{}/Assets/GUI", shc_extract::GAME_DATA);
+    assert!(speech.is_match(&format!("{gui}/Speech/Scribe/sample.wav")));
+    assert!(!speech.is_match(&format!("{gui}/EnglishSpeech/Scribe/sample.wav")));
+    assert!(lines.next().is_none());
     assert_eq!(filelist(&["A b/c(1).webm".into(), "x".into()]), "regex:^A b/c\\(1\\)\\.webm$\nregex:^x$\n");
     let r = INDEX.lines().next().unwrap();
     assert!(r.split_once(' ').is_some_and(|(n, p)| n.parse::<u64>().is_ok() && !p.is_empty()), "{r}");
@@ -301,4 +353,33 @@ fn bmp_layout() {
     let b = bmp(3, 2, |x, y| [x as u8, y as u8, 7]);
     assert_eq!(b.len(), 54 + 12 * 2);
     assert_eq!(&b[54..57], &[7, 1, 0]); // first stored row = bottom row (y 1), BGR
+}
+
+#[test]
+fn language_pack_install() {
+    let request = Update::language("plPL").unwrap();
+    assert_eq!(request.locale, Some("plPL"));
+    assert_eq!(Update::language("DEde").unwrap().locale, Some("deDE"));
+    assert!(Update::language("../plPL").is_none());
+    let root = std::env::temp_dir().join(format!("shc-pack-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let staging = root.join("plPL.partial");
+    let dest = root.join("plPL");
+    let text = staging.join("Assets/Text/crusader.txt");
+    std::fs::create_dir_all(text.parent().unwrap()).unwrap();
+    std::fs::write(&text, "plPL\r\n>>TEXTSTART\r\n>>1\r\nPróba\r\n").unwrap();
+    assert!(install_pack(&staging, &dest, "plPL").is_err());
+    assert!(!dest.exists() && text.is_file()); // retry uses the same staging folder
+    let voices = staging.join(shc_extract::GAME_DATA).join("Assets/GUI/Speech/Scribe");
+    std::fs::create_dir_all(&voices).unwrap();
+    std::fs::write(voices.join("sample.wav"), []).unwrap();
+    assert!(install_pack(&staging, &dest, "deDE").is_err());
+    install_pack(&staging, &dest, "plPL").unwrap();
+    assert!(!staging.exists());
+    assert!(speech_in(&dest, "plPL").is_some());
+    // An interrupted second download must leave the working pack intact.
+    assert!(install_pack(&staging, &dest, "plPL").is_err());
+    assert!(speech_in(&dest, "plPL").is_some());
+    assert!(speech_in(&dest, "deDE").is_none());
+    std::fs::remove_dir_all(root).unwrap();
 }

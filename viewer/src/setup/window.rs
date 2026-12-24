@@ -269,12 +269,23 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
         else { ("Strong Hold: First-Time Setup", "Definitive Edition, on your Mac. First-time setup.") });
     let gold = rgb(0.86, 0.71, 0.38);
     let red = rgb(0.90, 0.38, 0.30);
-    let dl_dir = crate::paths::downloaded();
+    let locale = update.and_then(|u| u.locale);
+    let pack = locale.map(super::pack_dir);
+    let dl_dir = pack.as_ref().map(|p| p.with_extension("partial")).unwrap_or_else(crate::paths::downloaded);
+    let language_depot = locale.and_then(steam::language_depot);
+    let deps = language_depot.as_ref().map_or(&steam::DEPOTS[..], std::slice::from_ref);
+    let parts = deps.len();
     let _ = std::fs::create_dir_all(crate::paths::app_data());
     let mut filelist = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/steam_files.txt"))).filter(|p| p.exists())
         .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/steam_files.txt")));
     // update: only the missing files; a new pinned build refreshes all (DepotDownloader skips what's unchanged)
-    if let Some(u) = update.filter(|u| !u.new_build) {
+    if locale.is_some() {
+        filelist = dl_dir.with_extension("txt");
+        if let Err(e) = std::fs::create_dir_all(filelist.parent().unwrap()).and_then(|_| std::fs::write(&filelist, super::LANGUAGE_FILES)) {
+            eprintln!("setup: cannot prepare language download: {e}");
+            return false;
+        }
+    } else if let Some(u) = update.filter(|u| !u.new_build) {
         let f = crate::paths::app_data().join("steam_update_files.txt");
         if std::fs::write(&f, super::filelist(&u.files)).is_ok() { filelist = f; }
     }
@@ -322,7 +333,7 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
             st
         };
         let start_dl = |login: steam::Login, pinned: bool| -> Result<steam::Download, String> {
-            steam::Download::start(&dl_dir, &filelist, login, pinned, crate::lang::steam(&crate::lang::locale())).map_err(|e| format!("Couldn't start Valve's DepotDownloader ({}): {e}", steam::tool().display()))
+            steam::Download::start(&dl_dir, &filelist, login, pinned, deps).map_err(|e| format!("Couldn't start Valve's DepotDownloader ({}): {e}", steam::tool().display()))
         };
 
         if let Some(&b) = auto.last() { if !dirty && unsafe { !ui.buttons[b].isHidden() } { auto.pop(); CLICKS.lock().unwrap().push(b as isize); } }
@@ -397,7 +408,19 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
                     let ok = dl.as_mut().is_some_and(|x| x.wait_ok());
                     dl = None;
                     match r {
-                        Ok(()) if ok && update.is_some() => { super::mark_build(pinned); ui.win.orderOut(None); return true; }
+                        Ok(()) if ok && update.is_some() => {
+                            if let (Some(code), Some(dest)) = (locale, &pack) {
+                                if let Err(e) = super::install_pack(&dl_dir, dest, code) {
+                                    error = e;
+                                    stage = Stage::Failed;
+                                    continue;
+                                }
+                            } else {
+                                super::mark_build(pinned);
+                            }
+                            ui.win.orderOut(None);
+                            return true;
+                        }
                         Ok(()) if ok && super::is_game(&dl_dir) => { super::mark_build(pinned); found = Some(dl_dir.clone()); extract = Some(start_extract(dl_dir.clone())); stage = Stage::Extract; }
                         Err(steam::Fail::ManifestGone) if pinned => {
                             // the supported build is gone from Steam: try the current one (the export checks the DLL)
@@ -433,7 +456,7 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
         if stage == Stage::Download {
             unsafe { ui.bar.setDoubleValue(depot.1 as f64); }
             let what = if update.is_some() { "the new game files" } else { "your game" };
-            Ui::text(&ui.status, &format!("Downloading {what} from Steam (part {} of 2)…  {:.0} %", depot.0.min(2), depot.1 * 100.0));
+            Ui::text(&ui.status, &format!("Downloading {what} from Steam (part {} of {parts})…  {:.0} %", depot.0.min(parts), depot.1 * 100.0));
         }
 
         if !dirty { continue; }
@@ -446,7 +469,9 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
             Stage::Check if update.is_some() => {
                 let need = update.map_or(0, |u| u.bytes) + 1_000_000_000; // + the new videos' export
                 let space_ok = checks.free.map(|f| f >= need);
-                Ui::text(&ui.body, &if update.is_some_and(|u| u.new_build) {
+                Ui::text(&ui.body, &if let Some(code) = locale {
+                    format!("Download the {} language files from Steam. Your existing game files will be kept.", crate::lang::name(code))
+                } else if update.is_some_and(|u| u.new_build) {
                     "This version of Strong Hold uses a newer version of the game. Setup updates your downloaded copy from Steam with your account; only what changed is downloaded.".to_string()
                 } else {
                     format!("This version of Strong Hold uses more of the game's files: videos and pictures, {mb} MB. Setup downloads only those from Steam with your account, then the game goes on.")
@@ -457,7 +482,8 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
                 Ui::text(&ui.checks[3], "");
                 let ok = space_ok != Some(false) && checks.online == Some(true);
                 ui.buttons(if ok { &[DOWNLOAD, CANCEL] } else { &[RECHECK, CANCEL] });
-                Ui::text(&ui.note, "Cancel plays on without them: the game works as before, and the main menu offers them again.");
+                Ui::text(&ui.note, if locale.is_some() { "Cancel to return to the game. You can try again in Player Settings." }
+                    else { "Cancel plays on without them: the game works as before, and the main menu offers them again." });
                 ui.show(true, false, 0, false);
             }
             Stage::Check => {
@@ -497,6 +523,7 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
             }
             Stage::Download => {
                 Ui::text(&ui.body, &match update {
+                    Some(_) if locale.is_some() => "Downloading language files from Steam…".into(),
                     Some(u) if !u.new_build => format!("Signed in. Downloading the new game files ({mb} MB). If this stops, Try Again continues where it left off."),
                     Some(_) => "Signed in. Updating your copy of the game. If this stops, Try Again continues where it left off.".into(),
                     None => "Signed in. Downloading the game's files (about 5.7 GB). You can keep using your Mac; if this stops, Try Again continues where it left off.".into(),

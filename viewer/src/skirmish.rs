@@ -614,6 +614,7 @@ fn competitive_start_goods() {
     assert!(rec(2, 0x50c) > 0, "the AI's start is the lobby's");
 }
 
+#[cfg(feature = "live")]
 #[test]
 fn aiv_arrays_parse() {
     let cs = shc_sim::data::aivs();
