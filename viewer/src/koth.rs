@@ -488,9 +488,13 @@ mod sim {
         assert!(reinforcements(1, 0, 12, true) > 0, "an opponent can win soon");
     }
 
-    /// Keep a quarter of the defenders at home (one in an emergency unless other guards cover it). Take mustering field troops
-    /// first, then the nearest defenders. Bring bows but leave room for infantry to press into the circle.
-    fn wave(m: &Mem, centre: (i32, i32), mut home: Vec<i32>, field: usize, count: usize, urgent: bool, guarded: bool) -> [Vec<i32>; 2] {
+    fn can_climb(m: &Mem, i: i32) -> bool {
+        m.i32(0x1803204e0 + m.i16(rec(i) + 0x6e6) as u64 * 4) != 0
+    }
+
+    /// Keep a quarter of the defenders at home (one in an emergency unless other guards cover it).
+    /// Take mustering field troops first, then the nearest defenders.
+    fn wave(m: &Mem, centre: (i32, i32), mut home: Vec<i32>, field: usize, count: usize, urgent: bool, guarded: bool) -> [Vec<i32>; 3] {
         let defender = |i| matches!(m.i16(rec(i) + 0xa82), 1 | 4);
         let defenders = home.iter().filter(|&&i| defender(i)).count();
         let reserve = if urgent { usize::from(!guarded) } else { ((defenders + field) / 4).clamp(2, 6) };
@@ -500,7 +504,10 @@ mod sim {
         let (mut shoot, mut rest): (Vec<i32>, Vec<i32>) = home.into_iter().partition(|&i| shooter(m, i));
         shoot.truncate((count * 2 / 3).max(count.saturating_sub(rest.len())));
         rest.truncate(count - shoot.len());
-        [shoot, rest]
+        // A rider leading infantry stops at the foot of the stairs. Give the
+        // riders their own point in the circle so the foot soldiers can climb.
+        let (foot, riders) = rest.into_iter().partition(|&i| can_climb(m, i));
+        [shoot, foot, riders]
     }
 
     #[derive(Default)]
@@ -606,6 +613,7 @@ mod sim {
             let deadline = 60.max(distance * 2 / 3 + 20);
             let vacant = h.holder == 0 && tick - h.since >= 2 * WAVE;
             let urgent = vacant || finish || men.iter().any(|&(_, s, _)| s != me && s != GUARDS && h.target - h.score[s as usize] <= deadline);
+            let defended = opposed && men.iter().any(|&(_, s, top)| s != me && top);
             let send = (opposed || finish || tick % WAVE == 0) && m.i32(pr + 0x38f0) < 1;
             // Use the same reachability check for dispatch and for the actual move, cached per region pair.
             let mut routes = BTreeMap::new();
@@ -615,8 +623,16 @@ mod sim {
             };
             if send {
                 let road = &mut marching[me as usize];
-                let count = reinforcements(men.len() - allies, allies, *road, urgent);
+                let count = reinforcements(men.len() - allies, allies, *road, urgent || defended);
                 let field = force.iter().map(|f| f.1.len()).sum::<usize>();
+                if defended && count > 0 {
+                    // The castle's escort stays home. Keep two guards with
+                    // the workers and two on the moat, even on a last push.
+                    for reserve in [&mut patrol, &mut diggers] {
+                        reserve.sort_by_key(|&i| (dist(pos(m, i), centre), i));
+                        home.extend(reserve.drain(..reserve.len().saturating_sub(2)));
+                    }
+                }
                 home.retain(|&i| count > 0 && spots.keys().any(|&to| reaches(m, i, to)));
                 if tick >= 2 * WAVE && count > 0 && field + home.len() <= 3 && diggers.len() > 2 {
                     diggers.sort_by_key(|&i| (dist(pos(m, i), centre), i));
@@ -662,8 +678,8 @@ mod sim {
                 let (lx, ly) = pos(m, leader);
                 // Commit to the stairs before entering bow range. Without anyone in the circle even
                 // the first archers need to press in to interrupt the enemy's clock.
-                let can_climb = us.iter().any(|&i| m.i32(0x1803204e0 + m.i16(rec(i) + 0x6e6) as u64 * 4) != 0);
-                if opposed && roof_fight && can_climb && (!shooters || allies == 0) && dist((lx, ly), centre) < 38 * 38 {
+                let can_climb = us.iter().any(|&i| can_climb(m, i));
+                if opposed && roof_fight && can_climb && (!shooters || (!assault && allies == 0)) && dist((lx, ly), centre) < 38 * 38 {
                     order(m, g, 6, h.x, h.y, 1000);
                     continue;
                 }
@@ -1194,6 +1210,31 @@ pub mod tests {
         let team = sides(l.mem_ref());
         assert_eq!(fort(l.mem_ref(), &h).map(|f| f.1), Some(2), "{:?}", l.hill);
         assert!(hill(&l).score[team[2] as usize] > TAKE && hill(&l).score[team[1] as usize] < 120);
+    }
+
+    /// The Rat used to lose this game without ever interrupting the clock.
+    /// No troops are spawned for him; he needs his barracks and market.
+    #[test]
+    fn rat_recruits_and_wins_back_the_tower() {
+        let Some(mut l) = game_against(180, 0) else { return };
+        let h = hill(&l);
+        let mine = spawn(l.mem(), &Hill { x: h.x - 5, ..h.clone() }, 1, 22, 8);
+        second(&mut l);
+        for g in guards(l.mem_ref(), &h) { units::helpers::apply_hit(l.mem(), mine[0], g, 10_000_000); }
+        let rat = sides(l.mem_ref())[2];
+        let mut recruited = false;
+        for sec in 2..=450 {
+            second(&mut l);
+            let m = l.mem_ref();
+            if sec == 30 { assert_eq!(on_tower(m, &h, &mine), 8); }
+            recruited |= (1..m.i32(units::OBJ)).any(|i| {
+                let r = units::u(i);
+                m.i16(r + 0x8c) == 2 && m.i16(r + 0x96) == 2 && m.i16(r + 0x8e) == 26
+            });
+            if hill(&l).winner != 0 { break; }
+        }
+        assert!(recruited);
+        assert_eq!((hill(&l).owner, hill(&l).winner), (2, rat));
     }
 
     /// A scripted game: the engine's King of the Hill is on (the flag, slot 8 as the hill player, every score at the

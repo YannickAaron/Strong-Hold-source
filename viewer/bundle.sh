@@ -13,7 +13,7 @@ IOS=0; [ "${1:-}" = "--ios-builder" ] && { IOS=1; shift; }
 OUT="${1:-$HOME/Applications}"
 NAME="Strong Hold"; ID=local.shc.rust
 [ $IOS = 1 ] && { NAME="Strong Hold iPhone Builder"; ID=local.shc.rust.ipa-builder; }
-VERSION="${SHC_VERSION:-0.1.0}" # scripts/publish.sh sets it
+VERSION="${SHC_VERSION:-$(awk -F'\"' '/^version = /{print $2; exit}' Cargo.toml)}"
 APP="$OUT/$NAME.app"
 # DepotDownloader 3.4.0 (SteamRE, GPL-2.0): self-contained macOS arm64 build, pinned by hash
 DD_URL="https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_3.4.0/DepotDownloader-macos-arm64.zip"
@@ -29,6 +29,11 @@ echo "$DD_SHA  $DD_ZIP" | shasum -a 256 -c - >/dev/null || { echo "DepotDownload
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/shc-viewer "$APP/Contents/MacOS/"
+# Keep the model framework out of the game binary. Older SDKs build the
+# same game with the standard handwritten replies.
+if [ -d "$(xcrun --show-sdk-path)/System/Library/Frameworks/FoundationModels.framework" ]; then
+    xcrun swiftc -O -target arm64-apple-macos12.0 david_dialogue.swift -o "$APP/Contents/MacOS/david-dialogue"
+fi
 unzip -q -o "$DD_ZIP" DepotDownloader LICENSE -d "$APP/Contents/MacOS"
 mv "$APP/Contents/MacOS/LICENSE" "$APP/Contents/Resources/LICENSE-DepotDownloader.txt"
 cp steam_files.txt "$APP/Contents/Resources/"

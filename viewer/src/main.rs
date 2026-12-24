@@ -46,6 +46,9 @@ mod speed; // game speeds above 90 ticks/s, one Frame per display frame (speed.r
 mod stats; // per-player stats over time: F3 overlay + end screen (stats.rs)
 mod achievements; // DE's achievements, kept locally (achievements.rs)
 mod loader; // start-up loading off the UI thread (loader.rs)
+mod lindschied;
+#[cfg(feature = "live")]
+mod opponent;
 use loader::Session;
 #[cfg(test)]
 mod perf; // load-time / game-speed measurements
@@ -567,6 +570,7 @@ struct Play {
     misses: HashMap<i16, u32>, // GM file -> records without a sprite
     title: (bool, u32, i64), // (playing, rate bits, tick if paused) the window title last showed
     live: Option<live::Thread>, // --live: records come from the Rust sim thread, `huds` holds just the latest
+    banter: lindschied::Banter,
 }
 
 impl App {
@@ -987,7 +991,7 @@ impl App {
     fn start_play(&mut self, ticks: Vec<Vec<replay::Rec>>, huds: Vec<hud::HudState>, start: usize, names: &[String], playing: bool, rate: Option<f32>) {
         let rate = rate.unwrap_or_else(|| skirmish::Settings::load().game_speed());
         let mut p = Play { ticks, huds, at: 0, world: replay::World::new(), gm: replay::Gm::new(names), slot: vec![], dirty: vec![],
-            objs: vec![], obj_rows: vec![], playing, rate, ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: HashMap::new(), title: (false, 0, -1), live: None };
+            objs: vec![], obj_rows: vec![], playing, rate, ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: HashMap::new(), title: (false, 0, -1), live: None, banter: Default::default() };
         let mut dirty = vec![];
         p.world.apply(&p.ticks[0], &mut dirty);
         // Slots only for cells tick 0 draws (it resends every tile; GM 38 = off-map ring, never drawn).
@@ -1293,6 +1297,13 @@ impl App {
                     }
                 }
                 p.huds[0] = f.hud;
+                #[cfg(feature = "live")]
+                if self.rp.is_none() && self.menu.is_none() && !lan::in_game() {
+                    if let Some(line) = p.banter.message(&p.huds[0], Instant::now(),
+                        menu::opt("MuteInsults", false), menu::opt(lindschied::DIALOGUE, false)) {
+                        self.ux.note_if_idle(&line);
+                    }
+                }
                 applied = true;
                 // achievements (achievements.rs): the engine's messages, gold / population, a won skirmish-mode game; not a replay
                 #[cfg(feature = "live")]
@@ -1556,6 +1567,7 @@ impl App {
                 else if let Some(l) = &p.live {
                     l.send(live::Cmd::Action([1069, 0, 0]));
                     if !menu::opt("MuteInsults", false) {
+                        p.banter.taunted(Instant::now());
                         if let Some(u) = &self.ui { self.ux.note(u.text_of(&format!("TEXT_INSULTS_{:03}", n + 1))) }
                         if !menu::opt("MuteInsultSpeech", false) { audio::speech(1, &lan::insult_wav(n)) }
                     }

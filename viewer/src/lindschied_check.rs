@@ -7,8 +7,67 @@ use crate::custom_lords::{self, BASE};
 use shc_sim::{ai, buildings as b, mem::Mem};
 use std::path::{Path, PathBuf};
 
-const NAME: &str = "Lord David von Lindschied";
+use crate::lindschied::NAME;
 const SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../re/lindschied");
+
+/// Reproducible retake drill: establish a player's garrison, then let the AI fight
+/// with its own starting troops, economy and recruitment until someone wins.
+#[test]
+#[ignore = "full match, requires installed maps; PROBE_LORD=1000 selects David"]
+fn hill_campaign() {
+    use crate::koth::{self, tests::{guards, second, spawn}, Hill};
+    use shc_sim::units;
+    let arg = |key: &str, default| std::env::var(key).ok().map_or(default, |v| v.parse::<i32>().unwrap());
+    let name = std::env::var("PROBE_MAP").unwrap_or("Crater Lake.map".into());
+    let map = crate::skirmish::maps_dir().join(&name);
+    let dir = folder("hill", &[1,2,3,4,5,6,7,8]);
+    crate::skirmish::set_test_profile(dir.clone());
+    custom_lords::rescan();
+    let id = arg("PROBE_LORD", 1000) as usize;
+    let lord = if id == 1000 { BASE + custom_lords::names().iter().position(|n| n == NAME).unwrap() } else { id };
+    let lobby = crate::skirmish::Lobby { ais: vec![(lord, 0)], seed: arg("PROBE_SEED",1234), hill: arg("PROBE_TARGET",180), ..crate::skirmish::Lobby::new(map) };
+    let mut l = crate::live::Live::from_mem(crate::skirmish::start(&lobby).unwrap()).with_hill(lobby.hill);
+    headless(&mut l);
+    l.records();
+    let h = l.hill.clone().unwrap();
+    let side = koth::sides(l.mem_ref())[2];
+    let mine = spawn(l.mem(), &Hill { x: h.x - 5, ..h.clone() }, 1, arg("PROBE_DEF",22), arg("PROBE_N",8) as usize);
+    let reinforce = arg("PROBE_SUPPORT", 0);
+    second(&mut l);
+    for g in guards(l.mem_ref(), &h) { units::helpers::apply_hit(l.mem(), mine[0], g, 10_000_000); }
+    let (mut contested, mut retake, mut taken) = (None, None, false);
+    for sec in 2..=lobby.hill*2+90 {
+        if sec == 90 && reinforce > 0 {
+            spawn(l.mem(), &Hill { x: h.x - 5, ..h.clone() }, 1, 25, reinforce as usize);
+        }
+        second(&mut l);
+        let hill = l.hill.as_ref().unwrap();
+        taken |= hill.owner == 1;
+        if hill.holder == -1 && taken { contested.get_or_insert(sec); }
+        if hill.owner == 2 && taken { retake.get_or_insert(sec); }
+        if sec % 15 == 0 {
+            let m = l.mem_ref();
+            let mut troops = std::collections::BTreeMap::new();
+            for i in 1..m.i32(units::OBJ) {
+                let r = units::u(i);
+                let ty = m.i16(r + 0x8e);
+                if m.i16(r + 0x8c) != 2 || m.i16(r + 0x2a0) != 0 || !shc_sim::scenario::military(ty as i32) { continue; }
+                let (x,y) = (m.i16(r+0xc4) as i32, m.i16(r+0xc6) as i32);
+                let zone = if h.in_fort(x,y) { "roof" } else if h.on(x,y) { "ring" }
+                    else if (x-h.x).abs().max((y-h.y).abs()) < 32 { "near" } else { "far" };
+                *troops.entry((m.i16(r+0x96),ty,m.i16(r+0x42a),zone)).or_insert(0) += 1;
+            }
+            let r = shc_sim::game::player(2);
+            println!("{sec} owner={} holder={} gold={} barracks={} merc={} troops={troops:?}", hill.owner,hill.holder,m.i32(r+0x50c),m.i32(r+0x15c),m.i32(r+0x24c));
+        }
+        if hill.winner != 0 { break; }
+    }
+    let hill = l.hill.unwrap();
+    println!("HILL {name} lord={id} taken={taken} contested={contested:?} retake={retake:?} win={} winner={} points={:?}", hill.winner == side, hill.winner, hill.score);
+    custom_lords::set_in_game(2, None);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(taken, "fixture did not establish a player tower");
+}
 
 /// The probes read game state only: the draw pass gets a 2-tile view instead of the whole map (it dominated their
 /// time). PROBE_FULL_VIEW=1 keeps the whole map (to check a result does not depend on it).
@@ -86,6 +145,69 @@ fn lindschied_folder_loads() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn older_save_keeps_davids_media_and_strategy() {
+    let dir = folder("previous", &[1, 2, 3, 4, 5, 6, 7, 8]);
+    crate::skirmish::set_test_profile(dir.clone());
+    custom_lords::rescan();
+    let mut previous = custom_lords::find(NAME).unwrap();
+    previous.config[305] = 0;
+    for (revision, name) in [(0, "2.1"), (1, "2.2-rank"), (2, "2.2-memory"), (3, "2.2-fund"), (3, "2.2-screen-13")] {
+        let mut m = Mem::default();
+        let mut config = previous.config.clone();
+        config[305] = revision;
+        if name == "2.2-screen-13" {
+            for (field, value) in [(12, 30), (22, 16), (25, 4), (26, 12), (42, 40), (44, 4), (46, 4)] {
+                config[field] = value;
+            }
+        }
+        m.set_i32(0x188571c34 + 8, 30);
+        ai::set_extended_lord_config(&mut m, 2, &config);
+        if revision >= 2 { m.set_i32(ai::strategy::address(2), 123); }
+        custom_lords::set_in_game(2, None);
+        custom_lords::restore(&m);
+        let restored = custom_lords::in_game(2).unwrap();
+        assert_eq!((restored.version.as_str(), restored.config), (name, config));
+        if revision >= 2 { assert_eq!(m.i32(ai::strategy::address(2)), 123); }
+    }
+    for (field, old) in [(29, 2), (30, 30), (43, 100), (304, 3)] {
+        previous.config[field] = old;
+    }
+    for (version, sum) in [("2.0", crate::lindschied::V20_CHECKSUM), ("1.7", crate::lindschied::V17_CHECKSUM),
+        ("1.6", crate::lindschied::V16_CHECKSUM), ("1.5", crate::lindschied::V15_CHECKSUM)] {
+        if version == "1.7" {
+            for (field, old) in [(20, 7), (24, 4), (25, 4), (26, 12), (28, 16), (29, 3), (31, 200), (38, 2),
+                (41, 40), (93, 24), (97, 20), (126, 30), (143, 4), (152, 16), (153, 1), (155, 10), (160, 4), (304, 2)] {
+                previous.config[field] = old;
+            }
+        }
+        if version == "1.6" {
+            for (field, old) in [(21, 8), (29, 4), (43, 40), (86, 6), (97, 22), (106, 6), (107, 2), (108, 28), (109, 27),
+                (124, 3), (126, 20), (143, 12), (145, 10), (152, 20), (155, 30), (160, 10), (186, 200), (304, 1)] {
+                previous.config[field] = old;
+            }
+        }
+        if version == "1.5" {
+            for (field, old) in [(43, 60), (44, 15), (46, 20), (93, 30), (97, 28), (143, 20), (151, 23), (304, 0)] {
+                previous.config[field] = old;
+            }
+        }
+        assert_eq!(crate::lord_share::checksum(&previous), sum);
+        let mut m = Mem::default();
+        m.set_i32(0x188571c34 + 8, 30);
+        ai::set_extended_lord_config(&mut m, 2, &previous.config);
+        custom_lords::set_in_game(2, None);
+        custom_lords::restore(&m);
+        let restored = custom_lords::in_game(2).unwrap();
+        assert_eq!(restored.name, NAME);
+        assert_eq!(restored.version, version);
+        assert_eq!(restored.config, previous.config);
+        assert_eq!(m.i32(ai::F + 31 * ai::CFG_STRIDE as u64 + 304 * 4), previous.config[304]);
+    }
+    custom_lords::set_in_game(2, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// One lord's castle progress and army: (wall ring, wall towers, battlements and economy towers placed / total,
 /// archers on the economy towers, AIV fit, step reached, entries placed / total, failed entries' kinds, buildings,
 /// crossbowmen, swordsmen, other troops, engines, gold).
@@ -130,6 +252,80 @@ fn stats(m: &Mem, p: i32) -> Stats {
     }
 }
 
+// Role tags can survive a unit changing occupation. Check actual members
+// of the current squad, including the serial when a group slot is reused.
+fn raid_group(m: &Mem, player: u64, k: u64) -> i32 {
+    let s = m.i16(player + 0x4a08 + k * 2) as i32;
+    if s > 0 && m.i32(GROUPS + s as u64 * 0x688 + 0x34) == m.i32(player + 0x4dc8 + k * 4) { s } else { 0 }
+}
+const GROUPS: u64 = 0x187cc3710;
+
+fn check_raiders(m: &Mem, s: i32, men: i32) {
+    use shc_sim::units;
+    assert!((1..=2).contains(&men), "oversized raiding party: {men}");
+    for member in 0..men {
+        let u = units::helpers::group_member(m, GROUPS, s, member);
+        let r = units::u(u);
+        assert_eq!(m.i16(r + 0x8e), 24, "only spearmen may raid: group={s} size={men} unit={u} state={} queued={} role={} owner={} group id={} target={} tick={}",
+            m.i16(r + 0x8c), m.i16(r + 0x2ca), m.i16(r + 0x42a), m.i16(r + 0x96), m.i16(r + 0x2d8),
+            m.i16(GROUPS + s as u64 * 0x688 + 0x64c), m.i32(0x183663ee8));
+    }
+}
+
+/// A plan step can be marked placed after only part of its wall was built.
+/// Read each planned tile from the world as well as recording build progress.
+fn report_castle(m: &Mem, p: i32, t: i32, forced: i32) {
+    let brain = m.i32(shc_sim::game::player(p as u32) + 0x22fc);
+    if !(1..=8).contains(&brain) { return; }
+    let r = ai::D + brain as u64 * shc_sim::setup::AI_STRIDE;
+    let layout = if forced > 0 { forced } else { m.i32(r + 0x10) + 1 };
+    let st = stats(m, p);
+    let (mut walls, mut tiles, mut planned_gates) = (0, 0, 0);
+    for i in 1..=m.i32(r + 0x24) {
+        let e = r + 0x38 + i as u64 * 12;
+        match m.i16(e + 2) {
+            25 | 26 => {
+                for j in 0..m.i16(e + 4) as i32 {
+                    let tile = m.i32(r + 0x2f18 + (m.i32(e + 8) + j) as u64 * 4);
+                    let owner = (m.u8(shc_sim::terrain::W + 0xe1afe0 + tile as u64) & 7) as i32 + 1;
+                    tiles += 1;
+                    if owner == p && shc_sim::units::flags(m, tile) & 0x100 != 0 { walls += 1; }
+                }
+            }
+            144 | 145 => planned_gates += 1,
+            _ => {}
+        }
+    }
+    let (mut live_towers, mut gates, mut damaged) = (0, 0, 0);
+    for i in 1..b::SLOTS {
+        if b::owner(m, i) != p || b::state(m, i) != 2 { continue; }
+        match b::kind(m, i) {
+            75..=78 => live_towers += 1,
+            45 | 46 => gates += 1,
+            _ => continue,
+        }
+        if m.i16(b::rec(i) + 0x10c) < m.i16(b::rec(i) + 0x10e) { damaged += 1; }
+    }
+    let mut crossbows = 0;
+    let mut artillery = 0;
+    for i in 1..m.i32(shc_sim::units::OBJ) {
+        let u = shc_sim::units::u(i);
+        if m.i16(u + 0x8c) != 2 || m.i16(u + 0x96) as i32 != p || m.i16(u + 0x2a0) != 0 { continue; }
+        match m.i16(u + 0x8e) {
+            23 if m.i16(u + 0x42a) == 17 => {
+                let id = shc_sim::units::bld(m, m.i32(u + 0xd4)) as i32;
+                if id > 0 && b::owner(m, id) == p && matches!(b::kind(m, id), 75..=78) { crossbows += 1; }
+            }
+            39 | 40 => artillery += 1,
+            _ => {}
+        }
+    }
+    eprintln!("TACTICS {t} damaged={damaged} cover_on_towers={crossbows} artillery={artillery}");
+    eprintln!("CASTLE {t} layout={layout} fit={} plan={}/{} ring={}/{} walls={walls}/{tiles} towers={live_towers}/{} gates={gates}/{planned_gates} lookouts={}/{} enclosed={} buildings={} failed={:?}",
+        st.fit, st.placed, st.total, st.ring.0, st.ring.1, st.towers.1, st.eco.0, st.eco.1,
+        shc_sim::hudstate::keep_enclosed(m, p), st.buildings, st.failed);
+}
+
 /// Crater Lake: you idle as player 1, Lord David with castle k as player 2, Frederick as player 3; `ticks` ticks.
 fn play(k: usize, ticks: i32) -> Option<(Stats, Stats)> {
     let map = crate::skirmish::maps_dir().join("Crater Lake.map");
@@ -141,11 +337,13 @@ fn play(k: usize, ticks: i32) -> Option<(Stats, Stats)> {
     let lobby = crate::skirmish::Lobby { ais: vec![(lord, 0), (8, 0)], seed: 1234, ..crate::skirmish::Lobby::new(map) };
     let mut l = crate::live::Live::from_mem(crate::skirmish::start(&lobby).unwrap());
     headless(&mut l);
+    let mut peak = 0;
     for t in 0..ticks {
         l.step();
         if t % 5000 == 4999 {
             let s = stats(l.mem(), 2);
             let f = stats(l.mem(), 3);
+            peak = peak.max(s.xbow + s.sword + s.other);
             eprintln!("  castle {k} tick {}: steps {}/{} ring {}/{} reached {} buildings {} troops {}+{}+{} gold {} | Frederick steps {}/{} troops {} gold {}", t + 1,
                 s.placed, s.total, s.ring.0, s.ring.1, s.reached, s.buildings, s.xbow, s.sword, s.other, s.gold, f.placed, f.total, f.xbow + f.sword + f.other, f.gold);
         }
@@ -167,6 +365,12 @@ fn play(k: usize, ticks: i32) -> Option<(Stats, Stats)> {
                 m.u8(w + 0xd7e5a0 + t), m.u8(w + 0xdccac0 + t), m.i8(w + 0xfa2980 + t), m.i16(w + 0xb0bca0 + t * 2), m.i16(w + 0xbf6c00 + t * 2));
         }
     }
+    if k == 1 {
+        // The 24 opening troops include four knights. Count all European
+        // troops and check paid recruits independently.
+        let recruits = l.mem().i32(0x1887ec0ac + 2 * 4);
+        assert!(peak >= 28 && recruits >= 4, "peak field troops {peak}, recruits {recruits}");
+    }
     custom_lords::set_in_game(2, None);
     let _ = std::fs::remove_dir_all(&dir);
     Some((stats(l.mem(), 2), stats(l.mem(), 3)))
@@ -186,11 +390,10 @@ fn lindschied_plays() {
             d.fit, d.placed, d.total, d.ring.0, d.ring.1, d.reached, d.failed, d.buildings, d.xbow, d.sword, d.other, d.engines, d.gold,
             f.placed, f.total, f.buildings, f.xbow + f.sword + f.other, f.gold);
         // the shipped Frederick on the same map builds ~40 of his 107 steps in 30 000 ticks: the bar is his pace, no
-        // failed step, most of the wall ring and an army past the 20 he starts with
+        // failed step and most of the wall ring
         if k == 1 {
             // one barracks, inside the walls (make_castles.py): no step may fail
             assert!(d.failed.is_empty() && d.placed >= f.placed && d.ring.0 * 4 >= d.ring.1 * 3, "castle 1 stalled: {d:?} (Frederick {f:?})");
-            assert!(d.xbow + d.sword > 20, "no recruits: {d:?}");
         }
     }
 }
@@ -256,7 +459,7 @@ struct Attack {
     troops_near: usize,
 }
 
-/// One 1v1 on PROBE_MAP (default Crater Lake) / PROBE_SEED / PROBE_GOODS for PROBE_TICKS (default 15 000) ticks. Every
+/// One 1v1 on PROBE_MAP (default Crater Lake) / PROBE_SEED / PROBE_GOODS for PROBE_TICKS (default 80 000) ticks. Every
 /// 2500 ticks: its troop counts by role (P+0x30ec harass, 0x30e8 defend, 0x30f0 siege), troop mode, gold, army by type,
 /// and what of its army stood near your keep since the last line.
 fn first_attack(tag: &str, lord_of: impl Fn() -> usize) -> Option<Attack> {
@@ -274,12 +477,18 @@ fn first_attack(tag: &str, lord_of: impl Fn() -> usize) -> Option<Attack> {
     let mut r = Attack::default();
     const UB: u64 = 0x1867e53f0;
     let (mut was, mut peak) = (0, std::collections::BTreeMap::<i16, usize>::new());
+    let mut before_siege = std::collections::BTreeSet::new();
     // his buildings by slot (kind), for what he takes down himself: you idle, so nobody else does
     let (mut mine, mut gone) = (std::collections::BTreeMap::<i32, i32>::new(), std::collections::BTreeMap::<i32, usize>::new());
     let mut collapse = (0, 0);
-    for t in 0..env("PROBE_TICKS").unwrap_or(15_000) {
+    let mut defeated = None;
+    for t in 0..env("PROBE_TICKS").unwrap_or(80_000) {
         l.step();
         let m = l.mem();
+        if t > 3000 && ai::build::lord_unit(m, 1) == 0 {
+            defeated = Some(t);
+            break;
+        }
         let (p1, p2) = (player(1), player(2));
         let xy = |t: i32| { let y = m.i16(0x183aac234 + t as u64 * 2) as i32; (t - m.i32(0x18402debc + y as u64 * 12), y) };
         let (kx, ky) = xy(m.i32(p1 + 0x1e0));
@@ -291,7 +500,12 @@ fn first_attack(tag: &str, lord_of: impl Fn() -> usize) -> Option<Attack> {
             if !matches!(k, 5 | 22..=30 | 39..=41) { continue; }
             *army.entry(k).or_default() += 1;
             let (x, y) = xy(m.i32(u + 0x72c));
-            if (x - kx).abs() + (y - ky).abs() < 40 { *close.entry(k).or_default() += 1; }
+            if (x - kx).abs() + (y - ky).abs() < 40 {
+                if r.launch.is_none() && m.i32(p2 + 0x2ba4) == 0 {
+                    before_siege.insert((k, m.i16(u + 0xa82)));
+                }
+                *close.entry(k).or_default() += 1;
+            }
         }
         let mil = |a: &std::collections::BTreeMap<i16, usize>| a.iter().filter(|(k, _)| (22..=28).contains(*k)).map(|(_, v)| v).sum::<usize>();
         if !close.is_empty() && r.near.is_none() { r.near = Some(t); }
@@ -300,6 +514,9 @@ fn first_attack(tag: &str, lord_of: impl Fn() -> usize) -> Option<Attack> {
         r.troops_near = r.troops_near.max(mil(&close));
         for (k, v) in &close { let e = peak.entry(*k).or_default(); *e = (*e).max(*v); }
         let s = m.i32(p2 + 0x2ba4);
+        if t % 10000 == 9999 || (was == 0 && s != 0) {
+            report_force(m, 2, t + 1, was == 0 && s != 0);
+        }
         if was == 0 && s != 0 {
             r.launch.get_or_insert(t);
             eprintln!("  {tag} t{:6}: ATTACK launch: siege {} defend {} harass {} military {} army {army:?}", t + 1, m.i32(p2 + 0x30f0), m.i32(p2 + 0x30e8), m.i32(p2 + 0x30ec), mil(&army));
@@ -334,22 +551,76 @@ fn first_attack(tag: &str, lord_of: impl Fn() -> usize) -> Option<Attack> {
             peak.clear();
         }
     }
+    eprintln!("{tag}: player defeated at {defeated:?}");
+    eprintln!("{tag}: contacts before first siege (unit type, role): {before_siege:?}");
+    let c = l.mem_ref().i32(player(2) + ai::P_LORD);
+    if c > 0 && l.mem_ref().i32(ai::F + (c - 1) as u64 * ai::CFG_STRIDE as u64 + shc_sim::ext::ADAPTIVE_CAMPAIGN as u64) >= 2 {
+        assert!(before_siege.iter().all(|&(_, role)| !matches!(role, 7 | 10..=20)),
+            "bodyguards or assault troops reached the enemy keep before launch: {before_siege:?}");
+    }
     custom_lords::set_in_game(2, None);
     let _ = std::fs::remove_dir_all(&dir);
     Some(r)
 }
-/// He comes for you, as his sheet says (re/LORD_LINDSCHIED.md section 2: few attacks, each one big; knights raid your
-/// farms): 1v1, you idle, PROBE_TICKS (default 80 000: on Crater Lake he builds up until ~74 000) on PROBE_MAP /
-/// PROBE_SEED (LINDSCHIED_LORDJSON for a variant).
-/// Within the game he launches a siege, and only with an army built up: at least 30 military (types 22..28) and 12
-/// siege troops (his siege_trigger_level) at the first launch, no early rush; a defence stays home. When his troops
-/// first come within 40 tiles of your keep is printed (on Crater Lake a wave launched at t52,401 is still on the
-/// march at 60 000). Frederick on the same map and seed is printed for comparison (PROBE_WHO=lind skips him,
-/// PROBE_WHO=fred runs only him).
+/// Timing comparison: a lord who never attacks before the cutoff is unfinished.
+#[test]
+#[ignore = "full idle match on an installed skirmish map"]
+fn lindschied_idle_match() {
+    let opponent = std::env::var("PROBE_LORD").ok().map(|n| n.parse::<usize>().unwrap());
+    first_attack("idle", || opponent.unwrap_or_else(|| {
+        BASE + custom_lords::names().iter().position(|n| n == NAME).unwrap()
+    })).expect("missing map");
+}
+
+fn report_force(m: &Mem, p: i32, t: i32, launching: bool) {
+    let r = shc_sim::game::player(p as u32);
+    let c = m.i32(r + ai::P_LORD);
+    if c < 1 { return; }
+    let cfg = ai::F + (c - 1) as u64 * ai::CFG_STRIDE as u64;
+    if m.i32(cfg + shc_sim::ext::ADAPTIVE_CAMPAIGN as u64) < 2 { return; }
+    let buildings = [1, 3, 5, 20, 30, 31, 32, 33, 34, 17, 12, 13, 15, 16].map(|k| ai::build::count_kind(m, p, k, false));
+    let goods = [2, 4, 6, 9, 16, 10, 17, 18, 22, 23, 24].map(|k| m.i32(r + 0x4d0 + 4 * k));
+    let tax = [0x74, 0x60, 0x2188, 0x218c, 0x2b08, 0x2b0c].map(|o| m.i32(r + o));
+    eprintln!("ECON {t} buildings={buildings:?} goods={goods:?} housing/popularity/tax/rations/idle={tax:?}");
+    eprintln!("RECRUIT {t} peasants={} allowed={} spend={} mode={} collapse={}", m.i32(r + 0x8c),
+        m.i32(r + 0x2b6c), m.i32(r + 0x3974), m.i32(r + 0x30f8), m.i32(r + 0x38f0));
+    let st = stats(m, p);
+    let force = [0x30e8, 0x3944, 0x2bc0, 0x2bc4, 0x2bcc, 0x2ba8].map(|o| m.i32(r + o));
+    eprintln!("FORCE {t} launch={launching} defenders/guards/storm/cover/reserve/engineers={force:?} ring={:?} towers={:?}", st.ring, st.towers);
+    if launching {
+        let wanted = [0x184, 0x158, 0x260, 0x26c, 0x280, 0x23c].map(|o| m.i32(cfg + o));
+        assert!(force.iter().zip(wanted).all(|(&n, goal)| n >= goal), "incomplete force: {force:?} need {wanted:?}");
+        let mut roster = std::collections::BTreeMap::new();
+        for i in 1..m.i32(shc_sim::units::OBJ) {
+            let u = shc_sim::units::u(i);
+            if m.i16(u + 0x8c) == 2 && m.i16(u + 0x96) as i32 == p && m.i16(u + 0x2a0) == 0
+                && shc_sim::scenario::military(m.i16(u + 0x8e) as i32) {
+                let role = m.i16(u + 0x42a);
+                if role != 0 { *roster.entry((role, m.i16(u + 0x8e))).or_insert(0) += 1; }
+            }
+        }
+        eprintln!("ROSTER {t} (role, troop): {roster:?}");
+        if m.i32(cfg + shc_sim::ext::ADAPTIVE_CAMPAIGN as u64) == 4 && m.i32(shc_sim::ext::HILL_TILE) == 0 {
+            // Check live soldiers independently of the AI's bookkeeping.
+            let defenders: i32 = roster.iter().filter(|&(&(role, troop), _)|
+                matches!(role, 1 | 4) && (22..=28).contains(&troop)).map(|(_, &n)| n).sum();
+            assert!(defenders >= wanted[0], "only {defenders} defenders at step {t}");
+            for (key, n) in [(7, 27), (16, 27), (17, 23), (19, 27), (10, 30)].into_iter().zip(&wanted[1..]) {
+                assert!(roster.get(&key).copied().unwrap_or(0) >= *n, "missing {key:?} at {t}: {roster:?}");
+            }
+            let gold = m.i32(r + 0x50c);
+            let enclosed = shc_sim::hudstate::keep_enclosed(m, p);
+            assert!(gold >= 1500 && enclosed, "unsafe launch at {t}: gold={gold} enclosed={enclosed}");
+        }
+    }
+}
+
+/// 1v1 against an idle player on PROBE_MAP / PROBE_SEED for PROBE_TICKS (default 80 000).
+/// Check the army and home garrison at the first launch. Print Frederick on the same
+/// map and seed for comparison (PROBE_WHO=lind skips him, PROBE_WHO=fred runs only him).
 #[test]
 #[ignore] // minutes: run explicitly
 fn lindschied_attack_timing() {
-    if std::env::var_os("PROBE_TICKS").is_none() { std::env::set_var("PROBE_TICKS", "80000"); }
     // PROBE_LORD=n: only the built-in lord of lobby index n (7 Richard, 8 Frederick, ...), printed as Frederick's is
     if let Some(n) = std::env::var("PROBE_LORD").ok().and_then(|v| v.parse::<usize>().ok()) {
         let Some(f) = first_attack("lord", || n) else { return };
@@ -370,7 +641,7 @@ fn lindschied_attack_timing() {
     }
     let (t, siege, defend, mil, _) = d.launches.first().cloned().expect("he never attacks");
     assert!(mil >= 30 && siege >= 12, "first attack at t{t} is a rush: military {mil}, siege troops {siege}");
-    assert!(defend > 0, "nobody left at home at t{t}");
+    assert!(defend >= 8, "only {defend} defenders left at home at t{t}");
 }
 
 /// His reaction when you take a castle building of his (natives::castle_lost_msg, what the sim calls when his gatehouse
@@ -397,6 +668,10 @@ fn lindschied_reacts_to_castle_loss() {
     // the lords walk in after the start; until then every lord line is gated on a live lord unit (built-in or custom)
     for _ in 0..600 { l.step(); }
     assert_ne!(ai::build::lord_unit(l.mem(), 2), 0, "his lord unit is on the map");
+    let mut replies = crate::lindschied::Banter::default();
+    let now = std::time::Instant::now();
+    replies.taunted(now);
+    assert!(replies.message(&l.hud(), now + std::time::Duration::from_secs(3), false, false).is_some(), "David answers a skirmish insult");
     let _ = shc_sim::sound::drain();
     shc_sim::units::natives::castle_lost_msg(l.mem(), 2, 1);
     let (mut named, mut videos, mut bars) = (vec![], vec![], vec![]);
@@ -636,8 +911,8 @@ fn lindschied_smart_raids() {
     let open: Vec<i32> = placed.iter().copied().filter(|&f| !ext::guarded(m, 1, f)).collect();
     println!("your keep {:?}: {} farms, {} far, unguarded {open:?}", (kx, ky), placed.len(), far.len());
     assert!(placed.len() > open.len() && !open.is_empty(), "need guarded and unguarded farms: {} placed, {} open", placed.len(), open.len());
-    const GROUPS: u64 = 0x187cc3710; // 0x688 per squad: +0x5a leader, +0x64c target building
     let r2 = player(2);
+    let party = |m: &Mem, k: u64| raid_group(m, r2, k);
     let mut target = [0i32; 6];
     let mut out = [0i32; 6]; // men the squad set out with
     let (mut sent, mut back) = (0, 0);
@@ -649,9 +924,9 @@ fn lindschied_smart_raids() {
     for t in 0..env("PROBE_TICKS").unwrap_or(60_000) {
         l.step();
         let m = l.mem();
-        if first_squad.is_none() && (0..6u64).any(|k| m.i16(r2 + 0x4a08 + k * 2) != 0) { first_squad = Some(t); }
+        if first_squad.is_none() && (0..6u64).any(|k| party(m, k) != 0) { first_squad = Some(t); }
         for k in 0..6usize {
-            let s = m.i16(r2 + 0x4a08 + k as u64 * 2) as i32;
+            let s = party(m, k as u64);
             let now = if s == 0 { 0 } else { m.i16(GROUPS + s as u64 * 0x688 + 0x64c) as i32 };
             if now != target[k] {
                 let men = if s == 0 { 0 } else { m.i16(GROUPS + s as u64 * 0x688 + 0x5c) as i32 };
@@ -662,9 +937,12 @@ fn lindschied_smart_raids() {
                     home_due.retain(|h| h.0 != k);
                 }
                 if now != 0 {
+                    if m.i32(at + (ext::ADAPTIVE_CAMPAIGN - ext::SMART_RAIDS) as u64) >= 2 {
+                        check_raiders(m, s, men);
+                    }
                     let g = ext::guarded(m, b::owner(m, now), now);
                     raids.push((t, k, now, b::kind(m, now), g));
-                    if g || !matches!(b::kind(m, now), 0x1e..=0x21) { bad.push((t, k, now)); }
+                    if g || !matches!(b::kind(m, now), 3..=7 | 20 | 30..=33) { bad.push((t, k, now)); }
                 } else {
                     home_due.push((k, t));
                 }
@@ -678,7 +956,7 @@ fn lindschied_smart_raids() {
         }
         if t % 10_000 == 9_999 {
             let sq: Vec<(i32, i32)> = (0..6u64).filter_map(|k| {
-                let s = m.i16(r2 + 0x4a08 + k * 2) as i32;
+                let s = party(m, k);
                 (s != 0).then(|| (m.i16(GROUPS + s as u64 * 0x688 + 0x5c) as i32, m.i16(GROUPS + s as u64 * 0x688 + 0x64c) as i32))
             }).collect();
             let from = ext::raid_home(m, 2).unwrap_or((0, 0));
@@ -686,7 +964,7 @@ fn lindschied_smart_raids() {
         }
         if std::env::var_os("RAID_TRACE").is_some() && t % 250 == 0 {
             for &(k, _) in &home_due {
-                let s = m.i16(r2 + 0x4a08 + k as u64 * 2) as i32;
+                let s = party(m, k as u64);
                 let lead = if s == 0 { 0 } else { m.i16(GROUPS + s as u64 * 0x688 + 0x5a) as i32 };
                 if lead == 0 { continue; }
                 let ur = units::u(lead);
@@ -696,7 +974,7 @@ fn lindschied_smart_raids() {
         }
         home_due.retain(|&(k, done)| {
             if t % 250 != 0 { return true; }
-            let s = m.i16(r2 + 0x4a08 + k as u64 * 2) as i32;
+            let s = party(m, k as u64);
             let lead = if s == 0 { 0 } else { m.i16(GROUPS + s as u64 * 0x688 + 0x5a) as i32 };
             if lead == 0 { return false; } // the squad is gone
             let (x, y) = xy(m, m.i32(units::u(lead) + 0xd4));
@@ -718,13 +996,464 @@ fn lindschied_smart_raids() {
     println!("your farms burned (tick, farm, guarded just before): {burned:?}; squads home after a raid: {homes}, still away: {away}; raiders out {sent}, back {back}");
     custom_lords::set_in_game(2, None);
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(bad.is_empty(), "raids on guarded farms or non-farms: {bad:?}");
+    assert!(bad.is_empty(), "raids on guarded or ineligible buildings: {bad:?}");
     // he must raid unless none of your farms was left by the time his first raid squad stood (his siege burned them)
     let left = |t: i32| placed.len() > burned.iter().filter(|b| b.0 < t).count();
     assert!(!raids.is_empty() || first_squad.is_some_and(|t| !left(t)), "he never raided (first raid squad at {first_squad:?})");
     // (farms that burn under his siege are no raid's: only the raid targets are checked, in `bad`)
     assert!(homes >= away, "squads stay out after their raid: home {homes}, away {away}");
     assert!(sent - back <= (sent / 10).max(1), "raids cost {} of {sent} men", sent - back);
+}
+
+/// Interrupt real production with the game's stop-work command. Keep
+/// both continuations out of the tournament: only this fixture may
+/// intervene in the economy. No stock or delivery counters are injected.
+#[test]
+#[ignore = "requires installed Armenia map, save and replay snapshots"]
+fn lindschied_iron_interruption() {
+    use shc_sim::{ai::strategy, commands, game::player};
+    use crate::{game_replay, live::Live};
+    let dir = folder("iron", &[1,2,3,4,5,6,7,8]);
+    crate::skirmish::set_test_profile(dir.clone());
+    custom_lords::rescan();
+    let david = BASE + custom_lords::names().iter().position(|n| n == NAME).unwrap();
+    let map = crate::skirmish::maps_dir().join("Armenia.map");
+    let lobby = crate::skirmish::Lobby {
+        ais: vec![(david, 1), (3, 2)], keeps: Some([0, 1, -10, -10, -10, -10, -10, -10]),
+        seed: 1234, goods: 1, outposts: false, ..crate::skirmish::Lobby::new(map.clone())
+    };
+    let mut setup = crate::skirmish::setup_at(&lobby, 1);
+    setup.humans.clear();
+    let mut m = Mem::default();
+    shc_sim::terrain::init_static(&mut m);
+    shc_sim::setup::new_skirmish(&mut m, &setup, &std::fs::read(map).unwrap(), 1, Some(lobby.seed));
+    let mut l = Live::from_mem(m);
+    headless(&mut l);
+    let metrics = |l: &Live| strategy::metrics(l.mem_ref(), 1);
+    for _ in 0..60000 {
+        l.step();
+        if l.tick() >= 32000 && metrics(&l)[3] >= 2 { break; }
+    }
+    assert_eq!(strategy::revision(l.mem_ref(), 1), 3);
+    eprintln!("Iron before interruption: {} {:?}", l.tick(), metrics(&l));
+    assert!(metrics(&l)[3] >= 2 && metrics(&l)[4] == 0);
+    // The AI itself reopens workplaces. Maintain the interruption until
+    // the branch point and only keep imposing it on the closed branch.
+    let mines = |l: &mut Live, stopped: bool| {
+        if (l.mem_ref().u8(player(1) + 0x2194 + 5) != 0) != stopped {
+            commands::execute(l.mem(), 1, 0x2b, &5i16.to_le_bytes());
+        }
+    };
+    for _ in 0..10000 {
+        mines(&mut l, true);
+        l.step();
+        if metrics(&l)[4] == 1 { break; }
+    }
+    let paused = metrics(&l);
+    eprintln!("Iron interrupted: {} {paused:?}", l.tick());
+    assert!(paused[2] >= 6 && paused[4] == 1);
+    let bytes = |m: &Mem| m.slice(strategy::address(1), strategy::MEMORY.len() * 4).to_vec();
+    let before = bytes(l.mem_ref());
+    let save = shc_sim::save::save_game(&mut l.mem_ref().clone(), 0);
+    let mut loaded = Mem::default();
+    shc_sim::world::load_save(&mut loaded, &save).unwrap();
+    assert_eq!(bytes(&loaded), before);
+    custom_lords::set_in_game(1, None);
+    custom_lords::restore(&loaded);
+    assert_eq!(custom_lords::in_game(1).unwrap().config, custom_lords::find(NAME).unwrap().config);
+    let snap = game_replay::snapshot(&loaded);
+    let hash = game_replay::state_hash(&loaded);
+    let sync = |m: &mut Mem| shc_sim::mp::sync_check(m).unwrap()[12];
+    let sum = sync(&mut loaded);
+    loaded.set_i32(strategy::address(1), paused[1] + 1);
+    assert_ne!(sync(&mut loaded), sum);
+    assert_ne!(game_replay::state_hash(&loaded), hash);
+    let branch = |restart: bool| {
+        let m = game_replay::restore(&snap);
+        assert_eq!(game_replay::state_hash(&m), hash);
+        let mut l = Live::from_mem(m);
+        headless(&mut l);
+        mines(&mut l, !restart);
+        let mut first = None;
+        let mut restored = None;
+        for dt in 1..=24000 {
+            if !restart { mines(&mut l, true); }
+            l.step();
+            let s = metrics(&l);
+            if first.is_none() && s[1] > paused[1] {
+                assert_eq!(s[4], 1, "one delivery should not end trade");
+                first = Some(dt);
+            }
+            if restored.is_none() && s[4] == 0 {
+                assert!(s[3] >= 2);
+                restored = Some(dt);
+            }
+        }
+        eprintln!("Mine restart={restart} first={first:?} restored={restored:?} final={:?}", metrics(&l));
+        assert_eq!(first.is_some(), restart);
+        assert_eq!(restored.is_some(), restart);
+        (metrics(&l), game_replay::state_hash(l.mem_ref()))
+    };
+    let closed = branch(false);
+    let open = branch(true);
+    assert_ne!(closed, open);
+    assert_eq!(open, branch(true), "repeat the same replay branch");
+    custom_lords::set_in_game(1, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "local skirmish learning, native save, replay and export"]
+fn david_learning_session() {
+    use crate::{game_replay::{self, Player, Tap}, live::Live, opponent::Session};
+    let dir=folder("learning",&[1,2,3,4,5,6,7,8]);
+    crate::skirmish::set_test_profile(dir.clone());
+    custom_lords::rescan();
+    let id=BASE+custom_lords::names().iter().position(|n| n==NAME).unwrap();
+    let map=crate::skirmish::maps_dir().join("Edessa.map");
+    let lobby=crate::skirmish::Lobby{ais:vec![(id,0)],seed:1146,..crate::skirmish::Lobby::new(map)};
+    let start=|| Live::from_mem(crate::skirmish::start(&lobby).unwrap());
+    let mut live=start();
+    headless(&mut live);
+    assert!(Session::start(live.mem(),None,true).is_none());
+    crate::menu::set_opt(crate::lindschied::LEARN,true).unwrap();
+    crate::menu::set_opt(crate::lindschied::EXPORT,true).unwrap();
+    live.learning=Some(Session::start(live.mem(),None,true).expect("David enemy"));
+    for _ in 0..4200 {live.step();}
+    let snapshot=live.learning.as_ref().unwrap().snapshot();
+    let path=dir.join("learn.sav");
+    live.save(&path).unwrap();
+    crate::saves::wait(&path);
+    let (mut saved,meta)=crate::saves::load(&path).unwrap();
+    custom_lords::restore(&saved);
+    let restored=Session::start(&mut saved,meta.learning.as_deref(),false).unwrap();
+    assert_eq!(restored.snapshot(),snapshot);
+    // A changed lookout byte must replay even with the local option off.
+    live.mem().set_u8(shc_sim::ext::WATCH+2,1);
+    live.step();
+    let m=live.mem_ref().clone();
+    let Some(Tap::Rec(rec))=&mut live.tap else {panic!()};
+    let replay=rec.replay(&m).unwrap();
+    let mut playback=Live::from_mem(game_replay::restore(&replay.start));
+    playback.tap=Some(Tap::Play(Player::new(replay)));
+    crate::menu::set_opt(crate::lindschied::LEARN,false).unwrap();
+    while matches!(&playback.tap,Some(Tap::Play(p)) if !p.done()) {playback.step();}
+    assert_eq!(playback.mem_ref().u8(shc_sim::ext::WATCH+2),1);
+    assert_eq!(game_replay::state_hash(playback.mem_ref()),game_replay::state_hash(&m));
+    assert!(!crate::opponent::export_dir().exists());
+    crate::menu::set_opt(crate::lindschied::LEARN,true).unwrap();
+    // Terminal flag only in this lifecycle test. No gameplay score.
+    live.mem().set_i32(shc_sim::game::player(1)+0x2244,2);
+    let mut session=live.learning.take().unwrap();
+    assert!(!session.step(live.mem()));
+    assert!(dir.join("DavidLearning-v1.txt").exists());
+    assert_eq!(std::fs::read_dir(crate::opponent::export_dir()).unwrap().count(),1);
+    let (games, reviews) = crate::opponent::progress();
+    assert_eq!(games, 1);
+    assert!(reviews > 0);
+    let mut again=start();
+    let next = Session::start(again.mem(),None,true).unwrap();
+    assert_eq!(next.profile_counts(), (games, reviews));
+    custom_lords::set_in_game(2,None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Generate causal, per-rival observations. Do not turn the last incomplete
+/// prediction window (death or time limit) into a negative label.
+#[test]
+#[ignore = "AI-only opponent training; installed maps"]
+fn opponent_arena() {
+    use crate::opponent::{Learner, PERIOD};
+    let arg = |key| std::env::var(key).unwrap();
+    let dir = folder("arena", &[1,2,3,4,5,6,7,8]);
+    crate::skirmish::set_test_profile(dir.clone());
+    custom_lords::rescan();
+    let david = BASE + custom_lords::names().iter().position(|n| n == NAME).unwrap();
+    let map = crate::skirmish::maps_dir().join(arg("ARENA_MAP")+".map");
+    let roster: Vec<usize> = arg("ARENA_LORDS").split(',').map(|s|s.parse().unwrap()).collect();
+    let n=roster.len()+1;
+    assert!((2..=7).contains(&n) && crate::skirmish::start_positions(&map).unwrap()>=n as i32);
+    let index: usize = arg("ARENA_SLOT").parse().unwrap();
+    let mut ais: Vec<_> = roster.iter().map(|&id| (id,0)).collect();
+    ais.insert(index,(david,0));
+    let p=index as i32+1;
+    let lobby=crate::skirmish::Lobby {ais, keeps:Some(std::array::from_fn(|i| if i<n { i as i32 } else { -10 })),
+        seed:arg("ARENA_SEED").parse().unwrap(), goods:1, outposts:false, ..crate::skirmish::Lobby::new(map.clone())};
+    let mut setup=crate::skirmish::setup_at(&lobby,1);
+    setup.humans.clear();
+    assert_eq!(setup.ais.len(),n);
+    let mut m=Mem::default();
+    shc_sim::terrain::init_static(&mut m);
+    shc_sim::setup::new_skirmish(&mut m,&setup,&std::fs::read(map).unwrap(),1,Some(lobby.seed));
+    let mut live=crate::live::Live::from_mem(m);
+    headless(&mut live);
+    live.tap=None;
+    let mode=arg("ARENA_MODE");
+    let mut histories=[Learner::default(); 9];
+    let mut state=0;
+    let limit:i32=arg("ARENA_TICKS").parse().unwrap();
+    for t in 1..=limit {
+        live.step();
+        if t<600 {continue;}
+        let m=live.mem_ref();
+        let alive=|q| ai::build::lord_unit(m,q)!=0;
+        let others=(1..=n as i32).filter(|&q| q!=p && alive(q)).count();
+        if t==600 {
+            assert!(alive(p) && others==n-1);
+            for q in 1..=n as u64 { assert_eq!(m.i32(0x188571bbc+4*q),-1); }
+            eprintln!("SETUP fit={} slot={p} foes={roster:?} revision={}",stats(m,p).fit,ai::strategy::revision(m,p));
+        }
+        let current=m.i32(shc_sim::game::player(p as u32)+0x2ba4);
+        if state==0 && current!=0 && alive(p) { report_force(m,p,t,true); report_castle(m,p,t,0); }
+        state=current;
+        let mut warning=(0,0);
+        if t%PERIOD==0 && alive(p) {
+            for q in 1..=n as i32 {
+                if q==p || !alive(q) { continue; }
+                let (x,contact,prob)=histories[q as usize].observe(m,p,q,t,mode=="learn").unwrap();
+                eprintln!("OBS {t} {q} {} {x:?}",contact as u8);
+                if mode!="observe" {
+                    eprintln!("FORECAST {t} {q} {prob}");
+                    if !contact && prob>=crate::opponent::ALERT { warning=warning.max((prob,q)); }
+                }
+            }
+        }
+        let done= !alive(p) || others==0 || t==limit;
+        if t%10000==0 || done { report_castle(m,p,t,0); }
+        if done {
+            eprintln!("ADVANCE orders={}",m.u32(shc_sim::ext::WATCH_ORDERS+4*p as u64));
+            let result=match (alive(p),others) { (false,0)=>"draw",(false,_)=>"loss",(true,0)=>"win",_=>"timeout" };
+            eprintln!("ARENA {result} tick={t} remaining={others}");
+            break;
+        }
+        if t%PERIOD==0 {live.mem().set_u8(shc_sim::ext::WATCH+p as u64, warning.1 as u8);}
+    }
+    custom_lords::set_in_game(p as usize,None);
+    let _=std::fs::remove_dir_all(&dir);
+}
+
+/// Rotate the three keeps to exercise target selection separately from
+/// the duel results. A lord eliminated by the third side isn't a duel win.
+#[test]
+#[ignore = "three-way conquest on an installed skirmish map"]
+fn lindschied_three_way() {
+    use shc_sim::game::player;
+    let dir = folder("three-way", &[1, 2, 3, 4, 5, 6, 7, 8]);
+    crate::skirmish::set_test_profile(dir.clone());
+    custom_lords::rescan();
+    let david = BASE + custom_lords::names().iter().position(|n| n == NAME).unwrap();
+    let mut ais = vec![(david, 1), (3, 2), (4, 3)]; // Wolf, Saladin
+    let rotate = std::env::var("PROBE_ROTATE").map_or(0, |v| v.parse::<usize>().unwrap());
+    assert!(rotate < 3);
+    ais.rotate_right(rotate);
+    let pd = rotate as i32 + 1;
+    let map = crate::skirmish::maps_dir().join("Crater Lake.map");
+    let lobby = crate::skirmish::Lobby {
+        ais, keeps: Some([0, 1, 2, -10, -10, -10, -10, -10]), seed: 1234, goods: 1, outposts: false,
+        ..crate::skirmish::Lobby::new(map.clone())
+    };
+    let mut setup = crate::skirmish::setup_at(&lobby, 1);
+    setup.humans.clear();
+    let mut m = Mem::default();
+    shc_sim::terrain::init_static(&mut m);
+    shc_sim::setup::new_skirmish(&mut m, &setup, &std::fs::read(map).unwrap(), 1, Some(lobby.seed));
+    let mut l = crate::live::Live::from_mem(m);
+    headless(&mut l);
+    let r = player(pd as u32);
+    let mut last = (0, 0, 0);
+    let mut alive = [true; 3];
+    for t in 1..=160000 {
+        l.step();
+        if t < 600 { continue; }
+        let m = l.mem_ref();
+        let now = [1, 2, 3].map(|p| ai::build::lord_unit(m, p) != 0);
+        if t == 600 {
+            assert_eq!(now, [true; 3]);
+            for p in 1..=3 { assert_eq!(m.i32(0x188571bbc + p * 4), -1); }
+        }
+        let current = (m.i32(r + 0x2bd4), m.i32(r + 0x2bd8), m.i32(r + 0x2ba4));
+        if current != last || now != alive || t % 10000 == 0 {
+            let (nearest, target, state) = current;
+            eprintln!("CHOICE {t} slot={pd} nearest={nearest} target={target} state={state} alive={now:?}");
+            assert_ne!(target, pd);
+            if state != 0 && last.2 == 0 {
+                assert!(now[(target - 1) as usize]);
+                report_force(m, pd, t, true);
+            }
+            if t % 10000 == 0 { report_force(m, pd, t, false); }
+            last = current;
+            alive = now;
+        }
+        let over = !now[rotate] || now.iter().filter(|&&a| a).count() == 1;
+        if over || t % 1000 == 0 { report_castle(m, pd, t, 0); }
+        if over { break; }
+    }
+    custom_lords::set_in_game(pd as usize, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Test-only intervention. Score the actual local economy before allowing
+// the trained selector to enable the same surplus sales as revision 3.
+#[path = "../../scripts/david_network.rs"]
+mod budget;
+
+fn select_budget(m: &mut Mem, p: i32, model: &[u8]) {
+    let r = shc_sim::game::player(p as u32);
+    assert_eq!(ai::strategy::revision(m, p), 2);
+    assert_eq!(m.i32(r + 0x2ba4), 0);
+    assert!(m.i32(r + 0x30f0) < 150);
+    let stock = |k: u64| m.i32(r + 0x4d0 + 4 * k);
+    let count = |k| ai::build::count_kind(m, p, k, false);
+    let kits = stock(18).min(stock(23)) + stock(22).min(stock(24));
+    let raw = [m.i32(r + 0x2180), m.i32(r + 0x209c), m.i32(r + 0x50c), m.i32(r + 0x8c),
+        stock(2), stock(4), stock(6), stock(9), stock(16), kits, m.i32(r + 0x30e8), m.i32(r + 0x30f0),
+        count(12) + count(13) + count(15) + count(16), (30..=33).map(count).sum(), count(5), m.i32(r + 0x60)];
+    let scales = [150, 80, 1500, 20, 60, 65, 10, 20, 15, 10, 60, 150, 12, 24, 8, 8000];
+    let x = std::array::from_fn(|i| (raw[i].saturating_mul(64) / scales[i]).clamp(0, 127));
+    let scores = budget::scores(model, x);
+    let revision = if scores[1] > scores[0] { 3 } else { 2 };
+    eprintln!("NETWORK inputs={x:?} scores={scores:?} revision={revision}");
+    m.set_i32(ai::strategy::address(p) - 4, revision);
+    assert_eq!(ai::strategy::revision(m, p), revision);
+}
+
+/// Two AI keeps, no idle human to draw attacks. Run both PROBE_SWAP values:
+/// maps often give one side a shorter road to farmland or iron.
+#[test]
+#[ignore = "full AI duel on an installed skirmish map"]
+fn lindschied_duel() {
+    use shc_sim::{game::player, units};
+    let arg = |key: &str, default| std::env::var(key).ok().map_or(default, |v| v.parse::<i32>().unwrap());
+    let castle = arg("PROBE_CASTLE", 0);
+    assert!((0..=8).contains(&castle));
+    let layouts = if castle == 0 { (1..=8).collect() } else { vec![castle as usize] };
+    let dir = folder("duel", &layouts);
+    crate::skirmish::set_test_profile(dir.clone());
+    custom_lords::rescan();
+    let david = BASE + custom_lords::names().iter().position(|n| n == NAME).unwrap();
+    let foe = arg("PROBE_LORD", 3) as usize;
+    let swap = arg("PROBE_SWAP", 0) != 0;
+    let (pd, pf) = if swap { (2, 1) } else { (1, 2) };
+    let name = std::env::var("PROBE_MAP").unwrap_or("Edessa.map".into());
+    let map = crate::skirmish::maps_dir().join(&name);
+    let lobby = crate::skirmish::Lobby {
+        ais: if swap { vec![(foe, 1), (david, 2)] } else { vec![(david, 1), (foe, 2)] },
+        keeps: Some([0, 1, -10, -10, -10, -10, -10, -10]),
+        seed: arg("PROBE_SEED", 1234), goods: arg("PROBE_GOODS", 1), outposts: false,
+        ..crate::skirmish::Lobby::new(map.clone())
+    };
+    let mut setup = crate::skirmish::setup_at(&lobby, 1);
+    setup.humans.clear();
+    let mut m = Mem::default();
+    shc_sim::terrain::init_static(&mut m);
+    let bytes = std::fs::read(map).unwrap();
+    eprintln!("MAP checksum={}", crate::map_share::checksum(&bytes));
+    shc_sim::setup::new_skirmish(&mut m, &setup, &bytes, 1, Some(lobby.seed));
+    let mut l = crate::live::Live::from_mem(m);
+    headless(&mut l);
+    let hp = |m: &Mem, p| {
+        let u = ai::build::lord_unit(m, p);
+        if u == 0 { 0 } else { m.i32(units::u(u) + 0x3c8) }
+    };
+    let mut low = [100; 2];
+    let mut initial = [0; 2];
+    let mut attacks = [0; 2];
+    let mut state = [0; 2];
+    let mut result = "timeout";
+    let limit = arg("PROBE_TICKS", 80000);
+    let mut peaks = [0; 5];
+    let mut raids = [(0, 0, 0); 6];
+    let check_raids = custom_lords::find(NAME).unwrap().config[304] >= 2;
+    let mut held = [0; 13];
+    let mut alone = [0; 13];
+    let mut clear = 0;
+    let mut last_strategy = [0; 13];
+    let mut hungry = 0;
+    let network = std::env::var_os("PROBE_BUDGET_NETWORK").map(|path| std::fs::read(path).unwrap());
+    // The setup survey is independent of later construction, trading
+    // and combat. Only these observations enter the offline policy test.
+    let r = player(pd as u32);
+    let survey = [0x3982, 0x3984, 0x3986, 0x3988, 0x398a].map(|off| l.mem_ref().i16(r + off));
+    eprintln!("SURVEY trees/farms/stone/iron/pitch={survey:?}");
+    for t in 1..=limit {
+        l.step();
+        if t == 40000 {
+            if let Some(model) = &network {
+                assert_eq!(attacks[0], 0);
+                select_budget(l.mem(), pd, model);
+            }
+        }
+        let m = l.mem_ref();
+        if t < 600 { continue; }
+        let launching = state[0] == 0 && m.i32(player(pd as u32) + 0x2ba4) != 0;
+        if t % 1000 == 0 || launching || t == limit || hp(m, pd) == 0 || hp(m, pf) == 0 {
+            report_castle(m, pd, t, castle);
+        }
+        let david = player(pd as u32);
+        if m.i32(david + 0x209c) == 0 { hungry += 1; }
+        if t % 200 == 0 && ai::strategy::revision(m, pd) >= 2 {
+            let metrics = ai::strategy::metrics(m, pd);
+            if metrics != last_strategy {
+                eprintln!("STRATEGY {t} plan/iron/dry/wet/import/switches/good/buys/cost/success/pauses/reroutes/diverted={metrics:?}");
+                last_strategy = metrics;
+            }
+        }
+        if attacks[0] == 0 && !launching && t % 200 == 0 && check_raids {
+            let blocked = ai::siege::obstacles(m, pd);
+            let count = blocked.iter().filter(|&&b| b).count();
+            if count == 0 { clear += 1; }
+            for (i, b) in blocked.into_iter().enumerate() {
+                if b { held[i] += 1; alone[i] += i32::from(count == 1); }
+            }
+        }
+        if check_raids {
+            for (k, last) in raids.iter_mut().enumerate() {
+                let s = raid_group(m, david, k as u64);
+                let g = GROUPS + s as u64 * 0x688;
+                let target = if s > 0 { m.i16(g + 0x64c) as i32 } else { 0 };
+                let current = (m.i32(g + 0x34), target, m.i32(g + 0x650));
+                if target > 0 && current != *last {
+                    let men = m.i16(g + 0x5c) as i32;
+                    check_raiders(m, s, men);
+                    eprintln!("RAID {t} spearmen={men} building={target} kind={}", b::kind(m, target));
+                }
+                *last = current;
+            }
+        }
+        for (peak, offset) in peaks.iter_mut().zip([0x2180, 0x50c, 0x209c, 0x30e8, 0x30f0]) {
+            *peak = (*peak).max(m.i32(david + offset));
+        }
+        if launching || t % 10000 == 0 { report_force(m, pd, t, launching); }
+        for (k, p) in [pd, pf].into_iter().enumerate() {
+            let r = player(p as u32);
+            let health = hp(m, p);
+            if t == 600 {
+                assert!(health > 0 && m.i32(r + ai::P_LORD) > 0);
+                assert_eq!(m.i32(0x188571bbc + p as u64 * 4), -1);
+                initial[k] = health;
+            }
+            low[k] = low[k].min((100 * health as i64 / initial[k] as i64) as i32);
+            let s = m.i32(r + 0x2ba4);
+            if s != 0 && state[k] == 0 { attacks[k] += 1; }
+            if s != state[k] || t % 10000 == 0 {
+                eprintln!("{t} {k} state={s} hp={health} gold={} people={} food={} home={} raid={} siege={} target={}",
+                    m.i32(r + 0x50c), m.i32(r + 0x2180), m.i32(r + 0x209c), m.i32(r + 0x30e8),
+                    m.i32(r + 0x30ec), m.i32(r + 0x30f0), m.i32(r + 0x2bd8));
+            }
+            state[k] = s;
+        }
+        if hp(m, pd) == 0 || hp(m, pf) == 0 {
+            result = match (hp(m, pd), hp(m, pf)) { (0, 0) => "draw", (0, _) => "loss", _ => "win" };
+            break;
+        }
+    }
+    assert!(l.tick() >= 600 && (result != "timeout" || l.tick() >= limit), "simulation stopped at {}", l.tick());
+    eprintln!("BLOCKS every=200 home/guard/storm/cover/reserve/crew/gold/ring/open/danger/collapse/target/counters any={held:?} sole={alone:?} clear={clear}");
+    eprintln!("FOOD empty_ticks={hungry}");
+    eprintln!("PEAK people/gold/food/home/siege={peaks:?}");
+    println!("DUEL {} slot={pd} {result} tick={} low={low:?} attacks={attacks:?}", crate::skirmish::LORDS[foe], l.tick());
+    custom_lords::set_in_game(pd as usize, None);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Head to head: Lord David against a built-in lord (PROBE_LORD, lobby index, default 8 = Frederick), you idle and on

@@ -63,12 +63,20 @@ pub(crate) struct Sidecars {
     extended: bool,
     pub hill: Option<crate::koth::Hill>,
     pub mission: Option<Mission>,
+    pub learning: Option<String>,
+}
+
+fn learning_path(path: &Path) -> PathBuf {
+    let mut file=path.as_os_str().to_owned();
+    file.push(".david");
+    file.into()
 }
 
 impl Sidecars {
-    fn files(&self, path: &Path) -> [(PathBuf, Option<String>); 3] {
+    fn files(&self, path: &Path) -> [(PathBuf, Option<String>); 4] {
         [(crate::extended::sidecar(path), self.extended.then(|| "1".into())),
          (crate::koth::Hill::sidecar(path), self.hill.as_ref().map(crate::koth::Hill::encode)),
+         (learning_path(path), self.learning.clone()),
          (Mission::sidecar(path), self.mission.map(Mission::encode))]
     }
 }
@@ -82,6 +90,8 @@ fn read_snapshot(path: &Path) -> io::Result<(Vec<u8>, Sidecars)> {
         extended: crate::extended::read_beside(path),
         hill: crate::koth::Hill::read_beside(path),
         mission: Mission::read_beside(path),
+        learning: fs::metadata(learning_path(path)).ok().filter(|s| s.is_file() && s.len()<=4096)
+            .and_then(|_|fs::read_to_string(learning_path(path)).ok()),
     };
     Ok((bytes, sidecars))
 }
@@ -204,9 +214,9 @@ impl Pending {
 
     /// DLL_SaveSaveGame on a copy: only the snapshot (~60 ms) is taken on the sim thread.
     #[cfg(feature = "live")]
-    pub fn save(self, m: &shc_sim::mem::Mem, elapsed_ms: u32, hill: Option<crate::koth::Hill>, mission: Option<Mission>, auto: bool) {
+    pub fn save(self, m: &shc_sim::mem::Mem, elapsed_ms: u32, hill: Option<crate::koth::Hill>, mission: Option<Mission>, learning: Option<String>, auto: bool) {
         let path = self.0.clone();
-        let sidecars = Sidecars { extended: shc_sim::ext::on(m), hill, mission };
+        let sidecars = Sidecars { extended: shc_sim::ext::on(m), hill, mission, learning };
         let mut c = m.clone();
         crate::achievements::to_save(&mut c); // the store counters into header block 4 (DE's DLL_SetAchValues)
         let worker = std::thread::Builder::new().spawn(move || {
@@ -445,7 +455,7 @@ fn test_dir(name: &str) -> PathBuf {
 
 #[cfg(test)]
 fn metadata() -> Sidecars {
-    Sidecars { extended: true, hill: Some(crate::koth::Hill { target: 300, ..Default::default() }), mission: Some(Mission::Campaign(7, 2)) }
+    Sidecars { extended: true, hill: Some(crate::koth::Hill { target: 300, ..Default::default() }), mission: Some(Mission::Campaign(7, 2)), learning: None }
 }
 
 #[test]
@@ -521,7 +531,7 @@ fn autosave_rotation() {
     fs::create_dir(Mission::sidecar(&next)).unwrap();
     assert!(Pending::reserve(next.clone()).unwrap().write(b"new", &metadata(), true).is_err());
     assert!(!next.exists() && !pending(&next) && oldest.exists());
-    for (p, _) in metadata().files(&oldest) { assert!(p.exists()); }
+    for (p, data) in metadata().files(&oldest) { assert_eq!(p.exists(),data.is_some()); }
     fs::remove_dir(Mission::sidecar(&next)).unwrap();
     Pending::reserve(next.clone()).unwrap().write(b"new", &metadata(), true).unwrap();
     for (p, _) in metadata().files(&oldest) { assert!(!p.exists()); }
@@ -543,16 +553,17 @@ fn background_save() {
     let path = dir.join("new folder/game.sav");
     let t = std::time::Instant::now();
     let mission = Some(Mission::Campaign(3, 1));
-    Pending::reserve(path.clone()).unwrap().save(&m, 61_000, None, mission, false);
+    Pending::reserve(path.clone()).unwrap().save(&m, 61_000, None, mission, Some("weights".into()), false);
     println!("caller back after {:?}", t.elapsed());
     wait(&path);
     assert_eq!(Mission::read_beside(&path), mission);
+    assert_eq!(read_snapshot(&path).unwrap().1.learning.as_deref(),Some("weights"));
     let e = entry(&path);
     assert_eq!((e.map.as_str(), e.preview.is_some(), e.play_ms), ("Crater Lake", true, 61_000));
     // A worker-side error reports failure, clears pending, and leaves the existing save playable.
     let old = fs::read(&path).unwrap();
     fs::create_dir(crate::koth::Hill::sidecar(&path)).unwrap();
-    Pending::reserve(path.clone()).unwrap().save(&m, 62_000, None, None, false);
+    Pending::reserve(path.clone()).unwrap().save(&m, 62_000, None, None, None, false);
     wait(&path);
     assert_eq!(Mission::read_beside(&path), mission);
     assert!(fs::read(&path).unwrap() == old);

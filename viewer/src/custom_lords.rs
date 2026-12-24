@@ -101,8 +101,38 @@ pub fn restore(m: &shc_sim::mem::Mem) {
         let kind = m.i32(0x188571c34 + p as u64 * 4);
         if kind != p as i32 + 0x1d { if in_game(p).is_some() { set_in_game(p, None) } continue; }
         let at = shc_sim::ai::F + kind as u64 * shc_sim::ai::CFG_STRIDE as u64;
-        let same = |c: &Custom| c.config.iter().take(377).enumerate().filter(|&(k, &v)| k != 1 && k != 0x114 && m.i32(at + k as u64 * 4) == v).count();
-        if let Some(c) = all.iter().max_by_key(|c| same(c)).filter(|c| same(c) + 2 >= c.config.len().min(377)) { set_in_game(p, Some(c.clone())) }
+        let saved_field = |k: usize| {
+            if matches!(m.i32(at + 305 * 4), 2 | 3) && shc_sim::ai::strategy::MEMORY.contains(&k) { 0 }
+            else { m.i32(at + k as u64 * 4) }
+        };
+        let same = |c: &Custom| c.config.iter().take(377).enumerate().filter(|&(k, &v)| k != 1 && k != 0x114 && saved_field(k) == v).count();
+        if let Some(c) = all.iter().max_by_key(|c| same(c)).filter(|c| same(c) + 2 >= c.config.len().min(377)) {
+            set_in_game(p, Some(c.clone()));
+        } else if let Some(david) = all.iter().find(|c| c.name == crate::lindschied::NAME) {
+            // David 1.5 through 2.2 share the same eight castles and media.
+            // Match the exact old checksum after undoing the two engine
+            // substitutions. Leave the saved AI and LAN matching untouched.
+            let mut saved = david.clone();
+            saved.config = (0..377).map(saved_field).collect();
+            saved.config[1] = 9;
+            saved.config[276] = 0;
+            let revision = std::mem::take(&mut saved.config[305]);
+            let base = crate::lord_share::checksum(&saved);
+            saved.config[305] = revision;
+            saved.version = match (base, revision) {
+                (crate::lindschied::V15_CHECKSUM, 0) => "1.5",
+                (crate::lindschied::V16_CHECKSUM, 0) => "1.6",
+                (crate::lindschied::V17_CHECKSUM, 0) => "1.7",
+                (crate::lindschied::V20_CHECKSUM, 0) => "2.0",
+                (crate::lindschied::V21_CHECKSUM, 0) => "2.1",
+                (crate::lindschied::V21_CHECKSUM, 1) => "2.2-rank",
+                (crate::lindschied::V21_CHECKSUM, 2) => "2.2-memory",
+                (crate::lindschied::V21_CHECKSUM, 3) => "2.2-fund",
+                (11255495967362998295, 3) => "2.2-screen-13",
+                _ => continue,
+            }.into();
+            set_in_game(p, Some(saved));
+        }
     }
 }
 /// The reaction videos as minimap clips (video.rs plays .vid files only), off the UI thread (export_custom keeps the
@@ -293,6 +323,7 @@ pub(crate) fn load(dir: &Path) -> Option<Custom> {
     let ext = |p: &Path, e: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(e));
     let (config, version) = files.iter().filter(|p| ext(p, "lordjson")).find_map(|p| {
         let text = std::fs::read_to_string(p).ok()?;
+        if crate::update::newer(&min_app(&text), crate::update::VERSION) { return None; }
         Some((lordjson(&text)?, version(&text)))
     })?;
     let aivs = files.iter().filter(|p| ext(p, "aivjson")).filter_map(|p| aivjson(&std::fs::read_to_string(p).ok()?)).collect();
@@ -331,6 +362,10 @@ pub fn lordjson(text: &str) -> Option<Vec<i32>> {
     cfg[STORMS_WHEN_HIT_FIELD] = lord.int("storms_when_hit") as i32;
     // and houses while his peasants wait for arms, in the free field 303
     cfg[MORE_HOUSES_FIELD] = lord.int("more_houses") as i32;
+    cfg[CAMPAIGN_FIELD] = lord.int("adaptive_campaign") as i32;
+    let revision = lord.int("strategy_revision");
+    if revision != 0 && (cfg[CAMPAIGN_FIELD] != 4 || !(1..=3).contains(&revision)) { return None; }
+    cfg[305] = revision as i32;
     Some(cfg)
 }
 /// The AIC field of our `smart_raids` key (the sim's `ext::SMART_RAIDS`, a byte offset; the sim crate is only linked
@@ -354,6 +389,9 @@ const _: () = assert!(STORMS_WHEN_HIT_FIELD as i64 * 4 == shc_sim::ext::STORMS_W
 const MORE_HOUSES_FIELD: usize = 303;
 #[cfg(feature = "live")]
 const _: () = assert!(MORE_HOUSES_FIELD as i64 * 4 == shc_sim::ext::MORE_HOUSES);
+const CAMPAIGN_FIELD: usize = 304;
+#[cfg(feature = "live")]
+const _: () = assert!(CAMPAIGN_FIELD as i64 * 4 == shc_sim::ext::ADAPTIVE_CAMPAIGN);
 
 /// Our `version` key of a .lordjson (DE ignores it): the lord's own version, "2026-10-26" for a date, "" when it sets
 /// none. Not the app's: a lord is updated on its own (lord_share.rs, the `lords` release).

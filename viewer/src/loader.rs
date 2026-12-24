@@ -344,13 +344,18 @@ impl crate::App {
                 let mut l = live::Live::from_mem(m);
                 l.hill = saved.hill;
                 l.mission = saved.mission;
+                if l.hill.is_none() && l.mission.is_none() {
+                    l.learning=crate::opponent::Session::start(l.mem(),saved.learning.as_deref(),false);
+                }
                 l
             }
             Request::Skirmish(lobby) => {
                 if lobby.competitive { session.rate = Some(skirmish::COMPETITIVE_SPEED as f32); }
                 let hill = lobby.hill;
                 session.lobby = Some(lobby);
-                live::Live::from_mem(m).with_hill(hill)
+                let mut live=live::Live::from_mem(m).with_hill(hill);
+                if hill==0 { live.learning=crate::opponent::Session::start(live.mem(),None,true); }
+                live
             }
             Request::Mission { id, from_story } => {
                 briefing = Some(menu::Menu::briefing(id, from_story));

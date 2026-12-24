@@ -152,6 +152,7 @@ mod sim {
         editor: Option<i32>,                      // the map editor's brush size while its tool input repeats (editor.rs)
         pub hill: Option<crate::koth::Hill>,      // King of the Hill (koth.rs); a replay's is its Player's
         pub mission: Option<crate::saves::Mission>, // the trail / campaign mission this game is (saves::Mission, next to its saves)
+        pub(crate) learning: Option<crate::opponent::Session>,
         #[cfg(test)]
         pub autosave_next: Option<std::path::PathBuf>, // inject a due save without using the player's folder
     }
@@ -162,12 +163,15 @@ mod sim {
             let (m, saved) = crate::saves::load(std::path::Path::new(path)).unwrap_or_else(|e| panic!("{e}"));
             let mut live = Self::from_mem(m);
             live.hill = saved.hill;
+            if live.hill.is_none() && saved.mission.is_none() {
+                live.learning=crate::opponent::Session::start(&mut live.m,saved.learning.as_deref(),false);
+            }
             live
         }
 
         pub(super) fn save_snapshot(&self, save: crate::saves::Pending, auto_ms: Option<u32>) {
             let elapsed = auto_ms.unwrap_or_else(|| self.t0.elapsed().as_millis() as u32);
-            save.save(&self.m, elapsed, self.hill.clone(), self.mission, auto_ms.is_some());
+            save.save(&self.m, elapsed, self.hill.clone(), self.mission, self.learning.as_ref().map(|s|s.snapshot()), auto_ms.is_some());
         }
 
         #[cfg(test)]
@@ -197,7 +201,7 @@ mod sim {
             let me = m.i32(ma::LOCAL).max(1);
             Self { radar_n, m, last: vec![[0; 21]; 320_800], tiles, t0: std::time::Instant::now(), sent: false, view: None, preview: vec![],
                 mouse: [-1, -1], centre: [400, 400, 30, 30], pos: None, flattened: false, ret: vec![0; shc_sim::hudstate::RET_LEN], sel: vec![], held: None,
-                troop: Default::default(), idx: vec![], ev: Default::default(), me, net: None, tap: Some(crate::game_replay::Tap::record()), editor: None, hill: None, mission: None,
+                troop: Default::default(), idx: vec![], ev: Default::default(), me, net: None, tap: Some(crate::game_replay::Tap::record()), editor: None, hill: None, mission: None, learning: None,
                 #[cfg(test)] autosave_next: None }
         }
 
@@ -317,6 +321,11 @@ mod sim {
             // King of the Hill counts between ticks, after the tap: its end-of-game writes are recorded front-end
             // writes, which a replay plays back (it counts in its Player, koth.rs)
             crate::koth::after_tick(&mut self.hill, &mut self.m, true);
+            if step && self.net.is_none() && self.hill.is_none() && self.mission.is_none()
+                && !self.tap.as_ref().is_some_and(|tap|tap.playing())
+                && self.learning.as_mut().is_some_and(|session| !session.step(&mut self.m)) {
+                self.learning=None;
+            }
             if let Some((path, ms)) = autosave {
                 match crate::saves::Pending::reserve(path.clone()) {
                     Ok(save) => self.save_snapshot(save, Some(ms)),

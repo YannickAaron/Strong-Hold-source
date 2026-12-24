@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 TARGET=aarch64-apple-ios; PLATFORM=iPhoneOS
 [ "${1:-}" = "--sim" ] && { TARGET=aarch64-apple-ios-sim; PLATFORM=iPhoneSimulator; shift; }
 OUT="${1:-target/ios}"
-VERSION="${SHC_VERSION:-0.1.0}"
+VERSION="${SHC_VERSION:-$(awk -F'\"' '/^version = /{print $2; exit}' Cargo.toml)}"
 APP="$OUT/Strong Hold.app"
 # Homebrew's rustc has no iOS std: build with rustup's
 RUSTC="$(rustup which rustc)" SHC_VERSION="$VERSION" "$(rustup which cargo)" build --release --target $TARGET

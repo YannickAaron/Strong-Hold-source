@@ -34,13 +34,6 @@ pub enum ImportErr {
     Bad(String),
 }
 
-/// Our version, as a lord's `min_app` is compared to it (tests: SHC_TEST_APP_VERSION).
-fn app_version() -> &'static str {
-    #[cfg(test)]
-    if let Ok(v) = std::env::var("SHC_TEST_APP_VERSION") { return Box::leak(v.into_boxed_str()); }
-    crate::update::VERSION
-}
-
 /// One file of the zip, already placed: (CustomLords | CustomMedia, lord name, path inside the lord's folder, bytes).
 type Entry = (&'static str, String, PathBuf, Vec<u8>);
 
@@ -51,6 +44,10 @@ pub fn import(file: &Path, replace: bool) -> Result<Vec<String>, ImportErr> {
 }
 
 fn import_into(file: &Path, root: &Path, replace: bool) -> Result<Vec<String>, ImportErr> {
+    import_for_version(file, root, replace, crate::update::VERSION)
+}
+
+fn import_for_version(file: &Path, root: &Path, replace: bool, app: &str) -> Result<Vec<String>, ImportErr> {
     let bad = |e: String| ImportErr::Bad(e);
     // a wrongly picked huge file: refused before it is read into memory
     if std::fs::metadata(file).is_ok_and(|m| m.len() > MAX_TOTAL) { return Err(bad(format!("{}: too big for a lord", file.display()))); }
@@ -66,7 +63,7 @@ fn import_into(file: &Path, root: &Path, replace: bool) -> Result<Vec<String>, I
         let text = String::from_utf8(cfg.3.clone()).map_err(|_| bad(format!("{n}: the .lordjson is not text")))?;
         custom_lords::lordjson(&text).ok_or_else(|| bad(format!("{n}: the .lordjson does not parse")))?;
         let need = custom_lords::min_app(&text);
-        if crate::update::newer(&need, app_version()) { return Err(bad(format!("{n} needs Strong Hold {need} (this is {}): update the app first, Options > Update", app_version()))); }
+        if crate::update::newer(&need, app) { return Err(bad(format!("{n} needs Strong Hold {need} (this is {app}): update the app first, Extras > Update"))); }
         for a in lords.by_ref().filter(|e| ext(&e.2) == "aivjson") {
             let t = String::from_utf8(a.3.clone()).ok().and_then(|t| custom_lords::aivjson(&t));
             if t.is_none_or(|b| shc_formats::aiv::parse(&b).is_err()) { return Err(bad(format!("{n}: castle {} does not parse", a.2.display()))); }
@@ -424,13 +421,16 @@ mod tests {
         let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/lindschied/Lord-David-von-Lindschied.zip");
         if !f.exists() { return; }
         let root = dir("david").join("profile");
-        assert_eq!(import_into(&f, &root, false), Ok(vec!["Lord David von Lindschied".into()]));
+        assert!(matches!(import_for_version(&f, &root, false, "0.25.6"), Err(ImportErr::Bad(e)) if e.contains("needs Strong Hold 0.25.7")));
+        assert_eq!(import_for_version(&f, &root, false, "0.25.7"), Ok(vec!["Lord David von Lindschied".into()]));
         let (l, m) = (root.join("CustomLords/Lord David von Lindschied"), root.join("CustomMedia/Lord David von Lindschied"));
         assert!(l.join("trailer.webm").exists() && l.join("face.png").exists() && l.join("sprite/sprites.tsv").exists());
         assert_eq!(std::fs::read_dir(&m).unwrap().count(), 66, "44 wav (30 lines + lobby add / kick + 12 reactions) + 20 webm + text.txt + react.txt");
         let c = custom_lords::load(&l).expect("loads");
-        assert!(!c.version.is_empty(), "his zip carries his version");
+        assert_eq!(c.version, "2.2-fund");
+        assert_eq!(c.config[305], 3);
         assert_eq!(c.aivs.len(), 8);
+        assert_eq!(checksum(&c), GOLDEN, "the zip must match the playtested config and castles");
     }
 
     /// Compatibility gate: Lord David's committed files (re/lindschied, what pack_zip.py ships) still read as the
@@ -443,10 +443,47 @@ mod tests {
         let config = custom_lords::lordjson(&std::fs::read_to_string(src.join("Lord David von Lindschied.lordjson")).unwrap()).unwrap();
         let aivs: Vec<Vec<i16>> = (1..9).map(|k| custom_lords::aivjson(&std::fs::read_to_string(src.join(format!("castles/lindschied_{k}.aivjson"))).unwrap()).unwrap()).collect();
         let c = Custom { config, aivs, ..Default::default() };
-        assert_eq!((c.config.len(), c.config[0], c.config[276], c.config[299], c.config[300], c.config[301], c.config[302], c.config[303]), (377, 9, 0, 1, 1, 1, 1, 1), "opponent_type, parent left to the engine, smart_raids, towers_first, keeps_buildings, storms_when_hit, more_houses");
+        assert_eq!((c.config.len(), c.config[0], c.config[276]), (377, 9, 0));
+        assert_eq!(&c.config[190..=196], &[0, 12, 0, 0, 0, 8, 4]);
+        assert_eq!(c.config[190..218].iter().sum::<i32>(), 24, "no extra starting troops");
+        assert_eq!(&c.config[299..=304], &[1, 1, 1, 1, 1, 4]);
+        assert_eq!((c.config[97], c.config[143] + c.config[152] + c.config[155] + c.config[160]), (60, 150));
         assert_eq!(checksum(&c), GOLDEN, "Lord David's config + castles changed: a lord-format change?");
     }
-    const GOLDEN: u64 = 2178671389865578895;
+    const GOLDEN: u64 = 5815602336817167489;
+
+    #[test]
+    #[ignore = "local playtest ZIPs; run with SHC_VERSION=0.25.7-local"]
+    fn david_playtest_imports() {
+        let d = dir("david-playtest");
+        let root = d.join("profile");
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        let name = crate::lindschied::NAME;
+        for (ver, rev, file) in [
+            ("2.2-memory", 2, "ai-playtest-2.2/Lord-David-von-Lindschied-2.2-memory.zip"),
+            ("2.2-fund", 3, "ai-playtest-2.2/Lord-David-von-Lindschied-2.2-fund.zip"),
+            ("2.2-screen-13", 3, "ai-playtest-2.2/Lord-David-von-Lindschied-2.2-screen-13.zip"),
+            ("2.1", 0, "ai-playtest-2.1/Lord-David-von-Lindschied.zip"),
+        ] {
+            assert_eq!(import_into(&target.join(file), &root, true), Ok(vec![name.to_string()]));
+            let mut c = custom_lords::load(&root.join("CustomLords").join(name)).unwrap();
+            assert_eq!((c.version.as_str(), c.config[305]), (ver, rev));
+            assert_eq!(c.aivs.len(), 8);
+            assert_eq!(std::fs::read_dir(root.join("CustomMedia").join(name)).unwrap().count(), 66);
+            eprintln!("{ver} config and castle checksum: {}", checksum(&c));
+            c.config[305] = 0;
+            if ver == "2.2-screen-13" {
+                assert_eq!(checksum(&c), 11255495967362998295);
+                for (field, trial, original) in [(12, 30, 33), (22, 16, 10), (25, 4, 8), (26, 12, 20),
+                                                 (42, 40, 60), (44, 4, 10), (46, 4, 6)] {
+                    assert_eq!(c.config[field], trial);
+                    c.config[field] = original;
+                }
+            }
+            assert_eq!(checksum(&c), crate::lindschied::V21_CHECKSUM);
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     /// A lord whose `min_app` is newer than this app is refused, the message naming both versions and the app update;
     /// one that is older or has none imports.
@@ -455,16 +492,14 @@ mod tests {
         let d = dir("minapp");
         let root = d.join("profile");
         let lj = |need: &str| String::from_utf8(lordjson()).unwrap().replacen("{\"lord\":{", &format!("{{\"lord\":{{\"min_app\":\"{need}\","), 1).into_bytes();
-        std::env::set_var("SHC_TEST_APP_VERSION", "0.4.2");
         for (need, ok) in [("0.5.0", false), ("v0.4.3", false), ("0.4.2", true), ("0.1.0", true), ("", true), ("junk", true)] {
             let f = d.join("l.zip");
             std::fs::write(&f, zip(&[("CustomLords/X/X.lordjson", &lj(need))])).unwrap();
-            let r = import_into(&f, &root, true);
+            let r = import_for_version(&f, &root, true, "0.4.2");
             if ok { assert_eq!(r, Ok(vec!["X".into()]), "{need}"); } else {
                 match r { Err(ImportErr::Bad(e)) => assert!(e.contains(&format!("needs Strong Hold {need}")) && e.contains("this is 0.4.2") && e.contains("update the app"), "{need}: {e}"), r => panic!("{need}: {r:?}") }
             }
         }
-        std::env::remove_var("SHC_TEST_APP_VERSION");
         let _ = std::fs::remove_dir_all(&d);
     }
 

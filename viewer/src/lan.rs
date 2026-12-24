@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
 // 7: custom lords; 8: Extended rules; 9: competitive games and custom maps; 10: T + 1 gate (MIN_DELAY 2).
-const VERSION: u32 = 11; // 11: hill placement, AI, koth3 state and outpost limits must agree on every peer.
+const VERSION: u32 = 12; // 12: conquest AI, raid orders, strategy memory and hill coordination.
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
 /// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.
@@ -903,8 +903,10 @@ pub fn game(l: &Lobby, me: i32, seed: i32) -> Result<shc_sim::mem::Mem, String> 
     }
     let map = crate::map_share::find(&l.map, l.map_sum).ok_or(format!("{} is not on this machine", l.map))?;
     // the custom lords by this machine's own list (name + checksum); one missing here cannot start
-    let ais = crate::lord_share::from_wire(&l.ais, &l.customs);
+    // missing() can populate a cold lord list. Resolve indexes only after
+    // that scan, otherwise both peers can silently start with an empty slot.
     if let Some(n) = crate::lord_share::missing(&l.customs).first() { return Err(format!("{n} is not installed here: import his zip first")); }
+    let ais = crate::lord_share::from_wire(&l.ais, &l.customs);
     let base = crate::skirmish::Lobby { ais, fairness: l.fairness, goods: l.goods, outposts: l.outposts, seed, extended: l.extended, ..crate::skirmish::Lobby::new(map.clone()) };
     let n = crate::skirmish::start_positions(&map).ok_or(format!("{} is not a skirmish map", l.map))?;
     if (n as usize) < l.players() { return Err(format!("{} has {n} start positions for {} players", l.map, l.players())); }
@@ -2941,6 +2943,12 @@ mod tests {
         use crate::live::{Live, TroopIn};
         let me = net.me;
         let mut l = Live::from_mem(game(&lobby, me, seed).expect("game"));
+        let custom = !lobby.customs.is_empty();
+        if custom {
+            let lord = crate::custom_lords::in_game(3).expect("peer missing its custom lord");
+            assert_eq!(crate::lord_share::checksum(&lord), lobby.customs[0].1);
+            assert_eq!(shc_sim::ai::strategy::revision(l.mem_ref(), 3), lord.config[305]);
+        }
         let t0 = l.tick();
         let mut ls = Lockstep::new(net, delay, t0);
         ls.hash_every = 1;
@@ -3022,6 +3030,11 @@ mod tests {
         assert!(n.error.is_none(), "player {me}: {:?}", n.error);
         let checked = n.hashes_checked;
         let sums = shc_sim::mp::sync_check(l.mem()).unwrap();
+        if custom && ticks >= 1600 && shc_sim::ai::strategy::revision(l.mem_ref(), 3) >= 2 {
+            let metrics = shc_sim::ai::strategy::metrics(l.mem_ref(), 3);
+            eprintln!("peer {me}: custom lord strategy {metrics:?}, {checked} checks");
+            assert!(metrics[5] > 0, "AI must actually have run");
+        }
         done.wait(); // neither peer drops its connection before both are through
         (me, l.tick(), checked, sums)
     }
@@ -3108,17 +3121,32 @@ mod tests {
     #[cfg(feature = "live")]
     #[test]
     fn custom_lord_lan() {
+        check_lord_lan(false);
+    }
+
+    #[cfg(feature = "live")]
+    #[test]
+    #[ignore = "two loopback peers, installed map and strategy-enabled custom AI"]
+    fn strategy_lord_lan() {
+        check_lord_lan(true);
+    }
+
+    #[cfg(feature = "live")]
+    fn check_lord_lan(strategy: bool) {
         if !crate::skirmish::maps_dir().join("Crater Lake.map").exists() { return; }
         use crate::{custom_lords::BASE, lord_share};
         let ticks: i32 = std::env::var("SHC_MP_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000);
         // a player folder with "Test Lord": Frederick's config, flat field names, his castles by fallback
-        let dir = std::env::temp_dir().join(format!("shc-lan-lord-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("shc-lan-lord-{strategy}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("CustomLords/Test Lord")).unwrap();
         let row: Vec<&str> = include_str!("../../re/data/ai_lords.tsv").lines().find(|l| l.starts_with("10\t")).unwrap().split('\t').skip(1).collect();
         let names = include_str!("../../re/data/aic_fields.tsv").lines().skip(1).map(|l| l.split('\t').nth(3).unwrap());
         let body: Vec<String> = names.zip(&row).take(280).map(|(n, v)| format!("\"{n}\":{v}")).collect();
-        std::fs::write(dir.join("CustomLords/Test Lord/Test Lord.lordjson"), format!("{{\"lord\":{{{}}}}}", body.join(","))).unwrap();
+        let text = if strategy {
+            include_str!("../../re/lindschied/Lord David von Lindschied.lordjson").to_owned()
+        } else { format!("{{\"lord\":{{{}}}}}", body.join(",")) };
+        std::fs::write(dir.join("CustomLords/Test Lord/Test Lord.lordjson"), text).unwrap();
         crate::skirmish::set_test_profile(dir.clone());
         assert_eq!(crate::custom_lords::rescan(), 1);
         let mut host = Net::test_host();
@@ -3150,6 +3178,7 @@ mod tests {
         while client.started.is_none() && t0.elapsed() < Duration::from_secs(10) { client.poll(); std::thread::sleep(Duration::from_millis(2)); }
         let (cl, cs, cd) = client.started.clone().expect("client got Start");
         let m = game(&lobby, 1, seed).expect("custom lord game");
+        if strategy { assert_eq!(shc_sim::ai::strategy::revision(&m, 3), 3); }
         assert_eq!((m.i32(0x188571c34 + 3 * 4), m.i32(shc_sim::ai::F + (3 + 0x1d) * 0x5e4)), (3 + 0x1d, 9), "the AI is the custom lord, Frederick's config");
         assert_eq!(crate::custom_lords::in_game(3).map(|c| c.name), Some("Test Lord".into()));
         let done = Arc::new(std::sync::Barrier::new(2));
