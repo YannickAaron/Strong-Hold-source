@@ -274,6 +274,8 @@ impl App {
                 true
             }
             _ if scripted() => false, // shots: real gestures / keys stay out (main.rs ignores the real mouse too)
+            WindowEvent::MouseWheel { .. } | WindowEvent::PinchGesture { .. } | WindowEvent::RotationGesture { .. }
+                if self.end.scoring() && self.menu.is_none() => true,
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat
                 && !self.menu.as_ref().is_some_and(|m| m.capturing()) => {
                 match &event.logical_key {
@@ -411,6 +413,7 @@ impl App {
     pub(crate) fn save_dialog(&mut self) { if self.live() { self.open_menu(|m| m.open_save()) } }
 
     pub(crate) fn cmd(&mut self, c: Cmd, el: &ActiveEventLoop) {
+        if self.end.scoring() && self.menu.is_none() && matches!(c, Cmd::Save | Cmd::Load | Cmd::Options) { return; }
         match c {
             Cmd::Quit => self.quit(el),
             Cmd::QuitYes => el.exit(),

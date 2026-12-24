@@ -308,6 +308,19 @@ pub struct Score { e: J, stars: [i64; 9], page: u8, sort: u8, rev: bool, hits: V
 impl Score {
     pub fn new(e: J) -> Self { Score { stars: stars(&e), e, page: 0, sort: 0, rev: false, hits: vec![], lay: Menu::main() } }
 
+    /// The live lobby knows each LAN player's actual name. The saved Masters
+    /// entry only has a human/AI flag and would repeat the local profile.
+    pub fn with_players(mut e: J, ui: &Ui, players: &[String; 9]) -> Self {
+        let names = e.strs("playerName").into_iter().enumerate().map(|(i, name)| {
+            J::Str(match players.get(i) {
+                Some(key) if !key.is_empty() => ui.text_of(key),
+                _ => name,
+            })
+        }).collect();
+        e.set("playerName", J::Arr(names));
+        Self::new(e)
+    }
+
     /// The rows top to bottom (MO_MP_PlayersVisible: valid slots only).
     pub fn rows(&self) -> Vec<usize> {
         let mut o = order(&self.e, self.sort);
@@ -317,7 +330,7 @@ impl Score {
     }
 
     /// `again`: the game can be restarted (Play Again shown); `saved`: its replay was saved.
-    pub fn draw(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, won: bool, again: bool, saved: bool, w: f32, h: f32, cursor: [f32; 2]) {
+    pub fn draw(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, result: u8, again: bool, saved: bool, w: f32, h: f32, cursor: [f32; 2]) {
         let rows = self.rows();
         let m = &mut self.lay;
         m.s = (w / 1920.0).min(h / 1080.0);
@@ -329,7 +342,7 @@ impl Score {
         Ui::fill(out, m.r(62.0, 202.0, 1796.0, 261.0 + 70.0 * n), [0.0, 0.0, 0.0, 0.6]);
         m.frame(out, 60.0, 200.0, 1800.0, 265.0 + 70.0 * n, false);
         m.o[1] += 50.0 * m.s; // WGT_Heading2 in the grid's 150 px first row (50 px down)
-        let title = ui.text_of(if won { "TEXT_MAINOPTIONS_017" } else { "TEXT_MAINOPTIONS_018" });
+        let title = ui.text_of(match result { 1 => "TEXT_MAINOPTIONS_017", 3 => "Battle over", _ => "TEXT_MAINOPTIONS_018" });
         m.heading(ui, out, 602.5, &title);
         m.o[1] -= 50.0 * m.s;
         let mut hits: Vec<([f32; 4], Btn)> = vec![];
@@ -391,7 +404,7 @@ impl Score {
         hits.push((p, Btn::Exit));
         let buttons = [("Play Again", Btn::Again), ("Main Menu", Btn::Menu), (if saved { "Replay saved" } else { "Save Replay" }, Btn::Replay), ("Graphs", Btn::Graphs)];
         for (k, (label, b)) in buttons.into_iter().filter(|b| again || b.1 != Btn::Again).enumerate() {
-            let p = m.r(110.0 + 250.0 * k as f32, by + 21.0, 230.0, 48.0);
+            let p = m.r(110.0 + 300.0 * k as f32, by + 21.0, 280.0, 48.0);
             ui.text_button(out, label, p, hot(p), false, b != Btn::Replay || !saved);
             hits.push((p, b));
         }

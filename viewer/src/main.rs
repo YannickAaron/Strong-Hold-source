@@ -13,6 +13,7 @@ mod ipa; // "Strong Hold iPhone Builder" (ipa.rs)
 mod audio;
 mod cursor;
 mod endgame;
+mod aftermath;
 mod koth; // the King of the Hill game mode (koth.rs)
 mod extended; // Extended rules beside a save (extended.rs)
 mod gestures;
@@ -557,6 +558,7 @@ struct Play {
     dirty: Vec<usize>,
     objs: Vec<Tri>, // rebuilt when a tick is applied, sorted by (row, sub-slot, y, id)
     obj_rows: Vec<i32>, // iso row of each objs triangle
+    battle_done: bool, // the final pose has actually been rendered, even after a long frame
     playing: bool,
     rate: f32, // ticks/s (game speed)
     ff: bool,  // Tab held: fast-forward, ticks as fast as the sim runs
@@ -728,6 +730,7 @@ impl App {
 
     /// Escape: in game the pause menu (sim paused), in the menu one screen back; quits the --replay / --map viewers.
     fn escape(&mut self, el: &ActiveEventLoop) {
+        if self.menu.is_none() && self.end.scoring() { self.end.results(); return; }
         if self.intro.take().is_some() { return; } // KeyManager: Escape ends the start-up intro
         #[cfg(feature = "live")]
         if self.lan_escape() { return; } // closes a LAN game's chat line (lan.rs)
@@ -744,6 +747,7 @@ impl App {
 
     /// The cursor is on the tutorial panel (its clicks don't reach the map).
     fn on_tutorial(&self) -> bool {
+        if self.end.scoring() { return false; }
         let (Some(t), Some(g)) = (&self.tutorial, &self.gfx) else { return false };
         let sz = crate::win_size(&g.window).to_logical::<f32>(g.window.scale_factor());
         t.over(sz.width, sz.height, self.cam.cursor)
@@ -989,9 +993,11 @@ impl App {
 
     /// Shared by --replay and --live: tick 0's tiles become the static buffer, then ticks 1..=start are applied.
     fn start_play(&mut self, ticks: Vec<Vec<replay::Rec>>, huds: Vec<hud::HudState>, start: usize, names: &[String], playing: bool, rate: Option<f32>) {
+        self.end = Default::default();
+        self.stats = Default::default();
         let rate = rate.unwrap_or_else(|| skirmish::Settings::load().game_speed());
         let mut p = Play { ticks, huds, at: 0, world: replay::World::new(), gm: replay::Gm::new(names), slot: vec![], dirty: vec![],
-            objs: vec![], obj_rows: vec![], playing, rate, ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: HashMap::new(), title: (false, 0, -1), live: None, banter: Default::default() };
+            objs: vec![], obj_rows: vec![], battle_done: false, playing, rate, ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: HashMap::new(), title: (false, 0, -1), live: None, banter: Default::default() };
         let mut dirty = vec![];
         p.world.apply(&p.ticks[0], &mut dirty);
         // Slots only for cells tick 0 draws (it resends every tile; GM 38 = off-map ring, never drawn).
@@ -1108,7 +1114,24 @@ impl App {
             let a = replay::turn_frames(t.last, t.target);
             Some(a[((e / t.secs * (a.len() - 1) as f32) as usize).min(a.len() - 1)] + replay::turn_base(r[20] & 0xff)?)
         };
+        let battle = p.huds.get(p.at - 1).and_then(|h| h.battle.as_ref());
+        let elapsed = self.end.summary_time().unwrap_or(0.0);
+        p.battle_done = battle.is_some_and(|b| elapsed >= b.duration());
         for (&(_, id), r) in &p.world.objs {
+            // Don't leave orders or the keep's floating income scroll suspended in the ending shot.
+            if battle.is_some() && (matches!(r[0], 8 | 9) || (r[0] == 3 && (40..=47).contains(&r[20]))) { continue; }
+            if let (2, Some(b)) = (r[0], battle) {
+                if let Some(pose) = b.pose(&p.world, id, r, elapsed) {
+                    if pose.alpha <= 0.0 { continue; }
+                    let sprite = |img| p.gm.lord(r[3], img, r[7]).or_else(|| p.gm.body(r[3], img).map(|s| p.gm.own(s, r[7])));
+                    let Some(s) = sprite(pose.image).or_else(|| sprite(r[4])) else { continue };
+                    let v = replay::pivot((r[20] & 0xff) as i32);
+                    let pos = [pose.base[0] + v[0], pose.base[1] + v[1] + r[17] as f32 * 2.0];
+                    let key = (pose.row, 42, (pos[1] * 64.0) as i32, id);
+                    objs.push((key, s, pos, [1.0, 1.0, 1.0, pose.alpha], p.gm.team(r[3], r[7], &p.world.colours), 1.0));
+                    continue;
+                }
+            }
             let (base, next) = if r[0] == 2 { chimp_base(&p, id, r) } else { ([0.0; 2], None) };
             if r[0] == 2 { drawn.push((id, base)); }
             // GameMap.addUpdateOrg / addUpdateChimp / addUpdateBuildingAnim; k5 = -heightAboveGround×32 for org + chimp
@@ -1193,7 +1216,7 @@ impl App {
                 let a2 = if f2 != 198 { alpha } else if fade < 32 { (32 - fade) as f32 / 32.0 } else { 0.0 };
                 if a2 > 0.0 { add(1, f2, go2, [b[0] + v[0], b[1] + v[1] + (r[18] - rope) as f32 * 2.0], a2, p.gm.team(f2, r[13] >> 11, &p.world.colours)); }
                 add(2, f2, go3, [b[0] + v[0], b[1] + v[1] + r[19] as f32 * 2.0], alpha, [0.0; 4]);
-                if let Some(m) = p.world.marks.get(&id).copied() {
+                if let Some(m) = p.world.marks.get(&id).copied().filter(|_| battle.is_none()) {
                     let at = |x: i16, y: i16| [b[0] + x as f32 * 2.0, b[1] + y as f32 * 2.0];
                     add(3, 189, m[4], at(m[1], m[2]), alpha, p.gm.team(189, m[7], &p.world.colours));
                     add(4, 16, m[10], at(m[8], m[9]), 1.0, [0.0; 4]);
@@ -1237,7 +1260,11 @@ impl App {
                 p.objs.push(tri);
                 p.obj_rows.push(row);
             }
+            let first = p.objs.len();
             self.push_c(&mut p.objs, s, pos, k, color, team);
+            if let Some(b) = battle.filter(|_| key.1 == 42) {
+                b.fall(key.3, elapsed, pos, &mut p.objs[first..]);
+            }
             p.obj_rows.resize(p.objs.len(), key.0);
         }
         for (row, tri) in stones { p.objs.push(tri); p.obj_rows.push(row); }
@@ -1258,9 +1285,14 @@ impl App {
         if std::mem::take(&mut self.end.save) { // the end screen's Save Replay
             if let Some(l) = self.play.as_ref().and_then(|p| p.live.as_ref()) { l.send(live::Cmd::SaveReplay); }
         }
-        if let Some(on) = self.end.graphs.take() { self.stats.on = on; } // the score screen's Graphs
         let Some(p) = self.play.as_mut() else { return };
-        if self.end.scoring() { p.playing = false; } // the score screen stops the game (endgame.rs)
+        if self.end.scoring() {
+            p.playing = false;
+            p.ff = false;
+            self.cam.keys = [false; 4];
+            self.cam.drag = false;
+            self.cam.zoom_anim = None;
+        }
         let mut n = steps;
         // at most 0.1 s of ticks per frame: a long frame (load, window drag) must not turn into a catch-up burst
         let rate = if p.ff { f32::INFINITY } else { p.rate };
@@ -1297,6 +1329,7 @@ impl App {
                     }
                 }
                 p.huds[0] = f.hud;
+                if p.huds[0].end.as_ref().is_some_and(|e| e.result != 0) { p.playing = false; }
                 #[cfg(feature = "live")]
                 if self.rp.is_none() && self.menu.is_none() && !lan::in_game() {
                     if let Some(line) = p.banter.message(&p.huds[0], Instant::now(),
@@ -1458,7 +1491,7 @@ impl App {
                 (Some("mark"), _) => self.cmd(ux::Cmd::MarkInput, el),
                 (Some("m"), Some((x, y))) => (self.cam.cursor, self.cam.cursor_in) = ([x.parse().unwrap(), y.parse().unwrap()], true),
                 (Some("d"), _) if self.menu.is_some() => if let Some(go) = self.menu.as_mut().unwrap().click(self.cam.cursor) { self.menu_go(go, el) },
-                (Some("u"), _) if self.menu.is_some() => {}
+                (Some("u"), _) if self.menu.is_some() => if let Some(go) = self.menu.as_mut().unwrap().release(self.cam.cursor) { self.menu_go(go, el) },
                 (Some("r"), _) if self.menu.is_some() => self.menu.as_mut().unwrap().right_click(self.cam.cursor),
                 (Some("e"), _) => self.escape(el),
                 // frame:w:W,H resizes the window (logical px), for layout checks
@@ -1489,6 +1522,7 @@ impl App {
                 #[cfg(feature = "live")]
                 (Some("d"), _) if self.rp.as_ref().is_some_and(|c| c.over(self.cam.cursor)) => if let (Some(c), Some(p)) = (&mut self.rp, &mut self.play) { c.click(self.cam.cursor, &mut p.playing, &mut p.rate) },
                 (Some("d"), _) if self.menu.is_none() && self.on_tutorial() => self.tutorial_click(el),
+                (Some("d"), _) if self.stats.over(self.cam.cursor) => { self.stats.click(self.cam.cursor); }
                 (Some("d"), _) if self.end.over(self.cam.cursor) => if let Some(e) = self.end.click(self.cam.cursor) { self.end_exit(e, el) },
                 (Some("d"), _) => self.left_button(true),
                 (Some("u"), _) => self.left_button(false),
@@ -2091,8 +2125,17 @@ impl App {
                 let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y, MouseScrollDelta::PixelDelta(p) => p.y as f32 / 30.0 };
                 self.menu.as_mut().unwrap().wheel(dy);
             }
-            // Options > Hotkeys waiting for a key (KeyManager.HotKeySelectorMode): the press goes to the menu
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.menu.as_ref().is_some_and(|m| m.capturing())
+            // Search uses typed characters, including accents and punctuation that
+            // have no mapping in the game's shortcut table.
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed()
+                && matches!(event.logical_key, Key::Character(_))
+                && self.menu.as_ref().is_some_and(|m| m.lobby_typing()) => {
+                if !self.mods.super_key() && !self.mods.control_key() {
+                    if let Key::Character(text) = &event.logical_key { self.menu.as_mut().unwrap().map_search_text(text); }
+                }
+            }
+            // Options > Hotkeys waiting for a key, text boxes and map navigation
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.menu.as_ref().is_some_and(|m| m.capturing() || m.browsing_maps())
                 && event.logical_key != Key::Named(NamedKey::Escape) => {
                 if let Some(go) = keys::unity_key(&event, self.mods).and_then(|k| self.menu.as_mut().unwrap().key(&k)) { self.menu_go(go, el) }
             }
@@ -2112,6 +2155,7 @@ impl App {
             WindowEvent::MouseInput { button: MouseButton::Left, state, .. } if self.menu.is_none() && self.end.over(self.cam.cursor) => {
                 if state == ElementState::Pressed { if let Some(e) = self.end.click(self.cam.cursor) { self.end_exit(e, el) } }
             }
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } if self.menu.is_none() && self.end.scoring() => {}
             WindowEvent::MouseInput { button: MouseButton::Left, state, .. } => self.left_button(state == ElementState::Pressed),
             // EditorDirector.Update: a middle click turns the held gatehouse (the editor's docks and big rocks too: RotateBuilding, as Tab); with
             // any other tool or none the middle button pans
@@ -2149,6 +2193,11 @@ impl App {
                 if let Some(g) = &self.gfx {
                     let full = g.window.fullscreen().is_none();
                     set_windowed(&g.window, !full);
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if self.menu.is_none() && self.end.scoring() => {
+                if event.state.is_pressed() && !event.repeat && matches!(event.logical_key, Key::Named(NamedKey::Enter | NamedKey::Escape)) {
+                    self.end.results();
                 }
             }
             // the map editor's name box takes the keys while it is open
@@ -2197,7 +2246,7 @@ impl App {
                     if t >= 1.0 { c.zoom_anim = None; }
                 }
                 // in game: scrolling (arrows, window edges) and the original's camera limits after every move / zoom
-                if let (Some(g), true, None) = (&self.gfx, self.play.is_some(), &self.menu) {
+                if let (Some(g), true, None) = (&self.gfx, self.play.is_some() && !self.end.scoring(), &self.menu) {
                     let sz = crate::win_size(&g.window).to_logical::<f32>(g.window.scale_factor());
                     let (sf, dt) = (g.window.scale_factor() as f32, step);
                     let before = self.cam.off;
@@ -2228,13 +2277,14 @@ impl App {
                 if self.play.is_some() && self.frames > 0 { self.tick_replay(self.frame_times.last().copied().unwrap_or(0.0) / 1000.0, 0); }
                 // units sliding between tiles (record 0x34) move every frame, not just every tick (unless a tick just did)
                 let moving = |p: &Play| !p.world.next.is_empty() || p.world.turns.values().any(|t| t.secs > 0.0 && p.now.saturating_duration_since(t.at).as_secs_f32() < t.secs);
-                if self.play.as_ref().is_some_and(|p| moving(p) && p.world.drawn_at != Some(p.now)) { self.rebuild_objs(); }
+                let animate = self.end.summary() && self.play.as_ref().is_some_and(|p| !p.battle_done && p.huds.get(p.at - 1).is_some_and(|h| h.battle.is_some()));
+                if animate || (!self.end.scoring() && self.play.as_ref().is_some_and(|p| moving(p) && p.world.drawn_at != Some(p.now))) { self.rebuild_objs(); }
                 self.scripted_input(el);
                 self.loading_tick(); // loader.rs: finished map atlases in, a background game start that is ready
                 #[cfg(feature = "live")]
                 self.lan_tick(el); // lan.rs: the LAN lobby session / a client's game start / a LAN game that stopped
                 // DLL_RunTick mouse tile: hover (building interiors, panels on click); off the map over the HUD
-                if let Some((l, drawn)) = self.play.as_mut().and_then(|p| Some((p.live.as_mut()?, &p.world.drawn))) {
+                if let Some((l, drawn)) = self.play.as_mut().filter(|_| !self.end.scoring()).and_then(|p| Some((p.live.as_mut()?, &p.world.drawn))) {
                     let over = self.ui.as_ref().is_some_and(|u| u.over(self.cam.cursor));
                     let t = if over { [-1, -1] } else { self.cam.tile_at(l.rot) };
                     let c = &self.cam;
@@ -2255,7 +2305,7 @@ impl App {
                 }
                 self.editor_frame(el); // the map editor's strokes (menu/editor.rs)
                 if let Some(text) = saves::take_notice() { self.ux.note(text); }
-                let ghost = self.build_ghost();
+                let ghost = if self.end.scoring() { None } else { self.build_ghost() };
                 // panel buttons -> DLL_GameAction on the sim thread
                 // SideTabs' options button: the in-game menu, as Escape opens it (HUD_Main.InGameOptions)
                 if self.ui.as_mut().is_some_and(|u| std::mem::take(&mut u.open_menu)) && self.menu.is_none() { self.escape(el); }
@@ -2279,12 +2329,12 @@ impl App {
                 let g = self.gfx.as_ref().unwrap();
                 // Director.monitorCursors (cursor.rs): the delete cursor while the demolish tool (SideTabs, mapper 0x27) is
                 // held; campaign / Options lord not in the port yet
-                let demolish = self.ui.as_ref().and_then(|u| u.selected_mapper()) == Some(0x27);
+                let demolish = !self.end.scoring() && self.ui.as_ref().and_then(|u| u.selected_mapper()) == Some(0x27);
                 if let Some(c) = &mut self.cursors { c.set(&g.window, cursor::kind(self.play.is_some(), demolish, None, 0)); }
                 #[cfg(feature = "live")]
                 let selection_box = self.play.as_mut().and_then(|p| {
                     let outline = &mut p.live.as_mut()?.outline;
-                    let [a, b] = outline.corners(&self.cam, now).filter(|_| self.menu.is_none())?;
+                    let [a, b] = outline.corners(&self.cam, now).filter(|_| self.menu.is_none() && !self.end.scoring())?;
                     input_log!("selection_box frame={} start={a:?} end={b:?} released={}", self.frames + 1, outline.start.is_none());
                     Some([a, b])
                 });
@@ -2300,7 +2350,7 @@ impl App {
                 // at one sprite px per device px, so on a Retina screen the original's half size came out half as big
                 // as the game shows it on a normal screen (the pointer next to it is 32 points either way)
                 let (cur, cur_rows): (Vec<Tri>, Vec<i32>);
-                let (tris, rows) = match self.play.as_ref().and_then(|p| Some((p, p.live.as_ref()?.cursor?))) {
+                let (tris, rows) = match self.play.as_ref().filter(|_| !self.end.scoring()).and_then(|p| Some((p, p.live.as_ref()?.cursor?))) {
                     Some((p, r)) => {
                         let (c, k) = (&self.cam, g.window.scale_factor() as f32);
                         let pos = [(c.cursor[0] - c.off[0]) / c.zoom + r[1] as f32 * 2.0 * k, (c.cursor[1] - c.off[1]) / c.zoom + r[2] as f32 * 2.0 * k];
@@ -2324,7 +2374,7 @@ impl App {
                 let shot = std::env::var("SHC_SHOT").ok().filter(|_| (at..=to).contains(&self.frames))
                     .map(|p| p.replace('#', &format!("{:05}", self.frames)));
                 let hud = match (&mut self.ui, &self.play) {
-                    (Some(u), Some(p)) => {
+                    (Some(u), Some(p)) if !p.huds.get(p.at - 1).is_some_and(|h| h.end.as_ref().is_some_and(|e| e.result != 0)) => {
                         let sz = crate::win_size(&g.window).to_logical::<f32>(g.window.scale_factor());
                         let t = p.at - 1;
                         let label = p.live.as_ref().map_or(t, |l| l.tick as usize);
@@ -2336,7 +2386,7 @@ impl App {
                     }
                     _ => vec![],
                 };
-                // game end (endgame.rs): Victory / Defeat banner, then the score screen, over the running game
+                // The result and the score screen sit over a frozen game.
                 #[cfg(feature = "live")]
                 { self.end.trail = self.trail.map(|t| (t.0, t.1, self.play.as_ref().and_then(|p| p.live.as_ref()).map_or(0, |l| l.tick))); }
                 let hud = match (&mut self.ui, &self.play) {
@@ -2349,7 +2399,7 @@ impl App {
                 };
                 // the tutorial's panel (tutorial.rs)
                 let hud = match (&self.tutorial, &mut self.ui, &self.play) {
-                    (Some(t), Some(u), Some(p)) if self.menu.is_none() => {
+                    (Some(t), Some(u), Some(p)) if self.menu.is_none() && !self.end.scoring() => {
                         let sz = crate::win_size(&g.window).to_logical::<f32>(g.window.scale_factor());
                         let st = p.huds.get(p.at - 1).cloned().unwrap_or_default();
                         [hud, t.draw(u, &st, sz.width, sz.height, self.cam.cursor)].concat()
@@ -2359,7 +2409,7 @@ impl App {
                 // a LAN game's chat and pause / waiting text (lan.rs)
                 #[cfg(feature = "live")]
                 let hud = match &mut self.ui {
-                    Some(u) if self.menu.is_none() && self.play.is_some() => [hud, lan::overlay(u, self.cam.cursor)].concat(),
+                    Some(u) if self.menu.is_none() && self.play.is_some() && !self.end.scoring() => [hud, lan::overlay(u, self.cam.cursor)].concat(),
                     _ => hud,
                 };
                 // Options > Show Local Time / Show Play Time (menu.rs)
@@ -2379,7 +2429,8 @@ impl App {
                     }
                     _ => hud,
                 };
-                let hud = stats::overlay(&mut self.stats, self.ui.as_mut(), &self.play, self.menu.is_some(), g, self.cam.cursor, hud); // F3 / end-screen stats (stats.rs)
+                if self.end.scoring() { self.stats.on = self.end.graphs; }
+                let hud = stats::overlay(&mut self.stats, self.ui.as_mut(), &self.play, self.menu.is_some() || self.end.summary(), g, self.cam.cursor, hud);
                 if let (Some(u), Some(h)) = (&mut self.ui, &g.hud) {
                     if u.font_dirty {
                         g.queue.write_texture(h.font.as_image_copy(), &u.font_rgba,
@@ -2460,7 +2511,12 @@ impl App {
                     hud };
                 let hud = ux::overlay(&mut self.ux, self.ui.as_mut(), &self.keys, &g.window, hud); // F1 sheet, notices
                 let t_pre = Instant::now();
-                draw(g, &self.cam, tris, rows, &hud, shot.as_deref());
+                let scene = self.end.summary_time().filter(|_| self.menu.is_none()).and_then(|t| {
+                    let p = self.play.as_ref()?;
+                    let sz = crate::win_size(&g.window).to_logical::<f32>(g.window.scale_factor());
+                    p.huds.get(p.at - 1)?.battle.as_ref()?.camera(&p.world, t, sz.width, sz.height)
+                });
+                draw(g, scene.as_ref().unwrap_or(&self.cam), tris, rows, &hud, shot.as_deref());
                 input_log!("draw {} work_us={} draw_us={} drawable_wait_us={} cursor={:?} off={:?} menu={}",
                     self.frames, (t_pre - now).as_micros(), t_pre.elapsed().as_micros(), TRACE_ACQ.load(std::sync::atomic::Ordering::Relaxed),
                     self.cam.cursor, self.cam.off, self.menu.is_some());

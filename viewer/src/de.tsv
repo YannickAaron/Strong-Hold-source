@@ -75,6 +75,28 @@ Open local files	Lokale Dateien
 Previous	Zurück
 Next	Weiter
 Maps	Karten
+Search maps	Karten suchen
+All players	Spielerzahl
+{} players	{} Spieler
+All sizes	Alle Größen
+Size: {}	Größe: {}
+Any balance	Balance: Alle
+Balanced	Ausgeglichen
+Unbalanced	Unausgeglichen
+Any outposts	Außenposten
+With outposts	Mit Außenposten
+No outposts	Ohne Außenposten
+Players	Spieler
+Size	Größe
+Balance	Balance
+Fits {}+	Ab {} Sp.
+Reset	Zurücksetzen
+Custom	Eigene
+Built-in	Spiel
+Workshop	Workshop
+The host chooses the map	Der Host wählt die Karte
+No maps match these filters	Keine Karten passen zu diesen Filtern
+Show all maps	Alle Karten zeigen
 None installed yet.	Noch keine installiert.
 Get	Holen
 Update	Aktualisieren
@@ -216,6 +238,11 @@ Side	Partei
 Hold to win	Noch halten
 {} to win	{} bis Sieg
 # end of a game
+Battle over	Schlacht beendet
+Mission over	Mission beendet
+Winner	Sieger
+Winners	Sieger
+Battle statistics	Schlachtstatistik
 Replay saved	Wiederholung gespeichert
 Save Replay	Wiederholung speichern
 Main Menu	Hauptmenü
@@ -230,6 +257,8 @@ Food	Nahrung
 Troops	Truppen
 Buildings	Gebäude
 Collecting data...	Sammle Daten...
+No history available	Kein Verlauf verfügbar
+months	Monate
 Score	Punkte
 Name	Name
 Time	Zeit

@@ -75,21 +75,11 @@ impl Menu {
 
     /// The skirmish list's lobby (as Act::Skirmish opens it) on `map` (None: Crater Lake, else the first).
     fn mp_open_lobby(&mut self, map: Option<&str>) {
-        let (maps, infos): (Vec<PathBuf>, Vec<_>) = skirmish::list(&skirmish::maps_dir(), "map").into_iter()
-            .filter_map(|m| skirmish::map_info(&m).filter(|i| i.players >= 2).map(|i| (m, i))).unzip();
-        let want = map.unwrap_or("Crater Lake.map");
-        let Some(i) = maps.iter().position(|p| p.file_name().is_some_and(|f| f == want)).or((!maps.is_empty()).then_some(0)) else {
-            self.error = Some(format!("no maps in {}", skirmish::maps_dir().display()));
-            return;
-        };
-        let net = self.mp.net.take();
-        let mut l = Lobby::new(maps[i].clone());
+        let path = map.filter(|name| std::path::Path::new(name).file_name().is_some_and(|f| f == *name))
+            .map(|name| skirmish::maps_dir().join(name)).unwrap_or_default();
+        let mut l = Lobby::new(path);
         l.ais.clear(); // a LAN game starts with just the humans
-        self.open(Screen::Lobby(l), maps);
-        self.mp.net = net;
-        self.infos = infos;
-        self.scroll = i.saturating_sub(LIST_ROWS / 2).min(self.files.len().saturating_sub(LIST_ROWS));
-        self.select(i);
+        self.open_lobby(l);
     }
 
     /// Clicks that LAN games handle before menu.rs: the LAN screen, Play / Back in a LAN lobby, and a client's edits
@@ -145,8 +135,10 @@ impl Menu {
                 Some(None)
             }
             Act::LoadList => Some(None),
-            // a client reads the game mode picker (read-only: its picks stop below)
-            Act::Lobby(lobby::A::ModeOpen | lobby::A::ModeClose) => None,
+            // Browsing is local. Only the host can pick a map or change the game rules.
+            Act::Lobby(lobby::A::ModeOpen | lobby::A::ModeClose | lobby::A::Search | lobby::A::ClearSearch
+                | lobby::A::Sort(_) | lobby::A::Filter(_) | lobby::A::Choose(..) | lobby::A::Fits | lobby::A::Reset
+                | lobby::A::Scroll(_) | lobby::A::Thumb) => None,
             _ if !net.is_host() => Some(None),
             _ => None,
         }
@@ -314,6 +306,10 @@ impl Menu {
             l.keeps = want.keeps;
             (l.map, l.team, l.ais, l.fairness, l.goods, l.outposts, l.hill, l.extended, l.competitive) = (want.map.clone(), want.team, want.ais.clone(), want.fairness, want.goods, want.outposts, want.hill, want.extended, want.competitive);
             if new_map {
+                if !self.files.contains(&want.map) {
+                    self.reset_maps();
+                    self.lobby_rebuild(None, &want.map);
+                }
                 if let Some(i) = self.files.iter().position(|f| *f == want.map) {
                     self.select(i);
                     self.scroll = i.saturating_sub(LIST_ROWS / 2).min(self.files.len().saturating_sub(LIST_ROWS)); // its row in view
@@ -467,6 +463,16 @@ fn lan_lobby_follows_host() {
     let map = net.lobby.map.clone();
     client.mp = Mp { net: Some(net), ..Default::default() };
     client.mp_open_lobby(Some(&map));
+    // Both sides browse locally. Even a search with no matches must not change the game.
+    for menu in [&mut client, &mut host] {
+        act(menu, Act::Lobby(lobby::A::Search));
+        for _ in 0..10 { menu.key("Z"); }
+        menu.lobby_rebuild(None, &skirmish::maps_dir().join(&map));
+        assert!(menu.files.is_empty());
+        assert!(matches!(&menu.screen, Screen::Lobby(l) if l.map.ends_with(&map)));
+    }
+    act(&mut host, Act::Lobby(lobby::A::Reset));
+    host.lobby_rebuild(None, &skirmish::maps_dir().join(&map));
     // a map far down the list, King of the Hill Short, the competitive start
     let far = host.files.len() - 3;
     act(&mut host, Act::Pick(far));
@@ -478,6 +484,8 @@ fn lan_lobby_follows_host() {
     let t0 = Instant::now();
     while !same(&client) && t0.elapsed() < Duration::from_secs(5) { host.mp_poll(); client.mp_poll(); std::thread::sleep(Duration::from_millis(5)); }
     assert!(same(&client), "the client shows the host's map, mode and rules");
+    act(&mut client, Act::Pick(0));
+    assert!(same(&client), "only the host can select a map");
     let sel = client.files.iter().position(|f| *f == h.map);
     assert!(sel.is_some_and(|i| (client.scroll..client.scroll + LIST_ROWS).contains(&i)), "its list shows the map: row {sel:?}, scroll {}", client.scroll);
 }

@@ -39,7 +39,7 @@ const CREAM: [f32; 4] = [0.863, 0.896, 0.565, 1.0];
 const GOLD: [f32; 4] = [1.0, 0.672, 0.171, 1.0];
 const DIM: [f32; 4] = [0.319, 0.319, 0.262, 1.0];
 const ROWS: usize = 18; // list rows shown
-const LIST_ROWS: usize = 6; // lobby map list rows (260 px ListView: 29 px header, 34 px rows; the 7th is cut off)
+const LIST_ROWS: usize = 6; // lobby map list
 const SOLO_ROWS: usize = 13; // Sandbox map list rows (486 px ListView)
 
 /// HUD texture index of the main-menu art sheet (re/scripts/export_frontend.py), uploaded by main.rs.
@@ -548,6 +548,10 @@ impl Menu {
     /// The key pressed while `capturing` (a KeyCode name with modifiers, keys.rs): it shows as the New Key until Apply.
     /// Some = the Save dialog's Return saved.
     pub fn key(&mut self, k: &str) -> Option<Go> {
+        if self.browsing_maps() && matches!(k, "UpArrow" | "DownArrow" | "PageUp" | "PageDown" | "Home" | "End") {
+            self.map_nav_key(k);
+            return None;
+        }
         if self.mp_typing() { let _ = self.mp_key(k); return None; } // the LAN screen's address field (mp_menu.rs)
         if self.trail_typing() { self.trail_key(k); return None; } // the co-op lobby's chat line (trail_menu.rs)
         if self.save_typing() { return self.save_key(k); } // the Save dialog's name box
@@ -564,6 +568,7 @@ impl Menu {
     /// Right click (MouseRightButtonUp): a Free Build option steps back.
     /// The left button let go: a start position dragged onto another on the radar swaps them (`Act::Keep`).
     pub fn release(&mut self, c: [f32; 2]) -> Option<Go> {
+        if self.finish_map_drag(c) { return None; }
         let a = self.keep_pick?;
         let &(_, hit) = self.hits.iter().rev().find(|(p, _)| c[0] >= p[0] && c[0] < p[2] && c[1] >= p[1] && c[1] < p[3])?;
         if matches!(hit, Act::Keep(k) if k != a) { self.click(c) } else { None }
@@ -582,7 +587,8 @@ impl Menu {
         self.lst.completed &= so.invasion;
         self.lst.solo = skirmish::solo_maps_in(if so.invasion { 1 } else { 3 }, so.include);
         self.progress = skirmish::Progress::load(); // the won maps, for Show Completed
-        (self.screen, self.scroll, self.error, self.preview, self.brief) = (Screen::Solo(so), 0, None, None, None);
+        (self.screen, self.scroll, self.error) = (Screen::Solo(so), 0, None);
+        if fresh { (self.preview, self.brief) = (None, None); }
         self.lst.dirty = true; // again by the shown names at the draw
         self.solo_rebuild(None);
     }
@@ -592,6 +598,7 @@ impl Menu {
     }
 
     pub fn wheel(&mut self, lines: f32) {
+        if matches!(self.screen, Screen::Lobby(_) | Screen::Solo(_)) { return self.map_wheel(lines); }
         if let Screen::Help(h) = &mut self.screen { return h.wheel(lines); }
         if let Screen::Briefing(b) = &mut self.screen { b.scroll = (b.scroll - lines * 40.0).max(0.0); return; } // Help page
         if let Screen::Options(op) = &mut self.screen {
@@ -614,13 +621,18 @@ impl Menu {
     }
 
     pub fn click(&mut self, c: [f32; 2]) -> Option<Go> {
-        let &(hit, a) = self.hits.iter().rev().find(|(p, _)| c[0] >= p[0] && c[0] < p[2] && c[1] >= p[1] && c[1] < p[3])?;
+        let target = self.hits.iter().rev().find(|(p, _)| Self::inside(*p, c)).copied();
+        if matches!(self.screen, Screen::Lobby(_) | Screen::Solo(_)) {
+            let (hit, a) = target.unwrap_or(([0.0; 4], Act::Nop));
+            self.map_press(a, c, hit);
+            if a != Act::Lobby(lobby::A::Search) { self.lst.typing = false; }
+        }
+        let (hit, a) = target?;
         // A save may have started since the row was drawn, including in the LAN Load list.
         if let (Screen::Load | Screen::Save, Act::Pick(i) | Act::Delete(i)) = (&self.screen, a) {
             if self.files.get(i).is_none_or(|p| crate::saves::pending(p)) { return None; }
         }
         if let Some(r) = self.mp_click_first(a) { return r; } // LAN screen, LAN lobby Play / a client's edits (mp_menu.rs)
-        if a != Act::Lobby(lobby::A::Search) { self.lst.typing = false; } // a click elsewhere leaves the search box
         if let Screen::Options(op) = &mut self.screen { op.typing = a == Act::NameBox; } // and the name box
         if let Act::Lobby(a) = a { return self.lobby_click(a); }
         if let Some(r) = self.ed_click_first(a) { return r; } // the map editor's setup (editor.rs)
@@ -812,7 +824,7 @@ impl Menu {
                 let v = match f { 0 => &mut fb.remove_animals, 1 => &mut fb.extreme_troops, 2 => &mut fb.extreme_powers, _ => &mut fb.defeat_on_death };
                 *v = !*v;
             }
-            (Screen::Solo(so), Act::Include(k)) => { so.include[k as usize] ^= true; let so = Solo { sel: None, ..*so }; self.open_solo(so, false) }
+            (Screen::Solo(so), Act::Include(k)) => { so.include[k as usize] ^= true; let so = *so; self.open_solo(so, false) }
             (Screen::Solo(so), Act::SoloPlay) => if let Some(i) = so.sel {
                 let map = self.files[i].clone();
                 // the Remove Hostile Animals box only counts while it shows (a Free Build map with hostile animals)
@@ -1469,43 +1481,15 @@ impl Menu {
         self.img_button(ui, out, ["Button_Arrow_Left", "Button_Arrow_Left_Over", "Button_Arrow_Left"], 10.0, 23.0, 60.0, 60.0, None, cursor); // Prev: no handler
         self.img_button(ui, out, ["Button_Arrow", "Button_Arrow_Over", "Button_Arrow"], 1306.0, 23.0, 60.0, 60.0, Some(Act::SoloNext), cursor);
 
-        // map list: type, size, name, date; 34 px rows under a 29 px header
-        self.frame(out, 47.0, 120.0, 473.0, 496.0, true);
-        let (x0, y0) = (52.0, 125.0);
-        Ui::fill(out, self.r(x0, y0, 463.0, 29.0), [0.125, 0.006, 0.0, 1.0]); // #631200
-        self.label(ui, out, &tx(ui, "TEXT_GAME_OPTIONS_028"), x0 + 80.0 + 152.0, y0 + 14.5, 15.0, 0.5, ACCENT7);
-        self.label(ui, out, &tx(ui, "TEXT_GAME_OPTIONS_029"), x0 + 384.0 + 40.0, y0 + 14.5, 15.0, 0.5, ACCENT7);
-        // FileListHeaderClickedHandler: Size, Name, Date (the Type column sorts nothing)
-        for (x, w, c) in [(40.0, 40.0, 3), (80.0, 304.0, 0), (384.0, 80.0, 1)] { self.hits.push((self.r(x0 + x, y0, w, 29.0), Act::Lobby(lobby::A::Sort(c)))); }
-        let completed = so.invasion && self.lst.completed;
-        for (k, j) in (self.scroll..self.files.len()).take(SOLO_ROWS).enumerate() {
-            let y = y0 + 29.0 + 34.0 * k as f32;
-            let p = self.r(x0, y, 463.0, 34.0);
-            if so.sel == Some(j) || Self::inside(p, cursor) {
-                Ui::fill(out, p, if so.sel == Some(j) { [0.356, 0.014, 0.002, 1.0] } else { [0.462, 0.027, 0.004, 1.0] }); // #A11F08 / #B52E0C
-            }
-            let i = self.solo[j];
-            // the type, or with Show Completed won / not won (GameSprites 368 / 369)
-            let icon = match completed { true if self.progress.map_done(&self.files[j]) => "Slider_Thumb", true => "notcompleted", _ => i.src.icon() };
-            ui.img_fit(out, icon, self.r(x0 + 3.0, y + 2.0, 30.0, 30.0), [1.0; 4]);
-            if i.size >= 0 { self.label(ui, out, &i.size.to_string(), x0 + 40.0, y + 17.0, 16.0, 0.0, BLACK); }
-            self.label(ui, out, &map_name(ui, &self.files[j]), x0 + 80.0, y + 17.0, 16.0, 0.0, BLACK);
-            if let Some(d) = std::fs::metadata(&self.files[j]).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
-                self.label(ui, out, &date(d.as_secs() as i64), x0 + 384.0 + 40.0, y + 17.0, 11.0, 0.5, BLACK);
-            }
-            self.hits.push((p, Act::Pick(j)));
-        }
-        // include boxes: user maps, built-in maps, Workshop maps (none without a Workshop folder)
-        for (k, (x, icon)) in [(46.0, "user"), (104.0, "ff"), (164.0, "steam")].into_iter().enumerate() {
-            self.checkbox(out, x, 630.0, so.include[k], Some(Act::Include(k as u8)));
-            ui.img_fit(out, icon, self.r(x + 22.0, 625.0, 30.0, 30.0), [1.0; 4]);
-        }
-        self.search_box(ui, out, 230.0, 624.0, true, cursor);
+        // Free Build and Custom Scenarios share the lobby's map browser.
+        self.frame(out, 47.0, 120.0, 473.0, 568.0, true);
+        tiled(out, 0, "Panel_Divider", self.r(51.0, 609.0, 465.0, 8.0), 250.0 * self.s, 7.5 * self.s, [1.0; 4]);
+        self.map_list(ui, out, so.sel, cursor);
         if so.invasion {
             // Show Completed: a 450×23 CheckBox_Template with its 20 px text (TEXT_NEW_TEXT2_181)
-            self.checkbox(out, 46.0, 671.5, self.lst.completed, Some(Act::Lobby(lobby::A::Completed)));
-            self.label(ui, out, &tx(ui, "TEXT_NEW_TEXT2_181"), 72.0, 682.0, 20.0, 0.0, BLACK);
-            self.hits.push((self.r(46.0, 670.0, 450.0, 23.0), Act::Lobby(lobby::A::Completed)));
+            self.checkbox(out, 63.0, 656.0, self.lst.completed, Some(Act::Lobby(lobby::A::Completed)));
+            self.label(ui, out, &tx(ui, "TEXT_NEW_TEXT2_181"), 91.0, 666.0, 17.0, 0.0, BLACK);
+            self.hits.push((self.r(62.0, 654.0, 310.0, 24.0), Act::Lobby(lobby::A::Completed)));
         }
 
         // map info + radar
@@ -2144,7 +2128,7 @@ impl Menu {
     fn lobby(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, l: &Lobby, cursor: [f32; 2]) {
         const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
         let tx = |ui: &Ui, k: &str| ui.text_of(k);
-        self.lobby_refresh(ui, &l.map); // the search / sort changed: the list again (lobby.rs)
+        self.lobby_refresh(ui, l);
         let sel = self.files.iter().position(|f| *f == l.map);
         let info = sel.and_then(|i| self.infos.get(i)).or_else(|| self.lst.info(&l.map)).cloned();
         let positions = info.as_ref().map_or(0, |i| i.players.min(8)) as usize;
@@ -2231,6 +2215,7 @@ impl Menu {
         }
 
         if !self.add_ai {
+            self.frame(out, 47.0, 384.0, 562.0, 302.0, true);
             self.map_list(ui, out, sel, cursor);
             self.options(ui, out, l, info.as_ref().is_some_and(|i| i.outposts), cursor);
         }
@@ -2250,45 +2235,38 @@ impl Menu {
         if self.lst.mode { self.lobby_modes(ui, out, l, cursor); } // lobby.rs
     }
 
-    /// The map ListView: header (#631200, 15 px #F4DEAA), 34 px rows (selected #A11F08, hover #B52E0C); columns
-    /// type 40, players 30, size 40, balanced 30, name 340, date 80 (clipped at the 552 px viewport).
+    /// The lobby keeps its selected map even when filtered out. Sandbox selects the first matching map instead.
     fn map_list(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, sel: Option<usize>, cursor: [f32; 2]) {
-        const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-        const ACCENT7: [f32; 4] = [0.905, 0.73, 0.402, 1.0]; // #F4DEAA
-        self.frame(out, 47.0, 384.0, 562.0, 270.0, true);
-        let (x0, y0) = (52.0, 389.0);
-        Ui::fill(out, self.r(x0, y0, 552.0, 29.0), [0.125, 0.006, 0.0, 1.0]); // #631200
-        let col = |c: usize| x0 + [0.0, 40.0, 70.0, 110.0, 140.0, 480.0][c];
-        self.label(ui, out, "#", col(1) + 15.0, y0 + 14.5, 15.0, 0.5, ACCENT7);
-        ui.img_fit(out, "Unbalanced", self.r(167.0, 394.0, 18.0, 18.0), [1.0; 4]);
-        self.label(ui, out, &ui.text_of("TEXT_GAME_OPTIONS_028"), col(4) + 170.0, y0 + 14.5, 15.0, 0.5, ACCENT7);
-        self.label(ui, out, &ui.text_of("TEXT_GAME_OPTIONS_029"), col(5) + 36.0, y0 + 14.5, 15.0, 0.5, ACCENT7);
-        // the column headers sort (FileListHeaderClickedHandler: Players, Size, Balanced, Name, Date); not in a LAN lobby
-        if self.mp.net.is_none() {
-            for (c, sort, w) in [(1, 2, 30.0), (2, 3, 40.0), (3, 5, 30.0), (4, 0, 340.0), (5, 1, 72.0)] {
-                self.hits.push((self.r(col(c), y0, w, 29.0), Act::Lobby(lobby::A::Sort(sort))));
-            }
-        }
-        for (k, j) in (self.scroll..self.files.len()).take(LIST_ROWS).enumerate() {
-            let y = y0 + 29.0 + 34.0 * k as f32;
-            let p = self.r(x0, y, 552.0, 34.0);
-            if sel == Some(j) || Self::inside(p, cursor) {
-                Ui::fill(out, p, if sel == Some(j) { [0.356, 0.014, 0.002, 1.0] } else { [0.462, 0.027, 0.004, 1.0] }); // #A11F08 / #B52E0C
-            }
-            ui.img_fit(out, self.lst.icon(&self.files[j]), self.r(x0 - 2.0 + 5.0, y + 2.0, 30.0, 30.0), [1.0; 4]);
-            let i = &self.infos[j];
-            self.label(ui, out, &i.players.to_string(), col(1) + 15.0, y + 17.0, 16.0, 0.5, BLACK);
-            self.label(ui, out, &i.size.to_string(), col(2) + 20.0, y + 17.0, 16.0, 0.5, BLACK);
-            if !i.balanced { ui.img_fit(out, "Unbalanced", self.r(col(3) + 6.0, y + 10.0, 18.0, 18.0), [1.0; 4]); }
-            let name = skirmish::map_text_keys(&self.files[j]).map(|k| ui.text_of(&k.0))
-                .unwrap_or_else(|| self.files[j].file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned()));
-            self.label(ui, out, &name, col(4) + 6.0, y + 17.0, 16.0, 0.0, BLACK);
+        self.map_list_bar(ui, out, cursor);
+        let grid = self.map_grid();
+        let solo = matches!(self.screen, Screen::Solo(_));
+        let editable = self.mp.net.as_ref().is_none_or(|n| n.is_host());
+        for (k, j) in (self.scroll..self.files.len()).take(grid.rows).enumerate() {
+            let y = grid.top + lobby::ROW_H * k as f32;
+            let p = self.r(52.0, y, grid.right - 54.0, lobby::ROW_H);
+            let hot = editable && Self::inside(p, cursor) && !self.lst.popup_open();
+            if k % 2 == 1 { Ui::fill(out, p, [0.15, 0.035, 0.0, 0.065]); }
+            row(out, p, hot, sel == Some(j));
+            let ink = if hot || sel == Some(j) { CREAM } else { [0.025, 0.006, 0.0, 1.0] };
+            let (icon, size, size_x, name_w) = if solo {
+                let i = self.solo[j];
+                let icon = match self.lst.completed { true if self.progress.map_done(&self.files[j]) => "Slider_Thumb", true => "notcompleted", _ => i.src.icon() };
+                (icon, i.size, 382.0, 265.0)
+            } else {
+                let i = &self.infos[j];
+                self.label(ui, out, &i.players.to_string(), 344.0, y + 16.0, 16.0, 0.5, ink);
+                ui.img_fit(out, if i.balanced { "balanced" } else { "Unbalanced" }, self.r(454.0, y + 6.0, 20.0, 20.0), [1.0; 4]);
+                (self.lst.icon(&self.files[j]), i.size, 404.0, 220.0)
+            };
+            ui.img_fit(out, icon, self.r(56.0, y + 3.0, 26.0, 26.0), [1.0; 4]);
+            self.map_text(ui, out, &map_name(ui, &self.files[j]), 87.0, y + 16.0, name_w, 16.0, ink, false);
+            if size >= 0 { self.label(ui, out, &size.to_string(), size_x, y + 16.0, 16.0, 0.5, ink); }
             if let Some(d) = std::fs::metadata(&self.files[j]).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
-                self.label(ui, out, &date(d.as_secs() as i64), col(5) + 36.0, y + 17.0, 11.0, 0.5, BLACK);
+                self.label(ui, out, &date(d.as_secs() as i64), grid.right - 42.0, y + 16.0, 12.0, 0.5, ink);
             }
-            self.hits.push((p, Act::Pick(j)));
+            if editable { self.hits.push((p, Act::Pick(j))); }
         }
-        if self.mp.net.is_none() { self.lobby_list_bar(ui, out, cursor); } // include boxes, search (lobby.rs)
+        self.map_filters(ui, out, cursor);
     }
 
     /// The skirmish options panel: fairness gems, starting goods (game type) and the gold each side gets, toggles.

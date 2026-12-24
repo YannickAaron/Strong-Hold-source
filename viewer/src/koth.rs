@@ -452,7 +452,7 @@ mod sim {
     /// How close (tiles from the hill's centre) a force's leader gets before it fights.
     const FIGHT: i32 = RADIUS + 6;
     /// The troops a lord sends: no lord, engineers, laddermen, tunnelers, siege engines, healers or sappers.
-    pub(super) fn fighter(ty: i32) -> bool { matches!(ty, 0x16..=0x1c | 0x25 | 0x46..=0x4c | 0x4e | 0x50..=0x53 | 0x55) }
+    pub(crate) fn fighter(ty: i32) -> bool { matches!(ty, 0x16..=0x1c | 0x25 | 0x46..=0x4c | 0x4e | 0x50..=0x53 | 0x55) }
 
     fn rec(i: i32) -> u64 { UN + i as u64 * 0x490 }
     fn pos(m: &Mem, i: i32) -> (i32, i32) { (m.i16(rec(i) + 0x71c) as i32, m.i16(rec(i) + 0x71e) as i32) }

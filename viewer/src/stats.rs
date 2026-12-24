@@ -1,6 +1,6 @@
 //! Game statistics over time, like a modern RTS's end-of-game graphs (the original has none): gold, population,
 //! food, troops and buildings per player, sampled read-only from sim memory on the sim thread (`live::Thread`,
-//! every `EVERY` ticks). Drawn as an in-game overlay (F3) and under the Victory / Defeat box. Nothing here writes
+//! every `EVERY` ticks). Drawn as an in-game overlay (F3) and from the score table. Nothing here writes
 //! engine memory: `sample` only gets `&Mem`.
 use crate::hud::{HudTri, Ui};
 
@@ -8,10 +8,10 @@ use crate::hud::{HudTri, Ui};
 pub const EVERY: i32 = 50;
 pub const NAMES: [&str; 5] = ["Gold", "Population", "Food", "Troops", "Buildings"];
 
-/// The samples so far: (tick, per player 1..=8 the five values in `NAMES` order); player names as text keys; the
-/// players' colours (`replay::colours`, 0 = the default).
+/// The samples so far: (tick, per player 1..=8 the five values in `NAMES` order) and the
+/// players' colours (`replay::colours`, 0 = the default). Names come from the HUD, including LAN guests.
 #[derive(Clone, Default, Debug)]
-pub struct History { pub at: Vec<(i32, [[i32; 5]; 8])>, pub names: [String; 8], pub colours: [u8; 9] }
+pub struct History { pub at: Vec<(i32, [[i32; 5]; 8])>, pub colours: [u8; 9] }
 
 impl History {
     /// Players (0-based) with anything to show: population, troops or buildings above 0 at some point.
@@ -45,42 +45,44 @@ pub fn sample(m: &shc_sim::mem::Mem, h: &mut History) {
         let o = b::owner(m, i) as usize;
         if b::state(m, i) != 0 && (1..=8).contains(&o) { v[o - 1][4] += 1; }
     }
-    for p in 0..8u64 { h.names[p as usize] = crate::endgame::name(m.i32(g::MP_LORD_ID + (p + 1) * 4), m.i16(0x188571c58 + (p + 1) * 4) as i32); }
     h.colours = crate::replay::colours(m);
     h.at.push((tick, v));
 }
 
 /// The graph panel: a tab per value (click switches), one line per player in team colour, the value axis from 0,
 /// the time axis in game months, a legend with each player's latest value. `on`: F3 (SHC_STATS=1: on from the start,
-/// for scripted screenshots); `end_seen`: the game end turned it on once.
+/// for scripted screenshots), or Graphs on the score table.
 #[derive(Default)]
-pub struct Panel { pub on: bool, pub kind: usize, hits: Vec<([f32; 4], usize)>, area: [f32; 4], end_seen: bool, env: bool }
+pub struct Panel { pub on: bool, pub kind: usize, hits: Vec<([f32; 4], usize)>, area: [f32; 4], env: bool }
 
-/// RedrawRequested, after the end screen: the panel in a live game while F3 has it on; a game end turns it on once
-/// (under the Victory / Defeat box; F3 hides it again).
+/// RedrawRequested, after the end screen. The summary leaves the battlefield visible.
 pub fn overlay(p: &mut Panel, ui: Option<&mut Ui>, play: &Option<crate::Play>, menu_open: bool, g: &crate::Gfx, cursor: [f32; 2], hud: Vec<HudTri>) -> Vec<HudTri> {
     let (Some(ui), Some(pl)) = (ui, play.as_ref()) else { p.hits.clear(); p.area = [0.0; 4]; return hud };
     let Some(live) = pl.live.as_ref() else { return hud };
     if !p.env { (p.env, p.on) = (true, p.on || std::env::var_os("SHC_STATS").is_some()); }
-    let end = pl.huds.get(pl.at.saturating_sub(1)).is_some_and(|h| h.end.is_some());
-    if end && !p.end_seen { p.on = true; }
-    p.end_seen = end;
+    let Some(st) = pl.huds.get(pl.at.saturating_sub(1)) else { return hud; };
     if !p.on || menu_open { p.hits.clear(); p.area = [0.0; 4]; return hud; }
     let sz = crate::win_size(&g.window).to_logical::<f32>(g.window.scale_factor());
     let h = live.stats.lock().unwrap();
-    [hud, p.draw(&h, ui, sz.width, sz.height, cursor, end)].concat()
+    [hud, p.draw(&h, ui, sz.width, sz.height, cursor, st)].concat()
 }
 
 impl Panel {
-    /// Triangles for this frame: centred over the map (`end` = false), or under the end screen's box.
-    pub fn draw(&mut self, h: &History, ui: &mut Ui, w: f32, hh: f32, cursor: [f32; 2], end: bool) -> Vec<HudTri> {
+    /// Triangles for this frame: centred over the map or the final table.
+    fn draw(&mut self, h: &History, ui: &mut Ui, w: f32, hh: f32, cursor: [f32; 2], st: &crate::hud::HudState) -> Vec<HudTri> {
+        let end = st.end.as_ref().is_some_and(|e| e.result != 0);
         self.hits.clear();
-        let s = crate::ux::hud_scale(w, hh); // the HUD's scale: another ui.s makes Ui::draw drop its glyphs every frame
+        let s = crate::ux::hud_scale(w, hh).min(hh / 590.0);
         (ui.s, ui.w, ui.h) = (s, w, hh);
-        let (pw, ph) = (1000.0 * s, if end { (hh / 2.0 - 140.0 * s).clamp(260.0 * s, 420.0 * s) } else { 440.0 * s });
+        let (pw, ph) = (1000.0 * s, 440.0 * s);
         let x0 = (w - pw) / 2.0;
-        let y0 = if end { hh - ph - 24.0 * s } else { (hh - ph) / 2.0 - 60.0 * s };
+        let y0 = (hh - ph) / 2.0 - if end { 32.0 } else { 60.0 } * s;
         let mut out = vec![];
+        if end {
+            Ui::fill(&mut out, [0.0, 0.0, w, hh], [0.0, 0.0, 0.0, 0.8]);
+            let back = [w * 0.5 - 110.0 * s, y0 + ph + 14.0 * s, w * 0.5 + 110.0 * s, y0 + ph + 60.0 * s];
+            ui.text_button(&mut out, "Back", back, inside(back, cursor), false, true);
+        }
         self.area = [x0, y0, x0 + pw, y0 + ph];
         ui.img(&mut out, "Panel_BG", [x0, y0, x0 + pw, y0 + ph], [1.0, 1.0, 1.0, 0.95]);
         ui.frame_c(&mut out, [x0, y0, x0 + pw, y0 + ph], s);
@@ -127,13 +129,13 @@ impl Panel {
             for pair in idx.windows(2) { seg(&mut out, at(pair[0], p), at(pair[1], p), 2.5 * s, c); }
             let ly = gy0 + 18.0 * s + row as f32 * 28.0 * s;
             Ui::fill(&mut out, [gx1 + 16.0 * s, ly - 10.0 * s, gx1 + 30.0 * s, ly + 2.0 * s], c);
-            let name = ui.text_of(&h.names[p]);
+            let name = ui.text_of(&st.lords.who[p + 1]);
             let name: String = name.chars().take(18).collect();
             ui.text(&mut out, &name, gx1 + 38.0 * s, ly, 17.0, 1.0, 0.0, 0.0, dark);
             let last = h.at.last().map_or(0, |(_, v)| v[p][k]);
             ui.text(&mut out, &last.to_string(), x0 + pw - 12.0 * s, ly, 17.0, 1.0, 0.0, 1.0, dark);
         }
-        if n < 2 { ui.text(&mut out, "Collecting data...", (gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0, 20.0, 1.0, 0.0, 0.5, dark); }
+        if n < 2 { ui.text(&mut out, if end { "No history available" } else { "Collecting data..." }, (gx0 + gx1) / 2.0, (gy0 + gy1) / 2.0, 20.0, 1.0, 0.0, 0.5, dark); }
         out
     }
 
@@ -189,7 +191,7 @@ fn samples_skirmish() {
         frontend::run_tick(&mut b, &frontend::TickInput::default(), &mut ret, None);
         sample(&a, &mut h);
     }
-    println!("{} samples, last {:?}, names {:?}", h.at.len(), h.at.last(), &h.names[..2]);
+    println!("{} samples, last {:?}", h.at.len(), h.at.last());
     assert_eq!(h.at.len(), 8);
     assert_eq!(h.players(), [0, 1]);
     let last = h.at.last().unwrap().1;

@@ -1,15 +1,6 @@
-//! End of a game, like the original. The sim decides (game::end_check = FUN_18001d130 for skirmish / MP: every 100
-//! ticks a player whose lord is gone is out, PlayerRecord +0x2210; when one team is left every player gets +0x2244
-//! = 1 won / 2 lost; scenario actions set +0x2244 in missions). The front end then shows OST_MP_GAME_OVER
-//! (OnScreenText.cs): IngameUIScreens.triggerVideos drops the faction's banner video (528 px, top centre) with
-//! "Victory" / "Defeat" (TEXT_MAINOPTIONS_017 / 018) faded in on it, and IngameUIScreens.xaml's 500 px BDR_SH1DEb
-//! box lists "<name> Wins" per winner in team colour. ~6 s later FUN_180087730's render event 0xc opens the score
-//! screen (HUD_MissionOver) and stops the sim.
-//! Native: a skirmish-mode / LAN game's end opens the score screen after the banner (masters::Score) over its faction's
-//! win / lose video; a campaign mission's plays that video full screen 3 s after the banner (LoadVictoryScreen;
-//! the original goes on when it ends or on a click), then the box with the buttons over its last frame. Both wait for
-//! the engine's minimap video / speech first (Director.ManageGameOver, `Screen::waited`) and come with
-//! ManageGameOver's advisor line and win / lose tune (audio::game_over) and stop the game. A won Sands of Time mission
+//! A terminal result stops the live worker. Show a summary over that last frame
+//! until the player opens the score table. Campaigns continue to their video
+//! and Sands of Time to its timed results. A won Sands of Time mission
 //! shows no video: its timed results first (trail_menu::Outro, Stats = the table); a trail's last mission won ends
 //! with its completion screen (trail_menu::Finale) on Exit. Buttons: the original's Exit
 //! (= Continue: the next mission / story / the skirmish setup, a lost mission again) and the port's Play Again, Main
@@ -23,17 +14,26 @@ use std::time::Instant;
 /// What the end screen shows (HudState::end, read on the sim thread).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct End {
-    pub result: u8,                 // 0 = you are out, the others still fight; 1 won; 2 lost
+    pub result: u8,                 // 0 = you are out, the others still fight; 1 won; 2 lost; 3 spectator
     pub winners: Vec<(u8, String)>, // player, name (text key of an AI lord's name, else plain)
     pub colours: [u8; 9],           // the players' colours (`radar_colours`; 0 = the default, `colour`)
+}
+
+/// A lost lord alone is not a final result. Spectators have no player record and
+/// follow the multiplayer end latch, set in the same tick as the players' results.
+#[cfg(feature = "live")]
+pub fn outcome(m: &shc_sim::mem::Mem) -> u8 {
+    let me = m.i32(0x1888e0d60);
+    if me == 0 { return if m.i32(0x1837ebe84) != 0 { 3 } else { 0 }; }
+    m.i32(shc_sim::game::player(me as u32) + 0x2244) as u8
 }
 
 /// The local player's end state, None while still playing.
 #[cfg(feature = "live")]
 pub fn read(m: &shc_sim::mem::Mem) -> Option<End> {
     let rec = shc_sim::game::player(m.i32(0x1888e0d60) as u32);
-    let result = m.i32(rec + 0x2244) as u8;
-    if result == 0 && m.i32(rec + 0x2210) == 0 {
+    let result = outcome(m);
+    if result == 0 && (m.i32(0x1888e0d60) == 0 || m.i32(rec + 0x2210) == 0) {
         return None;
     }
     let winners = (1..9u8).filter(|&p| result != 0 && m.i16(0x1837ed8c6 + (p as u64 - 1) * 2) != 0)
@@ -107,9 +107,7 @@ fn mission_video(lord_type: u8, won: bool) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Exit { Continue, Again, Menu }
 
-/// FUN_180087730's render event 0xc: the score screen this long after the banner (s).
-const SCORE_AFTER: f32 = 6.0;
-/// Director.ManageGameOver after a campaign mission's banner: 3 s (then `Screen::waited`).
+/// Campaigns advance to their video after a short summary.
 const MISSION_OVER_AFTER: f32 = 3.0;
 
 /// The overlay's state: which result is up since when, which one Keep Watching closed, the score screen once open.
@@ -121,12 +119,10 @@ pub struct Screen {
     pub save: bool,  // Save Replay clicked: main.rs sends live::Cmd::SaveReplay (game_replay.rs)
     saved: bool,
     score: Option<crate::menu::trail_menu::masters::Score>,
-    pub graphs: Option<bool>, // the stats graphs on / off asked for (main.rs sets stats::Panel::on)
-    graphs_on: bool,
-    over: bool,       // ManageGameOver came: its sounds played, the game stopped
+    pub graphs: bool, // Graphs on the score table, closed with Back or Escape
+    over: bool,       // summary dismissed: table or campaign video
+    scores: [i64; 9],
     video_done: bool, // a campaign mission's video ended or was clicked: its box shows over the last frame
-    video_hid_graphs: bool, // the stats graphs are off for the video
-    gate: Option<(u8, Instant)>, // Director.ManageGameOver's wait (`waited`): stage, since
     pub trail: Option<(i32, i32, i32)>, // main.rs, every frame: the trail mission (trail, id 0-based) and the game tick
     ticks: i32, // the game tick when the end came (the Sands results' time)
     outro: Option<(Outro, bool)>, // a won timed Sands mission's results, up (Stats hides them; the table's Exit brings them back)
@@ -143,8 +139,18 @@ impl Screen {
         if self.closed == Some(end.result) { return vec![]; }
         // IngameUIScreens.triggerVideos: the banner sting with the banner (320 Victory / 321 Defeat; none for 0, no banner)
         let since = match self.shown { Some((r, t)) if r == end.result => t, _ => {
-            if end.result != 0 { crate::audio::ui(if end.result == 1 { crate::audio::ui_id::VICTORY } else { crate::audio::ui_id::DEFEAT }, 1.0) }
-            (self.score, self.over, self.video_done, self.video_hid_graphs, self.gate, self.outro, self.finale) = (None, false, false, false, None, None, None);
+            if matches!(end.result, 1 | 2) {
+                crate::audio::ui(if end.result == 1 { crate::audio::ui_id::VICTORY } else { crate::audio::ui_id::DEFEAT }, 1.0);
+                crate::audio::game_over(end.result == 1, !st.ev.campaign);
+            }
+            (self.score, self.over, self.video_done, self.outro, self.finale) = (None, false, false, None, None);
+            if end.result != 0 {
+                self.graphs = false;
+                use crate::menu::trail_menu::masters;
+                if let Some(e) = masters::peek() {
+                    self.scores = std::array::from_fn(|p| masters::score(&e, p));
+                }
+            }
             self.ticks = self.trail.map_or(0, |t| t.2);
             // the stills the results / the finale show, made while the banner is up (trail_menu::still)
             if let (1, Some((tr, id, _))) = (end.result, self.trail) {
@@ -154,18 +160,19 @@ impl Screen {
             self.shown.insert((end.result, Instant::now())).1
         } };
         let won = end.result == 1;
-        let after = if st.ev.campaign { MISSION_OVER_AFTER } else { SCORE_AFTER };
-        // GameData.ManageGameOver: the sim stops, the advisor's line and the win / lose tune (audio::game_over)
-        if end.result != 0 && !self.over && since.elapsed().as_secs_f32() >= after && self.waited(st) {
-            self.over = true;
-            crate::audio::game_over(won, !st.ev.campaign);
+        let sands = won && self.trail.is_some_and(|t| (11..=17).contains(&t.0));
+        if self.summary() {
+            let elapsed = since.elapsed().as_secs_f32();
+            if (st.ev.campaign && elapsed >= MISSION_OVER_AFTER) || (sands && elapsed >= 6.0) {
+                self.results();
+            } else {
+                return self.summary_panel(st, end, ui, w, h, cursor, sands);
+            }
         }
-        let wait = end.result != 0 && !self.over; // the box's buttons wait for it
         // a skirmish-mode / LAN game's end: the score screen after the banner (ShowMPVictory / ShowMPDefeat)
         if !st.ev.campaign && self.over && self.score.is_none() {
             if let Some(e) = crate::menu::trail_menu::masters::peek() {
-                self.score = Some(crate::menu::trail_menu::masters::Score::new(e));
-                (self.graphs, self.graphs_on) = (Some(false), false); // they would cover the rows: the Graphs button
+                self.score = Some(crate::menu::trail_menu::masters::Score::with_players(e, ui, &st.lords.who));
                 // a won timed Sands mission: InitSands' results first (MO_SandsOutro1), the table behind Stats
                 self.outro = self.trail.filter(|_| won).and_then(|(tr, id, _)| Outro::new(tr, id, self.ticks)).map(|o| (o, true));
             }
@@ -179,14 +186,14 @@ impl Screen {
         if let Some(sc) = &mut self.score {
             // LoadMPVictoryScreen / LoadMPDefeatScreen: the same video behind the table (skirmishMasters' lord_type
             // pick = the faction); a won Sands of Time mission has none (its timed results: SandsofTimeScoreBackground)
-            if !(won && self.trail.is_some_and(|t| (11..=17).contains(&t.0))) {
+            if !sands && end.result != 3 {
                 crate::video::mission_over(&mut out, &mission_video(st.lord_type, won), false, w, h);
             } else if self.outro.is_some() {
                 trail_menu::backdrop(&mut out, "sands-score-bg", w, h);
             }
             match &mut self.outro {
                 Some((o, true)) => o.draw(ui, &mut out, w, h, cursor),
-                _ => sc.draw(ui, &mut out, won, again, self.saved, w, h, cursor),
+                _ => sc.draw(ui, &mut out, end.result, again, self.saved, w, h, cursor),
             }
             return out;
         }
@@ -200,10 +207,8 @@ impl Screen {
         if self.over && st.ev.campaign {
             if let Some(ended) = crate::video::mission_over(&mut out, &mission_video(st.lord_type, won), false, w, h) {
                 self.video_done |= ended;
-                // the end-screen graphs (stats.rs) wait under the box until the video is done
-                if self.video_hid_graphs == self.video_done { self.video_hid_graphs = !self.video_done; self.graphs = Some(self.video_done); }
                 if !self.video_done { self.hits.push(([0.0, 0.0, w, h], 6)); return out; }
-                return self.end_box(ui, out, end, s, w, h, cursor, again, false);
+                return self.end_box(ui, out, end, s, w, h, cursor, again);
             }
         }
         let (bw, bh) = (528.0 * s, 307.0 * s);
@@ -217,17 +222,74 @@ impl Screen {
             ui.text(&mut out, &text, w / 2.0 + dx * s, base + dy * s, 34.0, 1.0, 0.0, 0.5, [0.765, 0.722, 0.365, 0.5 * a]);
         }
         ui.text(&mut out, &text, w / 2.0, base, 34.0, 1.0, 0.0, 0.5, [0.0, 0.0, 0.0, a]);
-        self.end_box(ui, out, end, s, w, h, cursor, again, wait)
+        self.end_box(ui, out, end, s, w, h, cursor, again)
     }
 
-    /// The box, centred: 20 px, a 24 px row per winner ("<name> Wins", 18 px), 20 px; then our buttons (none while
-    /// the score screen / mission-over video is due, as the original: `wait`).
+    fn summary_panel(&mut self, st: &HudState, end: &End, ui: &mut Ui, w: f32, h: f32, cursor: [f32; 2], sands: bool) -> Vec<HudTri> {
+        let mut out = vec![];
+        let simple = st.ev.campaign || sands;
+        let rows = end.winners.len() as f32;
+        let height = 306.0 + rows * 43.0 + if simple { 0.0 } else { 54.0 };
+        let s = crate::ux::hud_scale(w, h).min(h / (height + 40.0));
+        (ui.s, ui.w, ui.h) = (s, w, h);
+        let (left, top) = (w * 0.055, (h - height * s) / 2.0);
+        let (x, y) = (|a: f32| left + a * s, |a: f32| top + a * s);
+        let r = |a, b, c, d| [x(a), y(b), x(c), y(d)];
+        let cream = [1.0, 0.91, 0.72, 1.0];
+        let gold = [1.0, 0.79, 0.34, 1.0];
+        let rule = [0.83, 0.6, 0.27, 0.65];
+        Ui::fill(&mut out, [0.0, 0.0, w, h], [0.04, 0.02, 0.0, 0.19]);
+        let panel = r(0.0, 0.0, 444.0, height);
+        ui.img(&mut out, "Panel_BG", panel, [0.5, 0.41, 0.32, 0.97]);
+        Ui::fill(&mut out, panel, [0.09, 0.045, 0.02, 0.74]);
+        ui.frame_c(&mut out, panel, s);
+        let won = end.result == 1;
+        ui.img_fit(&mut out, if end.result == 2 { "UI-Buttons S054" } else { "koth" }, r(192.0, 27.0, 252.0, 75.0), [1.0; 4]);
+        let title = match end.result { 3 => "Battle over".into(), _ => ui.text_of(if won { "TEXT_MAINOPTIONS_017" } else { "TEXT_MAINOPTIONS_018" }) };
+        ui.text_sh(&mut out, &title, x(222.0), y(126.0), 49.0, 0.5, if won { gold } else { cream });
+        let label = if st.hill.is_some() { "King of the Hill" } else if rows > 0.0 { "Conquest" } else { "Mission over" };
+        ui.text_sh(&mut out, label, x(222.0), y(161.0), 22.0, 0.5, cream);
+        Ui::fill(&mut out, r(36.0, 181.0, 408.0, 182.0), rule);
+        if rows > 0.0 {
+            ui.text_sh(&mut out, if rows == 1.0 { "Winner" } else { "Winners" }, x(42.0), y(209.0), 18.0, 0.0, gold);
+            ui.text_sh(&mut out, "Score", x(402.0), y(209.0), 18.0, 1.0, gold);
+        }
+        for (i, (p, name)) in end.winners.iter().enumerate() {
+            let base = 244.0 + 43.0 * i as f32;
+            let name = ui.text_of(name);
+            ui.img_fit(&mut out, shield(colour(&end.colours, *p)), r(41.0, base - 23.0, 71.0, base + 7.0), [1.0; 4]);
+            let width = ui.text(&mut vec![], &name, 0.0, 0.0, 21.0, 1.0, 0.0, 0.0, cream);
+            ui.text(&mut out, &name, x(81.0), y(base), 21.0, (213.0 * s / width).min(1.0), 0.0, 0.0, cream);
+            let p = *p as usize;
+            let score = match &st.hill {
+                Some(b) => {
+                    let team = if b.hill.winner > 0 { b.hill.winner } else { b.team[p] };
+                    format!("{} / {}", b.hill.score[team.clamp(0, 8) as usize], b.hill.target)
+                }
+                None => self.scores[p].to_string(),
+            };
+            ui.text_sh(&mut out, &score, x(402.0), y(base), 21.0, 1.0, cream);
+        }
+        let mut button = |label, id, rect: [f32; 4], primary| {
+            let hot = (rect[0]..rect[2]).contains(&cursor[0]) && (rect[1]..rect[3]).contains(&cursor[1]);
+            ui.text_button(&mut out, label, rect, hot, primary, id != 2 || !self.saved);
+            self.hits.push((rect, id));
+        };
+        let a = height - if simple { 80.0 } else { 134.0 };
+        button(if simple { "Continue" } else { "Battle statistics" }, 8, r(45.0, a, 399.0, a + 46.0), true);
+        if !simple {
+            button(if self.saved { "Replay saved" } else { "Save Replay" }, 2, r(30.0, a + 59.0, 254.0, a + 97.0), false);
+            button("Continue", 1, r(262.0, a + 59.0, 414.0, a + 97.0), false);
+        }
+        out
+    }
+
+    /// Early elimination or the buttons after a campaign video.
     #[allow(clippy::too_many_arguments)]
-    fn end_box(&mut self, ui: &mut Ui, mut out: Vec<HudTri>, end: &End, s: f32, w: f32, h: f32, cursor: [f32; 2], again: bool, wait: bool) -> Vec<HudTri> {
+    fn end_box(&mut self, ui: &mut Ui, mut out: Vec<HudTri>, end: &End, s: f32, w: f32, h: f32, cursor: [f32; 2], again: bool) -> Vec<HudTri> {
         let replay = if self.saved { "Replay saved" } else { "Save Replay" };
         let buttons: Vec<(&str, u8)> = match end.result {
             0 => vec![("Main Menu", 4), (replay, 2), ("Keep Watching", 0)],
-            _ if wait => vec![],
             _ => [("Continue", 1), ("Play Again", 3), ("Main Menu", 4), (replay, 2)].into_iter().filter(|b| again || b.1 != 3).collect(),
         };
         let bh = 20.0 + 24.0 * end.winners.len() as f32 + 20.0 + 60.0 * buttons.len() as f32;
@@ -254,14 +316,22 @@ impl Screen {
     fn hit(&self, c: [f32; 2]) -> Option<u8> {
         self.hits.iter().find(|(r, _)| c[0] >= r[0] && c[0] < r[2] && c[1] >= r[1] && c[1] < r[3]).map(|&(_, m)| m)
     }
-    /// The score screen / mission-over video is up: the game stays paused under it (FUN_180087730's render event 0xc,
-    /// ManageGameOver's stopSimThread).
-    pub fn scoring(&self) -> bool { self.score.is_some() || self.over }
+    pub fn scoring(&self) -> bool { self.shown.is_some_and(|(r, _)| r != 0) }
+    pub fn summary(&self) -> bool { self.scoring() && !self.over && self.finale.is_none() }
+    pub fn summary_time(&self) -> Option<f32> { self.shown.filter(|_| self.summary()).map(|(_, t)| t.elapsed().as_secs_f32()) }
+    pub fn results(&mut self) {
+        if self.graphs { self.graphs = false; return; }
+        if self.summary() { self.over = true; self.hits.clear(); }
+        else if self.hit([0.0; 2]) == Some(6) { self.video_done = true; }
+    }
     /// The cursor is on one of the overlay's buttons (last frame's layout); the score screen takes every click.
-    pub fn over(&self, c: [f32; 2]) -> bool { self.score.is_some() || self.hit(c).is_some() }
+    pub fn over(&self, c: [f32; 2]) -> bool { self.scoring() || self.hit(c).is_some() }
     /// Left press: what main.rs does next, if anything. Keep Watching closes the overlay until the result changes.
     pub fn click(&mut self, c: [f32; 2]) -> Option<Exit> {
         use crate::menu::trail_menu::masters::Btn;
+        // The graph takes its own tab clicks; Back or a click outside it
+        // dismisses it without activating a button underneath.
+        if self.graphs { self.graphs = false; return None; }
         if self.finale.is_some() { return Some(Exit::Continue); } // the completion screen's InvisibleButton
         if let Some((o, up @ true)) = &mut self.outro {
             match o.click(c)? { true => *up = false, false => return self.finish() } // Stats / Exit
@@ -274,8 +344,9 @@ impl Screen {
         match b {
             0 => self.closed = self.shown.map(|(r, _)| r),
             6 => self.video_done = true,
+            8 => self.results(),
             2 => { self.save |= !self.saved; self.saved = true }
-            5 => { self.graphs_on = !self.graphs_on; self.graphs = Some(self.graphs_on) }
+            5 => self.graphs = true,
             3 => return Some(Exit::Again),
             4 => return Some(Exit::Menu),
             // ButtonClicked("Exit") on the table of a Sands mission's results: back to them
@@ -292,31 +363,8 @@ impl Screen {
         let Some(f) = self.trail.filter(|_| won && self.finale.is_none()).and_then(|(t, id, _)| Finale::after(t, id)) else { return Some(Exit::Continue) };
         f.start();
         self.finale = Some((f, Instant::now()));
-        (self.graphs, self.graphs_on) = (Some(false), false);
+        self.graphs = false;
         None
-    }
-
-    /// Director.ManageGameOver's wait once the banner's time is up: while the engine's video plays (RadarME; at most
-    /// 15 s), then (it ran over) while speech channel 1 talks (at most 15 s), then 1 s; none playing: at once.
-    /// ponytail: past the 15 s the original also stops the video (RadarME_Ended) and the game's sounds; here they only
-    /// stop being waited for (the end screen covers the minimap).
-    fn waited(&mut self, st: &HudState) -> bool {
-        let video = st.ev.video.playing();
-        let (stage, t) = match self.gate {
-            None if !video => return true,
-            None => { self.gate = Some((0, Instant::now())); return false }
-            Some(g) => g,
-        };
-        let s = t.elapsed().as_secs_f32();
-        let next = match stage {
-            0 if !video => 2,
-            0 if s >= 15.0 => 1,
-            1 if !crate::audio::speech_state().0 || s >= 15.0 => 2,
-            2 if s >= 1.0 => return true,
-            _ => return false,
-        };
-        self.gate = Some((next, Instant::now()));
-        false
     }
 
     /// The full-screen still the screen up now wants in HUD texture SCREEN (main.rs uploads it while no menu is open):
@@ -331,9 +379,7 @@ impl Screen {
     }
 }
 
-/// The end box's buttons: a campaign mission's after the banner and its video (Continue, Play Again unless it cannot
-/// restart, Main Menu, Save Replay); a skirmish's none while the score screen is due, then the same box when there
-/// are no statistics to score; you out while the others fight: Main Menu / Save Replay / Keep Watching.
+/// Final results are modal immediately. Only early elimination allows Keep Watching.
 #[test]
 fn end_buttons() {
     let Some(mut ui) = Ui::load(&crate::cache_dir().join("ui")) else { return };
@@ -342,7 +388,7 @@ fn end_buttons() {
     let press = |s: &mut Screen, id: u8| { let r = s.hits.iter().find(|h| h.1 == id).unwrap().0; s.click([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]) };
     let mut s = Screen::default();
     s.draw(&st(1, true), &mut ui, 1920.0, 1080.0, [0.0; 2], true);
-    assert!(ids(&s).is_empty() && !s.scoring(), "the banner first");
+    assert!(ids(&s) == [8] && s.scoring() && s.summary());
     s.shown = Some((1, Instant::now() - std::time::Duration::from_secs(5)));
     s.draw(&st(1, true), &mut ui, 1920.0, 1080.0, [0.0; 2], true);
     assert!(s.scoring(), "ManageGameOver stops the game");
@@ -357,9 +403,12 @@ fn end_buttons() {
     assert_eq!(ids(&s), [1, 4, 2], "a loaded save: no Play Again");
     let mut s = Screen::default();
     s.draw(&st(2, false), &mut ui, 1920.0, 1080.0, [0.0; 2], true);
-    assert!(ids(&s).is_empty() && !s.over([960.0, 540.0]), "the score screen is due");
+    assert!(ids(&s) == [8, 2, 1] && s.over([960.0, 540.0]) && s.scoring());
     s.shown = Some((2, Instant::now() - std::time::Duration::from_secs(7)));
     *crate::menu::trail_menu::masters::CAPTURED.lock().unwrap() = None;
+    s.draw(&st(2, false), &mut ui, 1920.0, 1080.0, [0.0; 2], true);
+    assert!(s.summary(), "the battlefield stays visible until dismissed");
+    assert_eq!(press(&mut s, 8), None);
     s.draw(&st(2, false), &mut ui, 1920.0, 1080.0, [0.0; 2], true);
     assert_eq!(ids(&s), [1, 3, 4, 2], "nothing to score: the box");
     let mut s = Screen::default();
@@ -369,25 +418,17 @@ fn end_buttons() {
     assert!(s.draw(&st(0, false), &mut ui, 1920.0, 1080.0, [0.0; 2], true).is_empty(), "Keep Watching closed it");
 }
 
-/// Director.ManageGameOver's wait: none playing = at once; a video that ends = 1 s later; one running over 15 s =
-/// then the speech (quiet here), then 1 s.
+/// A playing minimap video cannot postpone the result or block the score button.
 #[test]
-fn game_over_waits_for_the_video() {
-    use std::time::Duration;
-    let mut st = HudState::default();
-    assert!(Screen::default().waited(&st), "none playing: at once");
-    st.ev.video.now = Some(("st03_woodcutters_hut".into(), true, 1)); // looped: plays until stopped
+fn victory_during_video() {
+    let Some(mut ui) = Ui::load(&crate::cache_dir().join("ui")) else { return };
+    let mut st = HudState { end: Some(End { result: 1, ..Default::default() }), ..Default::default() };
+    st.ev.video.now = Some(("st03_woodcutters_hut".into(), true, 1));
     let mut s = Screen::default();
-    assert!(!s.waited(&st) && !s.waited(&st));
-    s.gate = Some((0, Instant::now() - Duration::from_secs(16)));
-    assert!(!s.waited(&st) && s.gate.unwrap().0 == 1, "15 s: the speech next");
-    assert!(!s.waited(&st) && s.gate.unwrap().0 == 2, "no speech: the last second");
-    s.gate = Some((2, Instant::now() - Duration::from_secs(2)));
-    assert!(s.waited(&st));
-    let mut s = Screen::default();
-    s.waited(&st);
-    st.ev.video.now = None;
-    assert!(!s.waited(&st) && s.gate.unwrap().0 == 2, "the video ended: 1 s more");
+    s.draw(&st, &mut ui, 1366.0, 768.0, [0.0; 2], false);
+    assert!(s.scoring() && s.summary());
+    s.results();
+    assert!(s.scoring() && !s.summary());
 }
 
 /// A won timed Sands mission: its results (no table) → Stats → the table → Exit → the results again → Exit → the
@@ -410,6 +451,10 @@ fn sands_results_and_finale() {
         assert_eq!(s.click([1830.0, 860.0]), None, "Stats");
         assert!(s.outro.as_ref().is_some_and(|o| !o.1));
         s.draw(&st, &mut ui, 1920.0, 1080.0, [0.0; 2], true);
+        assert_eq!(s.click([1100.0, 420.0]), None);
+        assert!(s.graphs);
+        assert_eq!(s.click([1808.0, 420.0]), None, "outside the graph closes only the graph");
+        assert!(!s.graphs && s.outro.as_ref().is_some_and(|o| !o.1));
         assert_eq!(s.click([1808.0, 420.0]), None, "the table's Exit: back to the results");
         assert!(s.outro.as_ref().is_some_and(|o| o.1));
         s.draw(&st, &mut ui, 1920.0, 1080.0, [0.0; 2], true);
@@ -519,6 +564,9 @@ fn lord_killed_ends_skirmish() {
         tick(&mut m);
         assert_eq!(m.i32(0x1837ebe84), (want.result != 0) as i32, "end latch (game::end_check decided), {t} ticks after the hit");
         let lost = want.result == 2;
+        m.set_i32(0x1888e0d60, 0);
+        assert_eq!(read(&m).map(|e| e.result), lost.then_some(3), "spectators wait for the final result");
+        m.set_i32(0x1888e0d60, 1);
         assert_eq!(crate::live::Live::from_mem(m).hud().end, Some(want), "{t} ticks after the hit");
         // the score screen's rows from the captured statistics: the Rat (gold, your lord) the greatest lord
         if lost { assert_eq!(crate::menu::trail_menu::masters::Score::new(crate::menu::trail_menu::masters::peek().unwrap()).rows(), [2, 1]); }

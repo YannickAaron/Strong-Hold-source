@@ -200,6 +200,7 @@ pub struct Recorder {
     frames: usize,
     capture: Option<queue::Capture<Chore>>,
     t0: Option<std::time::Instant>,
+    play_ms: u64, // elapsed at the last recorded frame, excluding time spent on the results screen
     pub hash_all: bool, // test: a section hash after every frame
     // the pages the front end ever wrote between ticks, as of the last tap call (ponytail: never shrinks; a few
     // dozen pages: build tool preview, panels, player records)
@@ -271,11 +272,12 @@ impl Recorder {
         encode(&mut self.buf, &self.prev, &f);
         self.prev = f.inp;
         self.frames += 1;
+        self.play_ms = self.t0.map_or(0, |t| t.elapsed().as_millis() as u64);
         // Signal the elapsed play time only. Live takes the snapshot after this tick's Hill writes.
         if steps(inp) && !cfg!(test) {
             self.steps += 1;
             if self.steps % crate::saves::autosave_ticks() as u64 == 0 {
-                return Some(self.t0.map_or(0, |t| t.elapsed().as_millis() as u32));
+                return Some(self.play_ms as u32);
             }
         }
         None
@@ -290,7 +292,7 @@ impl Recorder {
         let Some(Start::Done(start)) = &self.start else { return None };
         Some(Replay {
             start: start.clone(), frames: Arc::new(decode(&self.buf)?), start_tick: self.start_tick,
-            map: map_name(m), play_ms: self.t0.map_or(0, |t| t.elapsed().as_millis() as u64), preview: vec![], hill: self.hill.clone().flatten(),
+            map: map_name(m), play_ms: self.play_ms, preview: vec![], hill: self.hill.clone().flatten(),
         })
     }
 }

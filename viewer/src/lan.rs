@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
 // 7: custom lords; 8: Extended rules; 9: competitive games and custom maps; 10: T + 1 gate (MIN_DELAY 2).
-const VERSION: u32 = 14; // 14: King of the Hill stairs resist damage on every peer.
+const VERSION: u32 = 15; // 15: every peer stops sending turns on the deciding tick.
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
 /// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.
@@ -2819,6 +2819,39 @@ mod tests {
         let j = std::thread::spawn(move || Net::join_as(addr, "Gast0", Join::Rejoin(2), 0, 0).err());
         while !j.is_finished() { n.poll(); std::thread::sleep(Duration::from_millis(2)); }
         assert_eq!(j.join().unwrap().as_deref(), Some("No such player is missing in that game."));
+    }
+
+    /// Once the guest has won, both workers must stop on the very same frame,
+    /// even though Run normally ignores the local pause flag in multiplayer.
+    #[cfg(feature = "live")]
+    #[test]
+    fn endgame_lan_stops_on_both_peers() {
+        if !maps() { return; }
+        let ls = start_with(1, 10, |l| {
+            l.humans[0].team = 1;
+            l.humans[1].team = 2;
+            l.ais.clear();
+        });
+        let tick = ls[0].tick() + 10;
+        let mut workers: Vec<_> = run_all(ls, tick).into_iter().map(|mut l| {
+            l.mem().set_i32(shc_sim::game::player(1) + 0x2210, 1);
+            assert!(!l.finished(), "early elimination is not the final result");
+            crate::live::Thread::spawn(l, true, 90.0)
+        }).collect();
+        for (worker, result) in workers.iter_mut().zip([2, 1]) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let frame = loop {
+                if let Some(frame) = worker.frames().into_iter().next() { break frame; }
+                assert!(Instant::now() < deadline, "missing final LAN frame");
+                std::thread::yield_now();
+            };
+            let end = frame.hud.end.unwrap();
+            assert_eq!((frame.tick, end.result), (tick + 1, result));
+            assert_eq!(end.winners, [(2, "Gast0".to_string())]);
+            worker.send(crate::live::Cmd::Step);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(workers.iter_mut().all(|w| w.frames().is_empty()));
     }
 
     /// A spectator joins a running game (the host's state), then follows it: its sync sums equal the players'.

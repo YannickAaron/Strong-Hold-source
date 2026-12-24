@@ -212,6 +212,7 @@ mod sim {
         }
 
         pub fn tick(&self) -> i32 { self.m.i32(core::TICK_COUNTER) }
+        pub fn finished(&self) -> bool { crate::endgame::outcome(&self.m) != 0 }
         pub fn mem(&mut self) -> &mut Mem { &mut self.m }
         #[cfg(test)]
         pub fn mem_ref(&self) -> &Mem { &self.m }
@@ -347,7 +348,20 @@ mod sim {
             if self.ret[0xafe] > 0 && !crate::menu::opt("MuteInsults", false) && !crate::menu::opt("MuteInsultSpeech", false) {
                 if let n @ 1..=20 = self.ret[0xaff] { shc_sim::sound::push(shc_sim::sound::Sound::Named(format!("Insult{n}.wav"))); }
             }
-            out.draw
+            let mut records = out.draw;
+            if !play && !first && self.view.is_some() && self.finished() && self.m.i32(0x183663eb8) != 0 {
+                // The normal pass only updates the camera rectangle. Refresh
+                // distant keeps for the epilogue without running another tick.
+                // Even a draw pass writes engine scratch fields and visibility.
+                use shc_sim::draw;
+                let mut snapshot = self.m.clone();
+                let mut extra = draw::Out::default();
+                draw::begin(&mut snapshot);
+                draw::pass(&mut extra, &mut snapshot, [0, 400, 0, 800, 1], &mut draw::msvc_rand);
+                draw::removals(&mut extra, &mut snapshot);
+                records.extend(extra.recs);
+            }
+            records
         }
 
         /// One sim tick (DLL_RunTick with the sim step); returns the records it produced.
@@ -394,6 +408,12 @@ mod sim {
             let hill = self.hill.as_ref().or(match &self.tap { Some(crate::game_replay::Tap::Play(p)) => p.hill.as_ref(), _ => None });
             let names = self.net.as_ref().map_or(vec![], |n| n.status().lock().unwrap().players.clone());
             h.lords.who = crate::endgame::player_names(&self.m, self.me, &names); // the standings panel's names
+            if let Some(end) = h.end.as_mut().filter(|e| e.result != 0) {
+                for (p, name) in &mut end.winners { name.clone_from(&h.lords.who[*p as usize]); }
+                if !h.ev.campaign && !self.tap.as_ref().is_some_and(|t| t.playing()) {
+                    h.battle = crate::aftermath::Battle::capture(&self.m, end, hill.map_or(0, |h| h.keeper)).map(std::sync::Arc::new);
+                }
+            }
             // a LAN game's humans: their coats of arms (the who-owns line, the allies panel)
             if let Some(n) = &self.net { for (p, c) in &n.status().lock().unwrap().coa { if let Some(s) = h.lords.coa.get_mut(*p as usize) { *s = c.clone(); } } }
             if let Some(hill) = hill { h.hill = Some(crate::koth::board(hill, &self.m, self.me, &names)); }
@@ -1220,6 +1240,7 @@ pub struct Live { pub view: Option<[i32; 4]>, pub mouse: [i32; 2], pub centre: [
 impl Live {
     pub fn load(_: &str) -> Self { panic!("built without the `live` feature (shc-sim)") }
     pub fn tick(&self) -> i32 { 0 }
+    pub fn finished(&self) -> bool { false }
     pub fn rotation(&self) -> i16 { 6 }
     pub fn records(&mut self) -> Vec<Rec> { vec![] }
     pub fn step(&mut self) -> Vec<Rec> { vec![] }
@@ -1485,9 +1506,29 @@ impl Thread {
             // Rotate: the tile to centre on once the map has turned (GameData.SetCameraFromGameState after a rotate)
             let (mut rot_goto, mut last_rot) = (None, l.rotation());
             let mut wake_command = None;
+            // A loaded game may already have reached the result, even before the first Run.
+            let mut finished = !replay && l.finished();
+            if finished {
+                let _ = ftx.send(Frame { recs: vec![], hud: l.hud(), tick: l.tick(), rot: l.rotation(), radar: None, goto: None });
+            }
             loop {
                 #[cfg(feature = "live")]
                 { let s = shc_sim::sound::drain(); crate::lord_react::heard(&s); crate::audio::forward(s); } // the sim's sound queue is per thread: the UI thread plays it
+                // Both peers have sent their final Turn. Keep the replay available, but never run
+                // a tick, an input-only pass or a network pause command after the result.
+                if finished {
+                    while let Ok(cmd) = crx.recv() {
+                        #[cfg(feature = "live")]
+                        match cmd {
+                            Cmd::SaveReplay => crate::game_replay::save_replay(&mut l),
+                            Cmd::Save(save) => l.save_snapshot(save, None),
+                            _ => {}
+                        }
+                        #[cfg(not(feature = "live"))]
+                        let _ = cmd;
+                    }
+                    return;
+                }
                 let mut step = false;
                 let mut hover = None;
                 let mut input = false; // tool / panel input this round: redraw even without a tick
@@ -1640,7 +1681,8 @@ impl Thread {
                     crate::stats::sample(l.mem(), &mut hist.lock().unwrap());
                     #[cfg(feature = "live")]
                     { let (me, t) = (l.me, l.tick()); crate::lord_react::watch(l.mem(), me, t); } // read only
-                    let Some(recs) = merge.take(recs, rate, step || goto.is_some() || l.rotation() != last_rot) else { continue };
+                    finished = !replay && l.finished();
+                    let Some(recs) = merge.take(recs, rate, finished || step || goto.is_some() || l.rotation() != last_rot) else { continue };
                     let radar = (n % 8 == 0).then(|| {
                         let start = Instant::now();
                         let pixels = l.radar(view);
@@ -1655,6 +1697,7 @@ impl Thread {
                     // paused: the draw pass (preview layer, panel state) without a sim step
                     l.view = rect.map(camera);
                     let recs = merge.take(l.records(), 0.0, true).unwrap_or_default(); // after any held ticks
+                    finished = !replay && l.finished();
                     if l.rotation() != last_rot { (last_rot, goto) = (l.rotation(), goto.or(rot_goto.take())); }
                     *ed_out.lock().unwrap() = l.editor_info();
                     if ftx.send(Frame { recs, hud: HudState { speed: rate, ..l.hud() }, tick: l.tick(), rot: l.rotation(), radar: None, goto }).is_err() { return; }
@@ -1828,6 +1871,55 @@ fn selection_outline_on_fast_and_normal_drags() {
     outline.press([180., 160.], [120., 100.]); // the next click cancels the outline
     outline.release([212., 160.], [136., 100.]);
     assert_eq!(outline.corners(&cam, t), None); // 16 points is still below the box threshold
+}
+
+#[cfg(feature = "live")]
+#[test]
+fn endgame_refreshes_an_offscreen_lord() {
+    use crate::skirmish::{maps_dir, start, Lobby};
+    let map = maps_dir().join("Crater Lake.map");
+    if !map.exists() { return; }
+    let mut l = Live::from_mem(start(&Lobby { ais: vec![(0, 0)], seed: 1234, ..Lobby::new(map) }).unwrap());
+    let mut world = crate::replay::World::new();
+    world.apply(&l.records(), &mut vec![]);
+    // Let the keeps and their lords spawn before moving the camera away.
+    let enemy = shc_sim::game::player(2) + 0x21f8;
+    for _ in 0..300 {
+        world.apply(&l.step(), &mut vec![]);
+        if world.objs.contains_key(&(2, l.mem_ref().i32(enemy))) { break; }
+    }
+    let lord = (2, l.mem_ref().i32(enemy));
+    assert!(world.objs.contains_key(&lord), "missing enemy lord {lord:?} in the full view");
+    l.view = Some([0, 10, 0, 10]);
+    world.apply(&l.step(), &mut vec![]);
+    assert!(!world.objs.contains_key(&lord));
+    l.mem().set_i32(0x183663f68, 1);
+    world.apply(&l.step(), &mut vec![]);
+    assert!(l.finished() && world.objs.contains_key(&lord));
+}
+
+#[cfg(feature = "live")]
+#[test]
+fn endgame_worker_freezes_the_deciding_tick() {
+    use std::{sync::mpsc::RecvTimeoutError, time::Duration};
+    use crate::skirmish::{maps_dir, start, Lobby};
+    let map = maps_dir().join("Crater Lake.map");
+    if !map.exists() { return; }
+    for loaded in [false, true] {
+        let mut l = Live::from_mem(start(&Lobby { ais: vec![(0, 0)], seed: 1234, ..Lobby::new(map.clone()) }).unwrap());
+        l.records();
+        l.mem().set_i32(0x183663f68, 1); // game::end_check: forced local win
+        if loaded { shc_sim::game::end_check(l.mem()); }
+        let expected = l.tick() + i32::from(!loaded);
+        let worker = Thread::spawn(l, true, crate::speed::MAX);
+        let frame = worker.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(frame.hud.end.unwrap().result, 1);
+        assert_eq!(frame.tick, expected);
+        worker.send(Cmd::Run { playing: true, rate: 90.0 });
+        worker.send(Cmd::Action([1005, 0, 1]));
+        worker.send(Cmd::Step);
+        assert!(matches!(worker.rx.recv_timeout(Duration::from_millis(100)), Err(RecvTimeoutError::Timeout)));
+    }
 }
 
 #[cfg(feature = "live")]

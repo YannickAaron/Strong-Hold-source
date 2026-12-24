@@ -92,6 +92,7 @@ pub struct HudState {
     pub mouse_selector_state: u8, // +2812: ≥ 4 blocks the right-click menu (HUD_RightClick.Open)
     pub speed: f32,      // --live: game speed (sim ticks/s) the sim thread runs at; 0 = unknown (replay)
     pub end: Option<crate::endgame::End>, // --live: the game's end for the local player (endgame::read); None = playing
+    pub battle: Option<std::sync::Arc<crate::aftermath::Battle>>, // render-only snapshot for the result screen
     pub ev: Events, // --live: the engine's UI events (Live scans every tick's records)
     // building panels (EngineInterface.PlayStateReturnData offsets)
     pub gate_state: i32,  // +976 gatehouse_state: 10 = open / lowered (gate and drawbridge buttons)
@@ -244,7 +245,7 @@ impl HudState {
             eunuch_cost: u(2833), siege: std::array::from_fn(|k| if k < 6 { u(1025 + k) } else { u(2609) }), patrol_mode: u(1037), stance: u(1035), siege_gold: [0; 6], get_ammo: u(1031), cows: u(1032), attack_here: u(1033), rocks: u(1034), weapon_avail: std::array::from_fn(|k| u(1047 + k)), costs: Table::default(), coords: Table::default(), sassanid: None,
             keep_storage: std::array::from_fn(|k| i32::from_le_bytes(std::array::from_fn(|j| u(1436 + 4 * k + j)))),
             left: std::array::from_fn(|k| s2(1984 + 2 * k)), got_market: u(2587), lord_only_selected: u(2586),
-            game_paused: b.get(2200).copied().unwrap_or(0), free_cheat: u(2196), report: reports::Data::decode(b), mouse_selector_state: u(2812), speed: 0.0, end: None, ev: Events::default(),
+            game_paused: b.get(2200).copied().unwrap_or(0), free_cheat: u(2196), report: reports::Data::decode(b), mouse_selector_state: u(2812), speed: 0.0, end: None, battle: None, ev: Events::default(),
             gate_state: i(976), dog_cage: s(968), hp: [s(982), s(984), s(986)],
             inn: [i(1008), s(1012) as i32, s(1014) as i32, s(1016) as i32, s(1018) as i32, s(1020) as i32, s(1022) as i32],
             weapon: [b[1038], b[1043], b[1044]], can_make: [u(2597), b[1040], u(2599), b[1042], u(2598), b[1041]],
