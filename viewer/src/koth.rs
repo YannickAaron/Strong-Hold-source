@@ -11,8 +11,8 @@
 //!   contested = nobody scores. Peasants and workers don't count. The engine's score counts down from the target.
 //! - The fort: a side alone on the hill for `TAKE` seconds takes it: the old tower (or its ruins) goes, the side's
 //!   strongest player there gets a new one on the spot. Its archers on the hill climb onto it; stairs on its north
-//!   and south sides (they change hands with it) let anyone walk up. The tower can't be destroyed: its hit points
-//!   are topped up every tick (it changes hands only by holding the hill).
+//!   and south sides (they change hands with it) let anyone walk up. Both flights and their landings are immune
+//!   to damage. The tower heals every tick and changes hands only by holding the hill.
 //! - The first side to the target wins through end_check. A dead lord still knocks a player out as usual.
 //! - The AI lords play it too (`lords`): they send troops to take the hill, reinforce it according to the opposition
 //!   and the score, and keep a reserve at home (the sim's AI doesn't know the mode).
@@ -246,7 +246,8 @@ mod sim {
         }
 
         pub fn protect(&self, m: &mut Mem) {
-            let marker = if self.ground || self.owner == 0 { 0 } else { units::tile(m, self.x, self.y) + 1 };
+            let built = self.owner > 0 || (self.owner < 0 && fort(m, self).is_some());
+            let marker = if self.ground || !built { 0 } else { units::tile(m, self.x, self.y) + 1 };
             if m.i32(shc_sim::ext::HILL_TILE) != marker { m.set_i32(shc_sim::ext::HILL_TILE, marker); }
         }
 
@@ -1325,6 +1326,39 @@ pub mod tests {
         while fort(l.mem_ref(), &h).map(|f| f.1) != Some(1) && n < 120 { second(&mut l); n += 1; }
         assert_eq!(fort(l.mem_ref(), &h).map(|f| f.1), Some(1), "taken");
         assert!(built.iter().all(|&&(x, y)| owner(l.mem_ref(), x, y) == 0), "your stairs now");
+    }
+
+    #[test]
+    fn hill_stairs_resist_direct_hits_splash_and_tunnellers() {
+        use shc_sim::{buildings::fire, ext::hill_flights};
+        let Some(mut l) = game(180) else { return };
+        let h = hill(&l);
+        let m = l.mem();
+        for owner in [h.keeper, 1] {
+            if owner == 1 { apply(m, &h, &[Act::Take(1)]); }
+            for (x, start, dy) in hill_flights(h.x, h.y) {
+                for k in 0..6 {
+                    let y = start + k * dy;
+                    let t = units::tile(m, x, y);
+                    let height = units::height(m, t);
+                    assert_eq!(fire::damage(m, t, x, y, 1, 0, 2, 1, 0), 0);
+                    assert_eq!(units::height(m, t), height, "even a small hit could break the climb");
+                    assert_eq!(fire::damage(m, t, x, y, 500, 0, 2, 1, 0), 0);
+                    fire::ring_damage(m, t, x, y, 500, 2, 0);
+                    units::natives::clear_tile(m, t, x, y);
+                    assert_eq!(units::height(m, t), height);
+                    assert!(stairs_complete(m, &h), "both flights intact before any repair tick");
+                }
+            }
+        }
+        // A wall beside the stairs still takes splash damage from the same impact.
+        let (x, y) = (h.x, h.y + 7);
+        let wall = units::tile(m, x + 1, y);
+        shc_sim::ai::build::place_wall(m, 1, x + 1, y, 0x19);
+        assert_ne!(units::flags(m, wall) & 0x100, 0);
+        fire::ring_damage(m, units::tile(m, x, y), x, y, 500, 2, 0);
+        assert_eq!(units::flags(m, wall) & 0x100, 0);
+        assert!(stairs_complete(m, &h));
     }
 
     #[test]
