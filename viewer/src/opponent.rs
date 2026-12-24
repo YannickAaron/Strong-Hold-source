@@ -403,7 +403,7 @@ pub struct Session {
 
 impl Session {
     pub fn start(m: &mut Mem, saved: Option<&str>, new_game: bool) -> Option<Self> {
-        if !crate::menu::opt(crate::lindschied::LEARN, false) || m.i32(ext::HILL_TILE) != 0 {
+        if !crate::lindschied::enabled(crate::lindschied::LEARN) || m.i32(ext::HILL_TILE) != 0 {
             return None;
         }
         let eligible = |p: i32| {
@@ -450,7 +450,7 @@ impl Session {
         Some(Self {
             brain,
             rows: VecDeque::new(),
-            sharing: crate::menu::opt(crate::lindschied::EXPORT, false),
+            sharing: crate::lindschied::enabled(crate::lindschied::EXPORT),
         })
     }
 
@@ -475,7 +475,7 @@ impl Session {
             next.games = next.games.saturating_add(1);
             crate::paths::write_atomic(&profile_path(), encode(next))?;
         }
-        if self.sharing && crate::menu::opt(crate::lindschied::EXPORT, false) {
+        if self.sharing && crate::lindschied::enabled(crate::lindschied::EXPORT) {
             export(&self.rows)?;
         }
         Ok(())
@@ -495,7 +495,7 @@ impl Session {
         if !ended && (tick % PERIOD != 0 || tick == self.brain.last_tick) {
             return true;
         }
-        if !crate::menu::opt(crate::lindschied::LEARN, false) {
+        if !crate::lindschied::enabled(crate::lindschied::LEARN) {
             m.set_u8(at, 0);
             return false;
         }
@@ -506,7 +506,7 @@ impl Session {
             }
             return false;
         }
-        self.sharing &= crate::menu::opt(crate::lindschied::EXPORT, false);
+        self.sharing &= crate::lindschied::enabled(crate::lindschied::EXPORT);
         if let Some((x, contact, prob)) = self.brain.observe(m, p, 1, tick, true) {
             if self.sharing {
                 if self.rows.len() == MAX_ROWS {

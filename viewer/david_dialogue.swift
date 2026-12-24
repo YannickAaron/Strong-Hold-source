@@ -1,5 +1,5 @@
-// Optional, single-use macOS helper. Its only inputs are fixed event tags
-// from the HUD. No chat, player names, files, network or simulation access.
+// Optional, single-use macOS helper. Inputs: --availability or fixed event
+// tags from the HUD. No chat, player names, files, network or simulation access.
 import Foundation
 import FoundationModels
 
@@ -98,13 +98,35 @@ func question(_ fact: String, opening: String, topic: String) async throws -> St
     return checkedQuestion(reply.content, topic: topic)
 }
 
+// The menu and every new reply check the same local model. Readiness can
+// change between them. The menu query never creates a generation session.
+enum ModelStatus: String {
+    case ready, oldOS, ineligible, disabled, notReady, noEnglish, unavailable
+}
+
+func modelStatus() -> ModelStatus {
+    guard #available(macOS 26, *) else { return .oldOS }
+    let model = SystemLanguageModel.default
+    switch model.availability {
+    case .available:
+        return model.supportsLocale(Locale(identifier: "en-US")) ? .ready : .noEnglish
+    case .unavailable(let reason):
+        switch reason {
+        case .deviceNotEligible: return .ineligible
+        case .appleIntelligenceNotEnabled: return .disabled
+        case .modelNotReady: return .notReady
+        @unknown default: return .unavailable
+        }
+    }
+}
+
 @available(macOS 26, *)
 func respond(_ args: [String]) async throws {
     guard args.count == 4, let event = events[args[0]],
           ["ally", "rival"].contains(args[1]),
           ["small", "large", "huge"].contains(args[2]),
           ["open", "walled", "high", "low", "contested"].contains(args[3]),
-          SystemLanguageModel.default.isAvailable else { return }
+          modelStatus() == .ready else { return }
     let ally = args[1] == "ally"
     if !ally, let (fact, opening, topic) = questions[args[0]],
        let line = try? await question(fact, opening: opening, topic: topic) {
@@ -131,6 +153,8 @@ func respond(_ args: [String]) async throws {
     print("\(first) \(second)")
 }
 
-if #available(macOS 26, *) {
+if CommandLine.arguments.dropFirst().elementsEqual(["--availability"]) {
+    print(modelStatus().rawValue)
+} else if #available(macOS 26, *) {
     try? await respond(Array(CommandLine.arguments.dropFirst()))
 }

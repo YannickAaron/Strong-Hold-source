@@ -1115,6 +1115,9 @@ fn david_learning_session() {
     let start=|| Live::from_mem(crate::skirmish::start(&lobby).unwrap());
     let mut live=start();
     headless(&mut live);
+    assert!(Session::start(live.mem(),None,true).is_some());
+    assert!(!crate::lindschied::enabled(crate::lindschied::EXPORT));
+    crate::menu::set_opt(crate::lindschied::LEARN,false).unwrap();
     assert!(Session::start(live.mem(),None,true).is_none());
     crate::menu::set_opt(crate::lindschied::LEARN,true).unwrap();
     crate::menu::set_opt(crate::lindschied::EXPORT,true).unwrap();

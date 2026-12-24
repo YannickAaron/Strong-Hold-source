@@ -5,16 +5,29 @@
 //! in the player folder's Maps). The Achievements button shows the local achievements (achievements.rs) on the whole
 //! panel. A child module of menu.rs.
 use super::*;
+use crate::lindschied::{self, Availability, DIALOGUE, LEARN, EXPORT};
+
+#[derive(Default)]
+pub(super) struct State {
+    pub page: usize,
+    // Clicks must still refer to the displayed lord if the online list arrives between frames.
+    names: Vec<String>,
+    model: lindschied::ModelCheck,
+    #[cfg(feature = "live")]
+    learned: Option<(u32, u32)>,
+}
 
 /// The screen's own clicks.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum A { Open, Folder, Check, Notes, Import, Replace(bool), Lord(u8), Maps(bool), Map(u8), MapsFolder, Ach(bool),
+pub enum A { Open, Folder, Check, Notes, Import, Replace(bool), Lord(usize), LordsPage(usize), David(&'static str), CheckModel,
+    #[cfg(feature = "live")] Predictions,
+    Maps(bool), Map(u8), MapsFolder, Ach(bool),
     #[cfg(target_os = "macos")] Report }
 
 /// The achievements list is up instead of the columns.
 static ACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Lords listed (more: "+n more").
+/// Unexpanded lord rows that fit above Import.
 const SHOWN: usize = 5;
 /// A lord row's height: name, title, versions.
 const ROW: f32 = 84.0;
@@ -45,6 +58,8 @@ fn version_line(installed: Option<&str>, latest: &str) -> (String, bool) {
 fn lord_rows() -> Vec<(String, Option<crate::custom_lords::Custom>)> {
     let mut v: Vec<_> = (0..crate::custom_lords::count()).filter_map(crate::custom_lords::get).map(|c| (c.name.clone(), Some(c))).collect();
     for o in crate::lord_share::online() { if !v.iter().any(|r| r.0 == o.name) { v.push((o.name, None)); } }
+    // Keep the expanded entry on the first page, without changing lobby indexes.
+    if let Some(i) = v.iter().position(|r| r.0 == lindschied::NAME) { v[..=i].rotate_right(1); }
     v
 }
 
@@ -57,7 +72,7 @@ impl Menu {
                 crate::map_share::fetch_online();
                 *crate::lord_share::MESSAGE.lock().unwrap() = None;
                 ACH.store(false, std::sync::atomic::Ordering::Relaxed);
-                *self = Menu { screen: Screen::Extras, ..Self::main() };
+                *self = Menu { screen: Screen::Extras(Default::default()), ..Self::main() };
             }
             A::Folder => {
                 let dir = skirmish::profile_dir();
@@ -70,7 +85,34 @@ impl Menu {
             A::Ach(on) => ACH.store(on, std::sync::atomic::Ordering::Relaxed),
             A::Notes => { self.open_options(); if let Screen::Options(op) = &mut self.screen { op.page = 5; } }
             A::Import => if let Some(f) = crate::lord_share::pick_zip() { crate::lord_share::import_ui(&f, false) },
-            A::Lord(k) => if let Some((name, _)) = lord_rows().get(k as usize) { crate::lord_share::get(name) },
+            A::Lord(k) => if let Screen::Extras(state) = &self.screen {
+                if let Some(name) = state.names.get(k) { crate::lord_share::get(name); }
+            },
+            A::LordsPage(page) => if let Screen::Extras(state) = &mut self.screen { state.page = page; },
+            A::CheckModel => if let Screen::Extras(state) = &mut self.screen { state.model = Default::default(); },
+            A::David(key) => {
+                let on = lindschied::enabled(key);
+                let mut settings = skirmish::Settings::load();
+                settings.set(key, if on { "False" } else { "True" });
+                if key == LEARN && on { settings.set(EXPORT, "False"); }
+                match settings.save() {
+                    Ok(()) => {
+                        *cfg() = Some(settings);
+                        if key == DIALOGUE {
+                            if let Screen::Extras(state) = &mut self.screen { state.model = Default::default(); }
+                        }
+                    }
+                    Err(e) => self.error = Some(format!("settings.cfg: {e}")),
+                }
+            }
+            #[cfg(feature = "live")]
+            A::Predictions => {
+                let dir = crate::opponent::export_dir();
+                let opener = if cfg!(target_os="windows") { "explorer" } else if cfg!(target_os="macos") { "open" } else { "xdg-open" };
+                if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::process::Command::new(opener).arg(&dir).spawn()) {
+                    self.error = Some(format!("{}: {e}",dir.display()));
+                }
+            }
             A::Maps(on) => crate::map_share::SHOW_MAPS.store(on, std::sync::atomic::Ordering::Relaxed),
             A::Map(k) => if let Some(o) = crate::map_share::online().get(k as usize) { crate::map_share::get(&o.name) },
             A::MapsFolder => {
@@ -86,7 +128,7 @@ impl Menu {
         None
     }
 
-    pub(super) fn extras_screen(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, cursor: [f32; 2]) {
+    pub(super) fn extras_screen(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, cursor: [f32; 2], state: &mut State) {
         self.panel(ui, out, 300.0, 110.0, 1320.0, 880.0);
         if ACH.load(std::sync::atomic::Ordering::Relaxed) { return self.extras_achievements(ui, out, cursor); }
         self.text(ui, out, "Extras", 960.0, 185.0, 56.0, 0.5, GOLD);
@@ -99,7 +141,21 @@ impl Menu {
         let mut y = 380.0;
         for (label, p) in [("Game files", crate::paths::game()), ("Player folder", skirmish::profile_dir())] {
             self.label(ui, out, label, x, y + 12.0, 18.0, 0.0, DIM);
-            y = self.para(ui, out, &short(&p), x + 140.0, y, 400.0, 18.0, CREAM) + 6.0;
+            // A long unbroken path would otherwise spill into the lord's controls.
+            let path = short(&p);
+            let mut shown = path.as_str();
+            if ui.tw(shown, 18.0) > 400.0 {
+                let mut left = 400.0 - ui.tw("…", 18.0);
+                for (i, ch) in path.char_indices().rev() {
+                    left -= ui.tw(&ch.to_string(), 18.0);
+                    if left < 0.0 { break; }
+                    shown = &path[i..];
+                }
+                self.label(ui, out, &format!("…{shown}"), x + 140.0, y + 12.0, 18.0, 0.0, CREAM);
+            } else {
+                self.label(ui, out, shown, x + 140.0, y + 12.0, 18.0, 0.0, CREAM);
+            }
+            y += 28.5;
         }
         self.button(ui, out, "Open player folder", x, y + 8.0, 300.0, 48.0, Act::Extras(A::Folder), cursor);
         self.button(ui, out, "Achievements", x + 320.0, y + 8.0, 220.0, 48.0, Act::Extras(A::Ach(true)), cursor);
@@ -132,10 +188,17 @@ impl Menu {
         self.hits.push((self.r(x + 300.0, 236.0, 120.0, 44.0), Act::Extras(A::Maps(true))));
         if maps { return self.extras_maps(ui, out, x, cursor); }
         let rows = lord_rows();
+        state.names.clear();
         if rows.is_empty() { self.para(ui, out, "None installed yet.", x, 296.0, 540.0, 20.0, DIM); }
         let getting = crate::lord_share::GETTING.lock().unwrap().clone();
-        for (k, (name, c)) in rows.iter().enumerate().take(SHOWN) {
-            let (ry, p) = (296.0 + ROW * k as f32, self.r(x, 296.0 + ROW * k as f32, 60.0, 60.0));
+        let expanded = rows.first().is_some_and(|r| r.0 == lindschied::NAME);
+        let per_page = if expanded { 3 } else if rows.len() > SHOWN { SHOWN - 1 } else { SHOWN };
+        let pages = rows.len().div_ceil(per_page).max(1);
+        state.page = state.page.min(pages - 1);
+        let mut ry = 296.0;
+        for (k, (name, c)) in rows.iter().skip(state.page * per_page).take(per_page).enumerate() {
+            state.names.push(name.clone());
+            let p = self.r(x, ry, 60.0, 60.0);
             ui.img(out, "Face Background Generic", p, [1.0; 4]);
             if let Some(c) = c {
                 if !crate::custom_lords::draw_face(out, c, p, [1.0; 4]) { ui.img(out, FACES.iter().find(|f| f.1 == crate::custom_lords::parent(c)).map_or("", |f| f.0), p, [1.0; 4]); }
@@ -151,13 +214,23 @@ impl Menu {
             let (bx, by) = (x + 410.0, ry + 10.0);
             match (getting.as_ref().filter(|g| &g.0 == name), crate::lord_share::state(name)) {
                 (Some((_, f)), _) => { self.label(ui, out, &format!("{:.0} %", f * 100.0), bx + 65.0, by + 20.0, 20.0, 0.5, GOLD); }
-                (None, Some(crate::lord_share::State::Get)) => self.button(ui, out, "Get", bx, by, 130.0, 40.0, Act::Extras(A::Lord(k as u8)), cursor),
-                (None, Some(crate::lord_share::State::Update)) => self.button(ui, out, "Update", bx, by, 130.0, 40.0, Act::Extras(A::Lord(k as u8)), cursor),
+                (None, Some(crate::lord_share::State::Get)) => self.button(ui, out, "Get", bx, by, 130.0, 40.0, Act::Extras(A::Lord(k)), cursor),
+                (None, Some(crate::lord_share::State::Update)) => self.button(ui, out, "Update", bx, by, 130.0, 40.0, Act::Extras(A::Lord(k)), cursor),
                 (None, Some(crate::lord_share::State::Current)) => { self.label(ui, out, "Up to date", bx + 65.0, by + 20.0, 17.0, 0.5, OK); }
                 (None, None) => {}
             }
+            ry += if expanded { 78.0 } else { ROW };
+            if name == lindschied::NAME {
+                self.david_controls(ui, out, x, ry, cursor, state);
+                ry += 154.0;
+            }
         }
-        if rows.len() > SHOWN { self.label(ui, out, &format!("+{} more", rows.len() - SHOWN), x, 296.0 + ROW * SHOWN as f32, 18.0, 0.0, DIM); }
+        if pages > 1 {
+            let page = state.page;
+            if page > 0 { self.button(ui, out, "Previous", x, 680.0, 170.0, 32.0, Act::Extras(A::LordsPage(page - 1)), cursor); }
+            self.label(ui, out, &format!("{} / {pages}", page + 1), x + 270.0, 696.0, 18.0, 0.5, CREAM);
+            if page + 1 < pages { self.button(ui, out, "Next", x + 370.0, 680.0, 170.0, 32.0, Act::Extras(A::LordsPage(page + 1)), cursor); }
+        }
         let y = 720.0;
         let pending = crate::lord_share::PENDING.lock().unwrap().clone();
         if let Some((_, names)) = pending {
@@ -176,6 +249,55 @@ impl Menu {
         self.button(ui, out, if crate::input_log::active() { "Finish Recording" } else { "Report a Problem" },
             380.0, 910.0, 360.0, 56.0, Act::Extras(A::Report), cursor);
         self.button(ui, out, "Back", 840.0, 910.0, 240.0, 56.0, Act::Back, cursor);
+    }
+
+    /// Keep the switches attached to David's local or downloadable entry, including after a ZIP drop.
+    fn david_controls(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, x: f32, y: f32, cursor: [f32; 2], state: &mut State) {
+        let learn = lindschied::enabled(LEARN);
+        let height = if !cfg!(feature = "live") { 52.0 } else if learn { 146.0 } else { 82.0 };
+        Ui::fill(out, self.r(x + 65.0, y - 3.0, 483.0, height + 6.0), [0.035, 0.013, 0.002, 0.80]);
+        let mut top = y;
+        for (key, label) in [
+            (DIALOGUE, "On-device replies in English (LLM)"),
+            (LEARN, "Learn my attacks locally (neural network)"),
+            (EXPORT, "Save predictions & weights for manual sharing"),
+        ] {
+            if key == DIALOGUE && lindschied::helper().is_none() {
+                self.label(ui, out, "On-device replies unavailable in this build", x + 76.0, top + 15.0, 18.0, 0.0, DIM);
+                self.label(ui, out, "Using written replies", x + 76.0, top + 39.0, 16.0, 0.0, DIM);
+                top += 52.0;
+                continue;
+            }
+            if (key == EXPORT && !learn) || (key != DIALOGUE && !cfg!(feature = "live")) { continue; }
+            let row = self.r(x + 76.0, top, if key == DIALOGUE { 338.0 } else { 464.0 }, 30.0);
+            let hot = Self::inside(row, cursor);
+            let p = self.r(x + 76.0, top + 5.0, 20.0, 20.0);
+            widget(out, |o| Ui::checkbox(o, p, lindschied::enabled(key), hot, hot && ui.down));
+            self.label(ui, out, label, x + 106.0, top + 15.0, 20.0, 0.0, if hot { GOLD } else { CREAM });
+            self.hits.push((row, Act::Extras(A::David(key))));
+            if key == DIALOGUE {
+                let (label, color) = if let Some(exe) = lindschied::helper().filter(|_| lindschied::enabled(DIALOGUE)) {
+                    let status = state.model.status(exe, Instant::now());
+                    if status != Availability::Checking {
+                        self.button(ui, out, "Check again", x + 418.0, top + 1.0, 122.0, 28.0, Act::Extras(A::CheckModel), cursor);
+                    }
+                    let color = match status { Availability::Ready => OK, Availability::Checking => DIM, _ => GOLD };
+                    (status.label(), color)
+                } else { ("Using written replies", DIM) };
+                self.label(ui, out, label, x + 106.0, top + 39.0, 17.0, 0.0, color);
+                top += 22.0;
+            }
+            top += 30.0;
+        }
+        #[cfg(feature = "live")]
+        if learn {
+            let (games, reviews) = *state.learned.get_or_insert_with(crate::opponent::progress);
+            let text = crate::lang::trf("{} games · {} forecasts checked", &[&games, &reviews]);
+            self.label(ui, out, &text, x + 76.0, top + 17.0, 16.0, 0.0, DIM);
+            if lindschied::enabled(EXPORT) {
+                self.button(ui, out, "Open local files", x + 360.0, top + 1.0, 180.0, 32.0, Act::Extras(A::Predictions), cursor);
+            }
+        }
     }
 
     /// The achievements (achievements::LIST) in two columns: the title (gold once unlocked), what it asks, a counted
@@ -237,6 +359,27 @@ fn lord_row_shows_version() {
     assert_eq!(version_line(None, ""), ("Not installed".into(), false));
 }
 
+#[test]
+fn david_defaults_and_saved_choices() {
+    let dir = std::env::temp_dir().join(format!("shc-david-options-{}", std::process::id()));
+    skirmish::set_test_profile(dir.clone());
+    skirmish::Settings::parse("||SETTINGS||\nScribe:2\n||SETTINGS||\n").save().unwrap();
+    assert!(lindschied::enabled(DIALOGUE) && lindschied::enabled(LEARN));
+    assert!(!lindschied::enabled(EXPORT));
+    let mut m = Menu::main();
+    m.extras_click(A::David(DIALOGUE));
+    m.extras_click(A::David(EXPORT));
+    assert!(lindschied::enabled(EXPORT));
+    m.extras_click(A::David(LEARN));
+    reset_cfg();
+    assert!(!lindschied::enabled(DIALOGUE) && !lindschied::enabled(LEARN));
+    assert!(!lindschied::enabled(EXPORT));
+    m.extras_click(A::David(LEARN));
+    assert!(lindschied::enabled(LEARN) && !lindschied::enabled(EXPORT));
+    assert_eq!(skirmish::Settings::load().get("Scribe"), Some("2"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The main menu's Extras shield opens the screen (its buttons on it), Esc goes back; a .zip dropped on the window
 /// elsewhere in the front end opens it.
 #[test]
@@ -246,7 +389,7 @@ fn extras_screen_opens() {
     let mut m = Menu::main();
     m.draw(&mut u, 1920.0, 1080.0, [0.0; 2]);
     let p = m.hits.iter().find(|h| h.1 == Act::Extras(A::Open)).expect("the Extras shield").0;
-    assert!(m.click([(p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0]).is_none() && matches!(m.screen, Screen::Extras));
+    assert!(m.click([(p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0]).is_none() && matches!(m.screen, Screen::Extras(_)));
     m.draw(&mut u, 1920.0, 1080.0, [0.0; 2]);
     for a in [A::Check, A::Import, A::Folder, A::Notes, A::Ach(true)] { assert!(m.hits.iter().any(|h| h.1 == Act::Extras(a)), "{a:?}"); }
     // the achievements list and back
@@ -265,5 +408,32 @@ fn extras_screen_opens() {
     assert!(m.back().is_none() && matches!(m.screen, Screen::Main));
     crate::lord_share::SHOW.store(true, std::sync::atomic::Ordering::Relaxed);
     m.draw(&mut u, 1920.0, 1080.0, [0.0; 2]);
-    assert!(matches!(m.screen, Screen::Extras), "a dropped zip shows its result there");
+    assert!(matches!(m.screen, Screen::Extras(_)), "a dropped zip shows its result there");
+    #[cfg(feature = "live")]
+    {
+        let root = skirmish::profile_dir();
+        for name in [lindschied::NAME, "A", "B", "C", "D", "E"] {
+            let lord = root.join("CustomLords").join(name);
+            std::fs::create_dir_all(&lord).unwrap();
+            std::fs::write(lord.join("lord.lordjson"), r#"{"lord":{"opponent_type":9}}"#).unwrap();
+        }
+        crate::custom_lords::rescan();
+        let press = |m: &mut Menu, u: &mut Ui, a| {
+            m.draw(u, 1280.0, 720.0, [0.0; 2]);
+            let r = m.hits.iter().find(|h| h.1 == Act::Extras(a)).unwrap_or_else(|| panic!("missing {a:?}")).0;
+            m.click([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]);
+        };
+        press(&mut m, &mut u, A::David(EXPORT));
+        assert!(lindschied::enabled(EXPORT));
+        press(&mut m, &mut u, A::David(LEARN));
+        assert!(m.hits.iter().any(|h| h.1 == Act::Extras(A::Predictions)));
+        assert!(!lindschied::enabled(LEARN) && !lindschied::enabled(EXPORT));
+        press(&mut m, &mut u, A::LordsPage(1));
+        assert!(!m.hits.iter().any(|h| h.1 == Act::Extras(A::David(EXPORT))));
+        press(&mut m, &mut u, A::LordsPage(0));
+        assert!(!m.hits.iter().any(|h| matches!(h.1, Act::Extras(A::David(_)))));
+        press(&mut m, &mut u, A::David(LEARN));
+        assert!(lindschied::enabled(LEARN));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

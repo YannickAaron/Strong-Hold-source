@@ -14,6 +14,10 @@ pub(crate) const V21_CHECKSUM: u64 = 14912183795598955306;
 pub const DIALOGUE: &str = "DavidLocalDialogue";
 pub const LEARN: &str = "DavidLocalLearning";
 pub const EXPORT: &str = "DavidExportForecasts";
+/// Existing choices take precedence. Only the two local features start enabled.
+pub fn enabled(key: &str) -> bool {
+    crate::menu::opt(key, matches!(key, DIALOGUE | LEARN))
+}
 const DEADLINE: Duration = Duration::from_secs(3);
 
 pub fn helper() -> Option<&'static std::path::Path> {
@@ -68,15 +72,16 @@ impl Event {
     }
 }
 
-// Spawn and reap off the frame thread. The child prints at most one short
-// line. Kill a stalled model even if the player has already left the game.
-fn compose(exe: &std::path::Path, tags: [&str; 4], started: Instant) -> Option<String> {
+// Both availability queries and replies run off the frame thread. Reap
+// a stalled helper even if the player already left the menu or match.
+fn run_helper(exe: &std::path::Path, args: &[&str], started: Instant) -> Option<String> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new(exe).args(tags).stdin(Stdio::null())
+    let mut child = Command::new(exe).args(args).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) if status.success() && started.elapsed() <= DEADLINE => break,
+            Ok(Some(_)) => return None,
             Ok(None) if started.elapsed() < DEADLINE => std::thread::sleep(Duration::from_millis(25)),
             _ => {
                 let _ = child.kill();
@@ -86,10 +91,82 @@ fn compose(exe: &std::path::Path, tags: [&str; 4], started: Instant) -> Option<S
         }
     }
     let output = child.wait_with_output().ok()?;
-    let line = std::str::from_utf8(&output.stdout).ok()?.trim();
-    if !output.status.success() || !(6..=60).contains(&line.len()) ||
+    Some(std::str::from_utf8(&output.stdout).ok()?.trim().to_owned())
+}
+
+fn compose(exe: &std::path::Path, tags: [&str; 4], started: Instant) -> Option<String> {
+    let line = run_helper(exe, &tags, started)?;
+    if !(6..=60).contains(&line.len()) ||
         !line.bytes().all(|c| c.is_ascii_alphabetic() || b" .,?!'".contains(&c)) { return None; }
     Some(format!("David: {line}"))
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Availability {
+    Checking, Ready, OldOS, Ineligible, Disabled, NotReady, NoEnglish, Unavailable, Failed,
+}
+
+impl Availability {
+    fn parse(result: Option<&str>) -> Self {
+        match result {
+            Some("ready") => Self::Ready,
+            Some("oldOS") => Self::OldOS,
+            Some("ineligible") => Self::Ineligible,
+            Some("disabled") => Self::Disabled,
+            Some("notReady") => Self::NotReady,
+            Some("noEnglish") => Self::NoEnglish,
+            Some("unavailable") => Self::Unavailable,
+            _ => Self::Failed,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Checking => "Checking Apple Intelligence…",
+            Self::Ready => "Apple Intelligence ready for English replies",
+            Self::OldOS => "LLM requires macOS 26+ · Using written replies",
+            Self::Ineligible => "Mac unsupported · Using written replies",
+            Self::Disabled => "Apple Intelligence is off · Using written replies",
+            Self::NotReady => "Model not ready · Using written replies",
+            Self::NoEnglish => "English unavailable · Using written replies",
+            Self::Unavailable => "LLM unavailable · Using written replies",
+            Self::Failed => "Couldn’t check Apple Intelligence",
+        }
+    }
+}
+
+/// One check at a time while the row is visible. The menu result is
+/// informational: the helper rechecks availability for every game event.
+#[derive(Default)]
+pub struct ModelCheck {
+    pending: Option<mpsc::Receiver<(Availability, Instant)>>,
+    result: Option<(Availability, Instant)>,
+}
+
+impl ModelCheck {
+    pub fn status(&mut self, exe: &'static std::path::Path, now: Instant) -> Availability {
+        if let Some(rx) = &self.pending {
+            self.result = Some(match rx.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return Availability::Checking,
+                Err(TryRecvError::Disconnected) => (Availability::Failed, now),
+            });
+            self.pending = None;
+        }
+        if let Some((result, checked)) = self.result {
+            if now.duration_since(checked) < Duration::from_secs(30) { return result; }
+        }
+        let (tx, rx) = mpsc::channel();
+        if std::thread::Builder::new().name("david-availability".into()).spawn(move || {
+            let result = run_helper(exe, &["--availability"], now);
+            let _ = tx.send((Availability::parse(result.as_deref()), Instant::now()));
+        }).is_err() {
+            self.result = Some((Availability::Failed, now));
+            return Availability::Failed;
+        }
+        self.pending = Some(rx);
+        Availability::Checking
+    }
 }
 
 struct Pending {
@@ -281,10 +358,35 @@ fn async_replies_expire_and_follow_the_current_game() {
 }
 
 #[test]
+fn availability_checks_expire_and_fail_closed() {
+    use Availability::*;
+    for (token, expected) in [
+        ("ready", Ready), ("oldOS", OldOS), ("ineligible", Ineligible), ("disabled", Disabled),
+        ("notReady", NotReady), ("noEnglish", NoEnglish), ("unavailable", Unavailable),
+        ("", Failed), ("ready\nwrong", Failed), ("unrecognized", Failed),
+    ] {
+        assert_eq!(Availability::parse(Some(token)), expected);
+    }
+    assert_eq!(Availability::parse(None), Failed);
+    let exe = std::path::Path::new("/nonexistent/david-dialogue");
+    let now = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    let mut check = ModelCheck { pending: Some(rx), result: None };
+    assert_eq!(check.status(exe, now), Checking);
+    tx.send((Ready, now)).unwrap();
+    assert_eq!(check.status(exe, now), Ready);
+    assert_eq!(check.status(exe, now + Duration::from_secs(29)), Ready);
+    assert_eq!(check.status(exe, now + Duration::from_secs(30)), Checking);
+    assert_eq!(check.pending.take().unwrap().recv_timeout(DEADLINE).unwrap().0, Failed);
+}
+
+#[test]
 #[ignore = "local Apple Intelligence smoke test with the bundled helper"]
 fn bundled_dialogue() {
-    let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/ai-playtest-2.2/Strong Hold.app/Contents/MacOS/david-dialogue");
+    let exe = std::env::var_os("DAVID_DIALOGUE_HELPER").map(std::path::PathBuf::from).unwrap_or_else(||
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/david-extras/Strong Hold.app/Contents/MacOS/david-dialogue"));
+    let result = run_helper(&exe, &["--availability"], Instant::now());
+    assert_eq!(Availability::parse(result.as_deref()), Availability::Ready);
     let mut successes = 0;
     for (event, size, position) in [
         ("breach", "small", "open"), ("sealed", "small", "walled"),

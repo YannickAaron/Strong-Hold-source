@@ -5,7 +5,7 @@ Crusader: Definitive Edition, **except the simulation** (`sim/`). It's here so y
 Mac before you trust the DMG: every line that uses the network, your Steam sign-in, your disk or other programs is in
 this repository.
 
-Snapshot v0.25.7 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
+Snapshot v0.25.8 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
 
 ## What's here
 
@@ -31,7 +31,8 @@ Also not here: game files of any kind. The app gets those from your own copy of 
 ## Where to look
 
 - **Lord David:** `viewer/src/opponent.rs` and `viewer/src/opponent_weights.rs` implement the optional
-  local approach predictor. `viewer/src/saves.rs` keeps its state beside native saves. A second opt-in
+  local approach predictor. `viewer/src/saves.rs` keeps its state beside native saves. `viewer/src/extras.rs`
+  shows both local features under David in Custom lords. They default on. A separate opt-in
   writes local JSONL files for manual sharing. `viewer/src/lindschied.rs` and `viewer/david_dialogue.swift`
   handle English replies, passing only event, allegiance, army size and position labels to the local helper.
 - **Steam sign-in:** `viewer/src/setup/steam.rs`. The app starts Valve's open-source

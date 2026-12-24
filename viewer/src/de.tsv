@@ -55,6 +55,25 @@ Up to date (latest release: {}).	Aktuell (neueste Version: {}).
 Check for updates	Nach Updates suchen
 Patch notes	Versionshinweise
 Custom lords	Eigene Lords
+On-device replies in English (LLM)	Lokale Antworten auf Englisch (LLM)
+On-device replies unavailable in this build	Lokale KI-Antworten hier nicht verfügbar
+Check again	Erneut prüfen
+Checking Apple Intelligence…	Apple Intelligence wird geprüft…
+Apple Intelligence ready for English replies	Apple Intelligence für englische Antworten bereit
+LLM requires macOS 26+ · Using written replies	LLM erfordert macOS 26+ · Vorgefertigte Antworten
+Mac unsupported · Using written replies	Mac nicht unterstützt · Vorgefertigte Antworten
+Apple Intelligence is off · Using written replies	Apple Intelligence aus · Vorgefertigte Antworten
+Model not ready · Using written replies	Modell nicht bereit · Vorgefertigte Antworten
+English unavailable · Using written replies	Englisch nicht verfügbar · Vorgefertigte Antworten
+LLM unavailable · Using written replies	LLM nicht verfügbar · Vorgefertigte Antworten
+Couldn’t check Apple Intelligence	Apple Intelligence konnte nicht geprüft werden
+Using written replies	Vorgefertigte Antworten
+Learn my attacks locally (neural network)	Meine Angriffe lokal lernen (neuronales Netz)
+Save predictions & weights for manual sharing	Prognosen und Gewichte zum Teilen speichern
+{} games · {} forecasts checked	{} Spiele · {} Prognosen geprüft
+Open local files	Lokale Dateien
+Previous	Zurück
+Next	Weiter
 Maps	Karten
 None installed yet.	Noch keine installiert.
 Get	Holen

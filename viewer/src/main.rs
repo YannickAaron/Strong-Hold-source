@@ -1300,7 +1300,7 @@ impl App {
                 #[cfg(feature = "live")]
                 if self.rp.is_none() && self.menu.is_none() && !lan::in_game() {
                     if let Some(line) = p.banter.message(&p.huds[0], Instant::now(),
-                        menu::opt("MuteInsults", false), menu::opt(lindschied::DIALOGUE, false)) {
+                        menu::opt("MuteInsults", false), lindschied::enabled(lindschied::DIALOGUE)) {
                         self.ux.note_if_idle(&line);
                     }
                 }

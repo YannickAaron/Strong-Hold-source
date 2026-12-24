@@ -165,11 +165,11 @@ pub enum Go { Load(PathBuf), Replay(PathBuf), Start(Lobby), Quit, Resume, ToMenu
 #[derive(Clone, Copy, PartialEq)]
 enum Act { Skirmish, LoadList, Quit, Back, Pick(usize), Fair(i32), Goods(i32), Outposts, AddAiOpen, AddAiClose, AddLord(usize), DelAi(usize), LordInfo(usize), LordInfoClose, LordTrailer, TeamsOpen, TeamsClose, TeamFace(usize), TeamCancel, Keep(usize), Restart, Campaigns, Campaign(usize), ToCampaigns, Mission(i32), PlayMission, Difficulty, BriefStart, BriefQuit, BriefTab(u8), Hint(usize), HelpBack, StoryAdvance, Sandbox, SoloOpen(bool), SoloNext, SoloPlay, SoloDifficulty, Advanced, Cycle(u8), Faction(i32), Flag(u8), Include(u8), Options, OptPage(u8), OptBack, OptFolder, ScreenMode, ApplyMode, Check(u8), Slider(u8), Group(u8, bool), Reset(u8), Colour(i32), HkRow(u16), HkSlot(u8), HkClose, HkApply, HkClear, HkCancel, HkPreset(bool), Nop, Tutorial, Start, Resume, ToMenu, Save, Trail(trail_menu::A), Mp(mp_menu::A), Help(help::A), Lobby(lobby::A), Update, GameFiles, Extras(extras::A),
     WinSize, SaveGo, Delete(usize), Yes, No, Sort(u8), Credits, Ed(editor::A), Coa(coa::A), NameBox, Cheat(i32), Scribe(u8), Language,
-    #[cfg(feature="live")] Predictions }
+}
 
 /// `Missions(c, m)`: campaign c (0..7) with mission m selected.
 /// `Load`: the save browser; `Save`: the Save Game dialog (the same list, own saves only, and a name box).
-enum Screen { Main, Load, Save, Lobby(Lobby), Pause, Campaigns, Missions(usize, i32), Briefing(Brief), Story(Story), Sandbox, Solo(Solo), Options(Opt), Trail(trail_menu::T), Mp(mp_menu::T), Credits(credits::Credits), Help(Box<help::Help>), Editor(editor::T), Lord(Box<lord_info::Page>), Extras }
+enum Screen { Main, Load, Save, Lobby(Lobby), Pause, Campaigns, Missions(usize, i32), Briefing(Brief), Story(Story), Sandbox, Solo(Solo), Options(Opt), Trail(trail_menu::T), Mp(mp_menu::T), Credits(credits::Credits), Help(Box<help::Help>), Editor(editor::T), Lord(Box<lord_info::Page>), Extras(extras::State) }
 
 /// The save browser's popup: overwrite this file / delete this file? `Leave`: the pause menu's Quit Mission (false) /
 /// Exit Crusader (true), HUD_IngameMenu cases 6 / 7. `Progress`: Options > Cheats' Unlock All Missions: Permanently
@@ -185,8 +185,7 @@ enum Confirm { Overwrite(PathBuf), Delete(PathBuf), Leave(bool), Progress(bool) 
 /// Page 6 = Coat of Arms (`coa` its tabs, coa.rs); page 7 = Cheats (the chicken); `typing` = the Player page's name
 /// box has the keyboard.
 #[derive(Clone, Copy)]
-struct Opt { page: u8, in_game: bool, can_restart: bool, mode: u8, applied: u8, size: Option<[u32; 2]>, scroll: f32, hk: Option<(u16, i8)>, coa: coa::Ed, typing: bool,
-    #[cfg(feature="live")] learned: (u32,u32) }
+struct Opt { page: u8, in_game: bool, can_restart: bool, mode: u8, applied: u8, size: Option<[u32; 2]>, scroll: f32, hk: Option<(u16, i8)>, coa: coa::Ed, typing: bool }
 
 /// Windowed-mode sizes (logical px) the Resolution row cycles through: those that fit the screen (ux::screen_size).
 const WINDOW_SIZES: [[u32; 2]; 7] = [[1280, 720], [1366, 768], [1440, 900], [1600, 900], [1920, 1080], [2304, 1296], [2560, 1440]];
@@ -202,7 +201,7 @@ pub fn window_size() -> Option<[u32; 2]> {
 /// (`clock_overlay`), SH1 RTS controls (live.rs), Confirm Disband / Building Tooltips (`opt`, for the HUD), Compass
 /// (ost.rs), Sands Timer (trail_menu.rs). VSync is ours ("NativeVSync", on by default; the game's "VSync" key defaults
 /// off). Radar zoomed out (live.rs), Extra Zoom (gestures.rs), Moat (live.rs) and Custom Intros (audio.rs) too.
-const CHECKS: [(u8, &str, &str, bool, f32, f32); 23] = [
+const CHECKS: [(u8, &str, &str, bool, f32, f32); 20] = [
     (0, "LockCursor", "TEXT_NEW_TEXT_084", false, 373.5, 288.0), (0, "Compass", "TEXT_NEW_TEXT2_125", false, 373.5, 316.0),
     (0, crate::live::RADAR_WHOLE, "TEXT_NEW_TEXT2_127", true, 373.5, 344.0), (0, "ShowBuildingTooltips", "TEXT_NEW_TEXT2_081", true, 373.5, 372.0),
     // DE's "Use Steam overlay for help" (y 400) is left out: there is no overlay here, the box did nothing; the rows under it moved up
@@ -218,9 +217,6 @@ const CHECKS: [(u8, &str, &str, bool, f32, f32); 23] = [
     (4, "CustomIntros", "TEXT_NEW_TEXT2_143", true, 373.5, 163.8),
     (0, "NativeVSync", "TEXT_NEW_TEXT_085", true, 373.5, 221.0),
     (7, "CheatKeysEnabled", "TEXT_NEW_TEXT2_168", false, 373.5, 420.0), // Cheats: CheatKeysCheck
-    (4, crate::lindschied::DIALOGUE, "David: on-device AI replies (English)", false, 373.5, 387.0),
-    (4, crate::lindschied::LEARN, "David: learn my attacks locally", false, 373.5, 415.0),
-    (4, crate::lindschied::EXPORT, "Save predictions & weights for sharing", false, 373.5, 443.0),
 ];
 
 /// settings.cfg as Options last saved it (read once): what the rest of the app applies.
@@ -399,7 +395,7 @@ impl Menu {
             Main => "main", Load => "load", Save => "save", Lobby(_) => "lobby", Pause => "pause",
             Campaigns => "campaigns", Missions(..) => "missions", Briefing(_) => "briefing", Story(_) => "story",
             Sandbox => "sandbox", Solo(_) => "solo", Options(_) => "options", Trail(_) => "trail", Mp(_) => "multiplayer",
-            Credits(_) => "credits", Help(_) => "help", Editor(_) => "editor", Lord(_) => "lord", Extras => "extras",
+            Credits(_) => "credits", Help(_) => "help", Editor(_) => "editor", Lord(_) => "lord", Extras(_) => "extras",
         }
     }
     /// Screen B for campaign c (0..7), its highest unlocked mission selected (CurrentSelectedHistorical<c>Mission).
@@ -526,8 +522,7 @@ impl Menu {
     pub fn open_options(&mut self) {
         let cfg = skirmish::Settings::load();
         let mode = match cfg.num("FullscreenType", 1.0) as i32 { 0 => 0, 3 => 2, _ => 1 };
-        let op = Opt { page: 0, in_game: self.in_game, can_restart: self.can_restart, mode, applied: mode, size: None, scroll: 0.0, hk: None, coa: Default::default(), typing: false,
-            #[cfg(feature="live")] learned: if self.in_game { (0,0) } else { crate::opponent::progress() } };
+        let op = Opt { page: 0, in_game: self.in_game, can_restart: self.can_restart, mode, applied: mode, size: None, scroll: 0.0, hk: None, coa: Default::default(), typing: false };
         *self = Menu { screen: Screen::Options(op), in_game: self.in_game, can_restart: self.can_restart, cfg, ..Self::main() };
     }
 
@@ -759,14 +754,6 @@ impl Menu {
             (_, Act::Extras(a)) => return self.extras_click(a),
             (_, Act::GameFiles) => crate::setup::start_update(),
             (Screen::Options(_), Act::OptBack) => return self.close_options(),
-            #[cfg(feature="live")]
-            (Screen::Options(_), Act::Predictions) => {
-                let dir = crate::opponent::export_dir();
-                let opener = if cfg!(target_os="windows") { "explorer" } else if cfg!(target_os="macos") { "open" } else { "xdg-open" };
-                if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::process::Command::new(opener).arg(&dir).spawn()) {
-                    self.error=Some(format!("{}: {e}",dir.display()));
-                }
-            }
             (Screen::Options(_), Act::OptFolder) => {
                 let dir = skirmish::profile_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -794,7 +781,6 @@ impl Menu {
                 let (_, key, _, default, ..) = CHECKS[i as usize];
                 let (key, inv) = key.strip_prefix('!').map_or((key, false), |k| (k, true));
                 let on = self.cfg.flag(key, default ^ inv) ^ inv;
-                if key == crate::lindschied::LEARN && on { self.cfg.set(crate::lindschied::EXPORT,"False"); }
                 self.cfg.set(key, if !on ^ inv { "True" } else { "False" });
                 self.save_cfg();
                 return Some(Go::Settings(None)); // applied at once (VSync, cursor lock, sounds, ...)
@@ -1039,8 +1025,9 @@ impl Menu {
         self.mouse = (cursor, ui.down);
         // a lord's zip dropped on the window (lord_share.rs): Extras shows the result; in the front end only, not in a
         // LAN lobby (it would stop polling)
-        if crate::lord_share::SHOW.swap(false, std::sync::atomic::Ordering::Relaxed) && !self.in_game && self.mp.net.is_none() && !matches!(self.screen, Screen::Extras) {
-            *self = Menu { screen: Screen::Extras, ..Self::main() };
+        if crate::lord_share::SHOW.swap(false, std::sync::atomic::Ordering::Relaxed) && !self.in_game && self.mp.net.is_none() {
+            if let Screen::Extras(state) = &mut self.screen { state.page = 0; }
+            else { *self = Menu { screen: Screen::Extras(Default::default()), ..Self::main() }; }
         }
         // FRONT_Multiplayer is a 1366×768 grid in its own Viewbox; everything else 1920×1080
         let (dw, dh) = match self.screen { Screen::Lobby(_) | Screen::Solo(_) => (1366.0, 768.0), Screen::Briefing(..) => (1365.0, 768.0), _ => (1920.0, 1080.0) };
@@ -1063,7 +1050,7 @@ impl Menu {
         let mut out = vec![];
         let out = &mut out;
         match self.screen {
-            Screen::Main | Screen::Load | Screen::Save | Screen::Lobby(_) | Screen::Solo(_) | Screen::Sandbox | Screen::Mp(_) | Screen::Editor(_) | Screen::Extras => backdrop(out, w, h),
+            Screen::Main | Screen::Load | Screen::Save | Screen::Lobby(_) | Screen::Solo(_) | Screen::Sandbox | Screen::Mp(_) | Screen::Editor(_) | Screen::Extras(_) => backdrop(out, w, h),
             Screen::Campaigns | Screen::Missions(..) | Screen::Story(_) | Screen::Lord(_) => {
                 // the screen's 16:9 image, UniformToFill
                 let k = (w / 1920.0).max(h / 1080.0);
@@ -1148,9 +1135,9 @@ impl Menu {
                 self.lord_draw(ui, out, &mut p, w, h, cursor);
                 self.screen = Screen::Lord(p);
             }
-            Screen::Extras => {
-                self.screen = Screen::Extras;
-                self.extras_screen(ui, out, cursor);
+            Screen::Extras(mut state) => {
+                self.extras_screen(ui, out, cursor, &mut state);
+                self.screen = Screen::Extras(state);
             }
         }
         if let Some(e) = &self.error { let e = e.clone(); self.text(ui, out, &e, dw / 2.0, dh * 0.972, dh / 41.5, 0.5, [1.0, 0.4, 0.3, 1.0]); }
@@ -1758,15 +1745,12 @@ impl Menu {
         if (vis(ty, 30.0) || op.page >= 3) && op.page != 6 { self.label(ui, out, &tx(ui, title), 548.5, ty + 15.0 - sc, 24.0, 0.5, BLACK); }
         for (i, &(page, key, label, _, x, y)) in CHECKS.iter().enumerate() {
             if page != op.page || !vis(y, 23.0) || key == "EnglishSpeech" && !crate::lang::german() { continue; }
-            if key == crate::lindschied::DIALOGUE && crate::lindschied::helper().is_none() { continue; }
-            if matches!(key, crate::lindschied::LEARN | crate::lindschied::EXPORT) &&
-                (!cfg!(feature="live") || op.in_game || key == crate::lindschied::EXPORT && !self.cfg.flag(crate::lindschied::LEARN,false)) { continue; }
             let (on, row, p) = (self.check_on(i), self.r(x, y - sc, 350.0, 23.0), self.r(x, y + 1.5 - sc, 20.0, 20.0));
             let hot = Self::inside(row, cursor); // the label is part of the box (CheckBox content)
             widget(out, |o| Ui::checkbox(o, p, on, hot, hot && ui.down));
             self.hits.push((row, Act::Check(i as u8)));
             // ours: a longer translation (German "Schriftliche und vertonte Beleidigungen stummschalten") shrinks to the page
-            let t = if matches!(key, crate::lindschied::DIALOGUE | crate::lindschied::LEARN | crate::lindschied::EXPORT) { label.to_owned() } else { tx(ui, label) };
+            let t = tx(ui, label);
             let room = 720.0 - (x + 26.0);
             let wide = ui.text(&mut vec![], &t, 0.0, 0.0, 20.0, 1.0, 0.0, 0.0, BLACK) / self.s;
             self.label(ui, out, &t, x + 26.0, y + 13.5 - sc, if wide > room { 20.0 * room / wide } else { 20.0 }, 0.0, BLACK);
@@ -1887,7 +1871,7 @@ impl Menu {
             // Player: the name box (click to type), Custom Intros, the single-player colour shields (front end only);
             // ours: Language (lang.rs), as the Video page's value boxes
             _ => {
-                let (y, l) = (if op.in_game {420.0} else {474.0}, crate::lang::locale());
+                let (y, l) = (420.0, crate::lang::locale());
                 self.label(ui, out, crate::lang::tr("Language"), 374.0, y + 16.0, 16.0, 0.0, BLACK);
                 let p = self.r(540.0, y, 182.0, 32.0);
                 Ui::fill(out, p, [0.25, 0.27, 0.29, 1.0]);
@@ -1899,15 +1883,6 @@ impl Menu {
                     self.para(ui, out, "The game's texts for this language aren't downloaded.", 374.0, y + 40.0, 350.0, 14.0, BLACK);
                     // ours: the game-file download picks the language's depot (text + speech) — Steam login needed
                     self.button(ui, out, crate::lang::tr("Download the game files in this language"), 374.0, y + 66.0, 350.0, 30.0, Act::GameFiles, cursor);
-                } else if !op.in_game {
-                    #[cfg(feature="live")]
-                    if self.cfg.flag(crate::lindschied::LEARN,false) {
-                        let (games,reviews)=op.learned;
-                        self.label(ui,out,&format!("David: {games} games, {reviews} forecasts checked"),548.5,524.0,15.0,0.5,BLACK);
-                        if self.cfg.flag(crate::lindschied::EXPORT,false) {
-                            self.button(ui,out,"Open local files to share manually",374.0,539.0,350.0,30.0,Act::Predictions,cursor);
-                        }
-                    }
                 }
                 let name = coa::player_name();
                 let p = self.r(398.5, 108.5, 300.0, 35.0);
@@ -3045,16 +3020,7 @@ fn options_cheats_scribe() {
     press(&mut m, &mut u, Act::OptPage(4));
     press(&mut m, &mut u, Act::Scribe(0));
     assert_eq!((scribe(), skirmish::Settings::read(&dir).unwrap().get("Scribe")), (0, Some("0")));
-    #[cfg(feature="live")]
-    {
-        let check=|key| Act::Check(CHECKS.iter().position(|c|c.1==key).unwrap() as u8);
-        assert!(!opt(crate::lindschied::LEARN,false) && !opt(crate::lindschied::EXPORT,false));
-        press(&mut m,&mut u,check(crate::lindschied::LEARN));
-        press(&mut m,&mut u,check(crate::lindschied::EXPORT));
-        assert!(opt(crate::lindschied::EXPORT,false));
-        press(&mut m,&mut u,check(crate::lindschied::LEARN));
-        assert!(!opt(crate::lindschied::EXPORT,false));
-    }
+    assert!(!m.hits.iter().any(|h| matches!(h.1, Act::Extras(extras::A::David(_)))));
     // the chicken opens Cheats; no in-game buttons in the front end
     press(&mut m, &mut u, Act::OptPage(7));
     assert!(matches!(m.screen, Screen::Options(Opt { page: 7, .. })) && !m.hits.iter().any(|h| h.1 == Act::Cheat(104)));
