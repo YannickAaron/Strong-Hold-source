@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
 // 7: custom lords; 8: Extended rules; 9: competitive games and custom maps; 10: T + 1 gate (MIN_DELAY 2).
-const VERSION: u32 = 12; // 12: conquest AI, raid orders, strategy memory and hill coordination.
+const VERSION: u32 = 13; // 13: host-selected keep positions in Lobby and Start.
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
 /// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.
@@ -70,6 +70,7 @@ pub struct Lobby {
     pub map_sum: u64,
     pub humans: Vec<Human>,
     pub ais: Vec<(usize, i32)>, // (lord index as skirmish::Lobby.ais, team)
+    pub keeps: Option<[i32; 8]>, // map position -> lobby row, as in skirmish::Lobby
     pub fairness: i32,
     pub goods: i32,
     pub outposts: bool,
@@ -95,7 +96,7 @@ pub struct Lobby {
 impl Lobby {
     pub fn new(host: &str) -> Self {
         Lobby { map: "Crater Lake.map".into(), map_sum: 0, humans: vec![Human { name: host.into(), team: 0, lord: -1, coa: crate::menu::coa::mine().code(), missing: vec![] }], ais: vec![], fairness: 3, goods: 1,
-            outposts: true, speed: 40, coop: None, slots: vec![], spectators: vec![], loaded: false, hill: 0, customs: vec![], extended: false, competitive: false }
+            keeps: None, outposts: true, speed: 40, coop: None, slots: vec![], spectators: vec![], loaded: false, hill: 0, customs: vec![], extended: false, competitive: false }
     }
     pub fn players(&self) -> usize { self.humans.len() + self.ais.len() }
     /// The player number of human k (0 = the host): its slot, else the next number no slot has.
@@ -190,7 +191,9 @@ impl W {
         for s in &l.spectators { self.str(s); }
         self.u8(l.loaded as u8).i32(l.hill).i32(l.customs.len() as i32);
         for (n, s) in &l.customs { self.str(n).u64(*s); }
-        self.u8(l.extended as u8).u8(l.competitive as u8).u64(l.map_sum)
+        self.u8(l.extended as u8).u8(l.competitive as u8).u64(l.map_sum).u8(l.keeps.is_some() as u8);
+        if let Some(order) = l.keeps { for row in order { self.i32(row); } }
+        self
     }
 }
 
@@ -223,7 +226,12 @@ impl R<'_> {
         let (loaded, hill) = (self.u8()? != 0, self.i32()?);
         let customs = (0..self.len()?).map(|_| Some((self.str()?, self.u64()?))).collect::<Option<_>>()?;
         let (extended, competitive, map_sum) = (self.u8()? != 0, self.u8()? != 0, self.u64()?);
-        Some(Lobby { map, map_sum, humans, ais, fairness, goods, outposts, speed, coop, slots, spectators, loaded, hill, customs, extended, competitive })
+        let keeps = if self.u8()? != 0 {
+            let mut order = [-10; 8];
+            for row in &mut order { *row = self.i32()?; }
+            Some(order)
+        } else { None };
+        Some(Lobby { map, map_sum, humans, ais, keeps, fairness, goods, outposts, speed, coop, slots, spectators, loaded, hill, customs, extended, competitive })
     }
 }
 
@@ -689,6 +697,7 @@ impl Net {
                 Join::Play if self.started.is_none() && self.lobby.players() < 8 && !self.lobby.slots_full() => {
                     let me = (2..=8).find(|p| !taken(*p, &self.peers) && !self.lobby.player_numbers().contains(p)).unwrap_or(8);
                     let mut l = self.lobby.clone();
+                    crate::skirmish::insert_keep(&mut l.keeps, l.humans.len());
                     l.humans.push(Human { name, team: 0, lord: -1, coa, missing: vec![] });
                     l.ais.truncate(8 - l.humans.len());
                     self.peers.push((me, c));
@@ -790,7 +799,10 @@ impl Net {
                 // a player left the lobby: their slot goes (players after it move up); a spectator just goes
                 let mut l = self.lobby.clone();
                 if p < SPECTATOR {
-                    if let Some(k) = l.player_numbers().iter().position(|&q| q == p) { l.humans.remove(k); }
+                    if let Some(k) = l.player_numbers().iter().position(|&q| q == p) {
+                        l.humans.remove(k);
+                        crate::skirmish::remove_keep(&mut l.keeps, k);
+                    }
                 }
                 self.set_lobby(l); // the players after it move up (`number_players`)
             } else if p < SPECTATOR {
@@ -907,19 +919,18 @@ pub fn game(l: &Lobby, me: i32, seed: i32) -> Result<shc_sim::mem::Mem, String> 
     // that scan, otherwise both peers can silently start with an empty slot.
     if let Some(n) = crate::lord_share::missing(&l.customs).first() { return Err(format!("{n} is not installed here: import his zip first")); }
     let ais = crate::lord_share::from_wire(&l.ais, &l.customs);
-    let base = crate::skirmish::Lobby { ais, fairness: l.fairness, goods: l.goods, outposts: l.outposts, seed, extended: l.extended, ..crate::skirmish::Lobby::new(map.clone()) };
+    let base = crate::skirmish::Lobby { ais, keeps: l.keeps, fairness: l.fairness, goods: l.goods, outposts: l.outposts, seed, extended: l.extended, ..crate::skirmish::Lobby::new(map.clone()) };
     let n = crate::skirmish::start_positions(&map).ok_or(format!("{} is not a skirmish map", l.map))?;
     if (n as usize) < l.players() { return Err(format!("{} has {n} start positions for {} players", l.map, l.players())); }
+    if let Some(order) = l.keeps {
+        let mut rows: Vec<_> = order.into_iter().take(n as usize).filter(|&v| v != -10).collect();
+        rows.sort_unstable();
+        if rows.into_iter().ne(0..l.players() as i32) { return Err(format!("Invalid starting positions for {}", l.map)); }
+    }
     let h = l.humans.len() as i32;
     let mut s = crate::skirmish::setup_at(&base, h + 1); // the AIs after the humans
     s.preinit[0] = 0; // networked MP (MP state 1)
     s.humans = l.humans.iter().enumerate().map(|(k, u)| (k as i32 + 1, u.team, k as i32 + 1 == me, u.lord)).collect();
-    // start position k → player k + 1 (MultiplayerSetupTransferData words 10..17)
-    for k in 0..8 {
-        let v = if k < l.players() { k as i32 } else { -10 };
-        s.positions[k] = v as i8;
-        s.mp_setup[(10 + k) * 4..(11 + k) * 4].copy_from_slice(&v.to_le_bytes());
-    }
     s.mp_setup[4..8].copy_from_slice(&l.speed.to_le_bytes()); // starting_gamespeed
     let file = std::fs::read(&map).map_err(|e| format!("{}: {e}", map.display()))?;
     shc_formats::map::parse(&file).map_err(|e| format!("{}: {e:?}", l.map))?;
@@ -2048,6 +2059,7 @@ mod tests {
         l.humans.push(Human { name: "zwei".into(), team: 2, lord: 5, coa: "0222110191010".into(), missing: vec!["Lord T".into()] });
         l.customs = vec![("Lord T".into(), 0x1234_5678_9abc_def0)];
         l.ais.push((4, 1));
+        l.keeps = Some([1, -10, 0, 2, -10, -10, -10, -10]);
         (l.coop, l.slots, l.spectators, l.loaded, l.hill, l.extended) = (Some((2, 7, true)), vec![1, 3], vec!["watcher".into()], true, 300, true);
         let a: SocketAddr = "192.168.1.20:47790".parse().unwrap();
         for m in [Msg::Hello { name: "a".into(), version: 2, listen: 51000, join: Join::Rejoin(3), tick: 77, through: 90, coa: "0222110191010".into() }, Msg::Lobby(l.clone()),
@@ -2167,6 +2179,8 @@ mod tests {
     #[test]
     fn lobby_leave_renumbers_addresses() {
         let mut h = Net::test_host();
+        h.lobby.ais.push((4, 0));
+        h.lobby.keeps = Some([1, -10, 0, -10, -10, -10, -10, -10]);
         let addr = SocketAddr::from(([127, 0, 0, 1], h.port()));
         let mut cs = vec![];
         for k in 0..3 {
@@ -2175,6 +2189,7 @@ mod tests {
             while h.lobby.humans.len() < k + 2 && t0.elapsed() < Duration::from_secs(10) { h.poll(); std::thread::sleep(Duration::from_millis(2)); }
             cs.push(j.join().unwrap());
         }
+        assert_eq!(h.lobby.keeps, Some([4, 1, 0, 2, 3, -10, -10, -10]));
         drop(cs.remove(0)); // player 2 leaves
         let own = |c: &Net| (c.me, SocketAddr::from(([127, 0, 0, 1], c.port())));
         let t0 = Instant::now();
@@ -2184,6 +2199,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!((cs[0].me, cs[1].me), (2, 3));
+        assert_eq!(h.lobby.keeps, Some([3, -10, 0, 1, 2, -10, -10, -10]));
         for c in &cs { assert!(c.addrs.contains(&own(c)), "{:?}", c.addrs); }
         assert_eq!(h.addrs.iter().map(|a| a.0).collect::<BTreeSet<_>>(), [2, 3].into());
     }

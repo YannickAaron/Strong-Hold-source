@@ -361,7 +361,7 @@ pub struct Lobby {
     pub adv: [i32; 14],
     /// MP_BuildingsAvailable0..12 (barracks, mercenary post, Bedouin stockade, ...: Customize's trail switches)
     pub buildings: [i32; 13],
-    /// start_keep_location_order: start position k -> member (0 = you, AI j = j + 1), -10 empty; None = in order
+    /// start_keep_location_order: position k -> member (humans first, then AIs), -10 empty; None = in order
     pub keeps: Option<[i32; 8]>,
     /// per member (player − 1): the trail mission's AIV code (aiv_type: lord AIV list index % 100, rotation / 100),
     /// -1 = all 8 default castles (AIVLoader.UploadDefaultAIV)
@@ -444,6 +444,19 @@ fn presets_round_trip() {
     assert_eq!(l.colour_ids(), [3, 1, 2, 4]);
 }
 
+/// Players are numbered by lobby row. A joining human goes before the AIs, without moving their keeps.
+pub fn insert_keep(keeps: &mut Option<[i32; 8]>, row: usize) {
+    let Some(order) = keeps else { return };
+    for v in order.iter_mut() { if *v >= row as i32 { *v += 1; } }
+    if let Some(free) = order.iter_mut().find(|v| **v < 0) { *free = row as i32; }
+}
+
+pub fn remove_keep(keeps: &mut Option<[i32; 8]>, row: usize) {
+    for v in keeps.iter_mut().flatten() {
+        if *v == row as i32 { *v = -10; } else if *v > row as i32 { *v -= 1; }
+    }
+}
+
 /// The front end's lobby calls as a `Setup` (what `Setup::from_calls` reads from a recording).
 #[cfg(feature = "live")]
 pub fn setup(l: &Lobby) -> shc_sim::setup::Setup { setup_at(l, 2) }
@@ -491,7 +504,8 @@ pub fn setup_at(l: &Lobby, first: i32) -> shc_sim::setup::Setup {
     w[0x14] &= w[0x13]; // around the lord only with the powers on
     w[0x17] = l.advanced as i32;
     for &(word, _, i) in &ADV { w[word] = l.adv[i]; }
-    let order = l.keeps.unwrap_or_else(|| std::array::from_fn(|k| if k <= l.ais.len().min(7) { k as i32 } else { -10 }));
+    let players = first as usize - 1 + l.ais.len();
+    let order = l.keeps.unwrap_or_else(|| std::array::from_fn(|k| if k < players { k as i32 } else { -10 }));
     w[10..18].copy_from_slice(&order); // start position k -> member (player − 1)
     for v in &mut w[0x25..0x6b] { *v = 1; }
     w[0x25..0x32].copy_from_slice(&l.buildings);

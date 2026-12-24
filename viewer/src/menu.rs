@@ -624,6 +624,7 @@ impl Menu {
         if let Screen::Options(op) = &mut self.screen { op.typing = a == Act::NameBox; } // and the name box
         if let Act::Lobby(a) = a { return self.lobby_click(a); }
         if let Some(r) = self.ed_click_first(a) { return r; } // the map editor's setup (editor.rs)
+        let humans = self.mp_humans();
         match (&mut self.screen, a) {
             // HUD_IngameMenu cases 6 / 7: Quit Mission / Exit Crusader ask first; the advisor's line comes with the popup
             (Screen::Pause, Act::ToMenu | Act::Quit) => {
@@ -830,7 +831,11 @@ impl Menu {
             (Screen::Lord(_), Act::LordInfoClose) => self.lord_close(),
             (Screen::Lord(p), Act::LordTrailer) => p.watch = !p.watch, // "Watch his story" / a click on the playing trailer
             (Screen::Lobby(l), a) => match a {
-                Act::Pick(i) => { l.map = self.files[i].clone(); self.select(i) }
+                Act::Pick(i) => {
+                    if self.mp.net.is_some() && l.map != self.files[i] { l.keeps = None; self.keep_pick = None; }
+                    l.map = self.files[i].clone();
+                    self.select(i)
+                }
                 Act::Fair(v) => { l.fairness = v; crate::audio::ui(crate::audio::ui_id::GOLD[(v.clamp(1, 5) - 1) as usize], 1.0) }
                 Act::Goods(v) => l.goods = v,
                 Act::Outposts => l.outposts = !l.outposts,
@@ -840,14 +845,14 @@ impl Menu {
                 Act::LordInfo(n) => if let Some(c) = crate::custom_lords::of_lord(n) { let l = l.clone(); self.lord_open(c, l) },
                 // FRONT_Multiplayer AddSkirmishPlayer: refused once the lobby holds the map's start positions (its
                 // maxPlayers, at most 8), as the Add AI button already is
-                Act::AddLord(n) if self.mp.net.as_ref().map_or(1, |n| n.lobby.humans.len()) + l.ais.len()
+                Act::AddLord(n) if humans + l.ais.len()
                     < self.files.iter().position(|f| *f == l.map).and_then(|i| self.infos.get(i)).or_else(|| self.lst.info(&l.map)).map_or(8, |i| i.players.clamp(0, 8) as usize) => {
                     if n == 99 { crate::audio::ui(crate::audio::ui_id::DICE, 1.0) }
                     // 99 = Random: any lord with a castle layout
                     let n = if n == 99 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize) % LORDS.len() } else { n };
-                    l.ais.push((n, 0));
                     // add_player_to_keep_locations: a set start-position order gives the newcomer the first free keep
-                    if let Some(free) = l.keeps.as_mut().and_then(|k| k.iter_mut().find(|v| **v < 0)) { *free = l.ais.len() as i32; }
+                    skirmish::insert_keep(&mut l.keeps, humans + l.ais.len());
+                    l.ais.push((n, 0));
                     crate::audio::genie_add(n); // the lord's "added" line (quiet while the advisor talks)
                 }
                 Act::DelAi(k) => {
@@ -858,8 +863,7 @@ impl Menu {
                     normalize(&mut t);
                     set_teams(l, &t);
                     // remove_player_from_keep_locations; the members after it move up (their keeps and castles too)
-                    let m = k as i32 + 1;
-                    for v in l.keeps.iter_mut().flatten() { if *v == m { *v = -10 } else if *v > m { *v -= 1 } }
+                    skirmish::remove_keep(&mut l.keeps, humans + k);
                     l.aivs.copy_within(k + 2.., k + 1);
                     l.aivs[7] = -1;
                 }
@@ -892,7 +896,7 @@ impl Menu {
                     None => self.keep_pick = Some(k),
                     Some(a) if a == k => {}
                     Some(a) => {
-                        let n = self.mp.net.as_ref().map_or(1, |n| n.lobby.humans.len()) + l.ais.len();
+                        let n = humans + l.ais.len();
                         let o = l.keeps.get_or_insert_with(|| std::array::from_fn(|k| if k < n.min(8) { k as i32 } else { -10 }));
                         o.swap(a, k);
                         crate::audio::ui(crate::audio::ui_id::TABLE, 1.0);

@@ -46,7 +46,7 @@ fn player_name() -> String { super::coa::player_name() }
 fn to_skirmish(l: &lan::Lobby, seed: i32) -> Lobby {
     let map = crate::map_share::find(&l.map, l.map_sum).unwrap_or_else(|| skirmish::maps_dir().join(&l.map));
     Lobby { map: map.clone(), team: l.humans.first().map_or(0, |h| h.team), ais: crate::lord_share::from_wire(&l.ais, &l.customs), fairness: l.fairness,
-        goods: l.goods, outposts: l.outposts, seed, hill: l.hill, extended: l.extended, competitive: l.competitive, ..Lobby::new(map) }
+        keeps: l.keeps, goods: l.goods, outposts: l.outposts, seed, hill: l.hill, extended: l.extended, competitive: l.competitive, ..Lobby::new(map) }
 }
 
 impl Menu {
@@ -263,7 +263,7 @@ impl Menu {
         let (map, map_sum) = crate::map_share::to_wire(&l.map);
         let ais: Vec<(usize, i32)> = l.ais.iter().take(8usize.saturating_sub(humans.len())).copied().collect();
         let (ais, customs) = crate::lord_share::to_wire(&ais);
-        let new = lan::Lobby { map, map_sum, humans, ais, customs, fairness: l.fairness, goods: l.goods, outposts: l.outposts, speed, coop: net.lobby.coop,
+        let new = lan::Lobby { map, map_sum, humans, ais, keeps: l.keeps, customs, fairness: l.fairness, goods: l.goods, outposts: l.outposts, speed, coop: net.lobby.coop,
             slots: self.mp.save_slots.iter().copied().take(net.lobby.humans.len()).collect(), spectators: net.lobby.spectators.clone(),
             loaded: self.mp.save.is_some(), hill: l.hill, extended: l.extended, competitive: l.competitive };
         if self.mp.pushed.as_ref() != Some(&new) || new != net.lobby {
@@ -293,7 +293,16 @@ impl Menu {
             self.mp_scan();
             return None;
         }
-        if net.is_host() { return None; }
+        if net.is_host() {
+            // A join or departure during poll can renumber the rows, even while the host is on a subpage.
+            match &mut self.screen {
+                Screen::Lobby(l) => l.keeps = net.lobby.keeps,
+                Screen::Lord(p) => p.lobby.keeps = net.lobby.keeps,
+                Screen::Load => if let Some((l, ..)) = &mut self.mp.back { l.keeps = net.lobby.keeps; },
+                _ => {}
+            }
+            return None;
+        }
         if let Some((lobby, seed, delay)) = net.started.clone() {
             let net = self.mp.net.take().unwrap();
             return Some(Go::Lan(Box::new(Started { net, lobby, seed, delay })));
@@ -302,6 +311,7 @@ impl Menu {
         let want = to_skirmish(&net.lobby, 0);
         if let Screen::Lobby(l) = &mut self.screen {
             let new_map = l.map != want.map;
+            l.keeps = want.keeps;
             (l.map, l.team, l.ais, l.fairness, l.goods, l.outposts, l.hill, l.extended, l.competitive) = (want.map.clone(), want.team, want.ais.clone(), want.fairness, want.goods, want.outposts, want.hill, want.extended, want.competitive);
             if new_map {
                 if let Some(i) = self.files.iter().position(|f| *f == want.map) {
@@ -356,7 +366,7 @@ impl Menu {
 #[cfg(feature = "live")]
 #[test]
 fn lan_lobby_menus() {
-    if !skirmish::maps_dir().join("Crater Lake.map").exists() { return; }
+    if !["Crater Lake.map", "A Layered Approach.map"].iter().all(|map| skirmish::maps_dir().join(map).exists()) { return; }
     let mut host = Menu::main();
     host.mp_click(A::Host);
     let Some(net) = host.mp.net.as_ref() else { panic!("host: {:?}", host.error) };
@@ -391,12 +401,45 @@ fn lan_lobby_menus() {
     assert!(client.lst.mode && matches!(&client.screen, Screen::Lobby(l) if l.hill == 600), "client: read-only picker");
     assert!(client.back().is_none() && !client.lst.mode, "Esc closes it");
     assert_eq!(client.mp_humans(), 2);
-    let go = host.mp_click_first(Act::Start).flatten();
-    assert!(matches!(go, Some(Go::Lan(_))), "host Play");
+    // Two humans on a three-keep map: drag the host to the empty keep, then the guest to the first.
+    let map = host.files.iter().position(|p| p.ends_with("A Layered Approach.map")).unwrap();
+    act(&mut host, Act::Pick(map));
+    act(&mut host, Act::DelAi(0));
+    for (from, to) in [(0, 2), (1, 0)] {
+        act(&mut host, Act::Keep(from));
+        host.hits = vec![([0.0, 0.0, 1.0, 1.0], Act::Keep(to))];
+        host.release([0.5, 0.5]);
+    }
+    let expected = Some([1, -10, 0, -10, -10, -10, -10, -10]);
+    act(&mut host, Act::AddLord(4));
+    assert!(matches!(&host.screen, Screen::Lobby(l) if l.keeps == Some([1, 2, 0, -10, -10, -10, -10, -10])));
+    act(&mut host, Act::DelAi(0));
+    let t0 = Instant::now();
+    while !matches!(&client.screen, Screen::Lobby(l) if l.keeps == expected) {
+        assert!(t0.elapsed() < Duration::from_secs(3), "client did not mirror the dragged shields");
+        host.mp_poll();
+        client.mp_poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let Some(Go::Lan(h)) = host.mp_click_first(Act::Start).flatten() else { panic!("host Play") };
     let t0 = Instant::now();
     let mut started = None;
     while started.is_none() && t0.elapsed() < Duration::from_secs(3) { started = client.mp_poll(); std::thread::sleep(Duration::from_millis(16)); }
-    assert!(matches!(started, Some(Go::Lan(_))), "client got the start");
+    let Some(Go::Lan(c)) = started else { panic!("client missed the start") };
+    assert_eq!(h.lobby.keeps, expected);
+    assert_eq!(c.lobby.keeps, expected);
+    // Compare actual castle tiles against the map's default three-player order.
+    let mut default = h.lobby.clone();
+    default.keeps = None;
+    default.humans.push(lan::Human::default());
+    let tiles = |l, me, seed| {
+        let game = crate::live::Live::from_mem(lan::game(l, me, seed).unwrap());
+        [1, 2, 3].map(|p| game.keep_of(p))
+    };
+    let [Some(first), Some(_), Some(third)] = tiles(&default, 1, h.seed) else { panic!("missing default keeps") };
+    for peer in [&h, &c] {
+        assert_eq!(tiles(&peer.lobby, peer.net.me, peer.seed), [Some(third), Some(first), None]);
+    }
 }
 
 /// A LAN lobby follows its host: a player who joins while the host is off the lobby (picking a saved game) gets in
