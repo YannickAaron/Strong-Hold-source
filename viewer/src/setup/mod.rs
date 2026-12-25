@@ -149,7 +149,7 @@ fn install_pack(staging: &Path, destination: &Path, code: &str) -> Result<(), St
     if !valid || (code != "enUS" && speech_in(staging, code).is_none()) {
         return Err("Steam did not download the expected language files. Try again.".into());
     }
-    std::fs::rename(staging, destination).map_err(|e| format!("Could not install the language files: {e}"))
+    std::fs::rename(staging, destination).map_err(|e| crate::lang::trf("Could not install the language files: {}", &[&e]))
 }
 
 pub fn start_language() {

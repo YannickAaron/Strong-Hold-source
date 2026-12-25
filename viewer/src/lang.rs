@@ -162,6 +162,13 @@ fn translation_tables() {
     assert_eq!(name("deDE"), "Deutsch");
     assert_eq!(pl["Back"], "Wstecz");
     assert_eq!(fill(pl["{}: {} points ({} min on the hill)"], &[&"Krótka", &300, &5]), "Krótka: 300 pkt (5 min na wzgórzu)");
+    for (code, table, title, download) in [
+        ("plPL", pl, "Pakiet językowy · Polski", "Pobierz ze Steam"),
+        ("deDE", de, "Sprachpaket · Deutsch", "Von Steam herunterladen"),
+    ] {
+        assert_eq!(fill(table["Language pack · {}"], &[&name(code)]), title);
+        assert_eq!(table["Download from Steam"], download);
+    }
     assert_eq!(steam("plPL"), "polish");
     assert_eq!(name("plPL"), "Polski");
 }

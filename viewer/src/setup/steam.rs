@@ -54,7 +54,7 @@ impl Fail {
             Fail::DiskFull => "The disk is full. Free about 9.5 GB and try again.".into(),
             Fail::Offline => "Couldn't reach Steam. Check the internet connection and try again.".into(),
             Fail::TooManyTries => "Steam refused for now: too many sign-in attempts. Wait a few minutes, then try again.".into(),
-            Fail::Other(s) => format!("The download stopped: {s}"),
+            Fail::Other(s) => crate::lang::trf("The download stopped: {}", &[s]),
         }
     }
 }

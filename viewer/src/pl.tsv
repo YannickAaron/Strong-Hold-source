@@ -323,3 +323,51 @@ You need a barracks to train Sassanid Knights.	Aby szkolić rycerzy sasanidzkich
 Sassanid Knight: a lancer, lighter than a knight. After riding 6 tiles in one order its first blow strikes twice as hard. Strong against archers and horse archers, weak against pikemen.	Rycerz sasanidzki to kopijnik lżej uzbrojony od zwykłego rycerza. Jeśli na jeden rozkaz przejedzie 6 pól, pierwszy cios zada podwójne obrażenia. Dobrze radzi sobie z łucznikami pieszymi i konnymi, ale jest słaby przeciwko pikinierom.
 Sassanid Stable: breeds horses like a stables and trains Sassanid Knights (60 gold, a pike, metal armour and a horse; needs a barracks).	W stajni sasanidzkiej hodujesz konie i szkolisz rycerzy sasanidzkich. Do szkolenia potrzebujesz koszar, a na każdego rycerza — 60 sztuk złota, piki, stalowej zbroi i konia.
 Sassanid Knight	Rycerz sasanidzki
+# Language pack installer (macOS)
+Strong Hold: Language Pack	Strong Hold — pakiet językowy
+Language pack · {}	Pakiet językowy · {}
+Download this language pack from Steam. Your existing game files will be kept.	Pobierz pakiet językowy ze Steam. Obecne pliki gry pozostaną bez zmian.
+Game files found	Znaleziono pliki gry
+Free disk space: {} GB (needs about {} GB)	Wolne miejsce na dysku: {} GB (potrzeba ok. {} GB)
+Internet connection: checking…	Sprawdzanie połączenia z internetem…
+Internet connection	Połączenie z internetem
+No connection to Steam: check your internet	Brak połączenia ze Steam. Sprawdź dostęp do internetu.
+Cancel to return to the game. You can try again in Player Settings.	Wybierz „Anuluj”, aby wrócić do gry. Pobieranie możesz wznowić w ustawieniach gracza.
+Download from Steam	Pobierz ze Steam
+Check Again	Sprawdź ponownie
+Cancel	Anuluj
+Try Again	Spróbuj ponownie
+Show Log	Pokaż dziennik
+Sign In with Password Instead	Zaloguj się hasłem
+Use the QR Code Instead	Użyj kodu QR
+Sign In	Zaloguj się
+Steam user name	Nazwa konta Steam
+Password	Hasło
+Steam Guard code	Kod Steam Guard
+Connecting to Steam…	Łączenie ze Steam…
+Open the Steam app on your phone, tap the shield (Steam Guard), then scan this code. It refreshes by itself.	Otwórz aplikację Steam na telefonie, dotknij tarczy Steam Guard i zeskanuj kod QR. Kod odświeża się automatycznie.
+Sign in with your Steam account.	Zaloguj się na konto Steam.
+Steam Guard: enter the code from your Steam app or the email Steam sent you.	Wpisz kod Steam Guard z aplikacji Steam lub z wiadomości e-mail od Steam.
+Steam Guard: open the Steam app on your phone and approve this sign-in.	Otwórz aplikację Steam na telefonie i potwierdź logowanie w Steam Guard.
+Enter your Steam user name and password.	Wpisz nazwę konta Steam i hasło.
+That code didn't work. Enter the current one.	Kod jest nieprawidłowy. Wpisz aktualny kod.
+Steam needs you to sign in once more.	Steam wymaga ponownego logowania.
+DepotDownloader signs you in to Steam. Your password is used once and never saved.	Do logowania na Steam służy program DepotDownloader. Używa hasła tylko raz i go nie zapisuje.
+Downloading language files from Steam…	Pobieranie pakietu językowego ze Steam…
+Steam did not download the expected language files. Try again.	Nie udało się pobrać wszystkich plików wybranego języka. Spróbuj ponownie.
+Could not install the language files: {}	Nie udało się zainstalować pakietu językowego: {}
+Couldn't start DepotDownloader ({}): {}	Nie udało się uruchomić programu DepotDownloader ({}): {}
+Not enough disk space for the language pack.	Za mało miejsca na dysku, aby zainstalować pakiet językowy.
+The download finished, but the game's files are incomplete. Try again.	Pobieranie zakończone, ale brakuje części plików gry. Spróbuj ponownie.
+This Steam account doesn't own Stronghold Crusader: Definitive Edition. Sign in with the account that bought it.	Na tym koncie Steam nie ma gry Stronghold Crusader: Definitive Edition. Zaloguj się na konto, na którym kupiono grę.
+Steam didn't accept that user name or password.	Nieprawidłowa nazwa konta Steam lub hasło.
+Steam no longer offers the game version this app was made for.	Ta wersja gry nie jest już dostępna na Steam.
+Couldn't reach Steam. Check the internet connection and try again.	Nie udało się połączyć ze Steam. Sprawdź połączenie z internetem i spróbuj ponownie.
+Steam refused for now: too many sign-in attempts. Wait a few minutes, then try again.	Zbyt wiele prób logowania do Steam. Odczekaj kilka minut i spróbuj ponownie.
+The download stopped: {}	Pobieranie przerwane: {}
+Quit Strong Hold	Zakończ Strong Hold
+Edit	Edycja
+Cut	Wytnij
+Copy	Kopiuj
+Paste	Wklej
+Select All	Zaznacz wszystko
