@@ -109,7 +109,7 @@ pub fn restore(m: &shc_sim::mem::Mem) {
         if let Some(c) = all.iter().max_by_key(|c| same(c)).filter(|c| same(c) + 2 >= c.config.len().min(377)) {
             set_in_game(p, Some(c.clone()));
         } else if let Some(david) = all.iter().find(|c| c.name == crate::lindschied::NAME) {
-            // David 1.5 through 2.3 share the same eight castles and media.
+            // David 1.5 through 2.4 share the same eight castles and media.
             // Match the exact old checksum after undoing the two engine
             // substitutions. Leave the saved AI and LAN matching untouched.
             let mut saved = david.clone();
@@ -129,7 +129,7 @@ pub fn restore(m: &shc_sim::mem::Mem) {
                 (crate::lindschied::V21_CHECKSUM, 2) => "2.2-memory",
                 (crate::lindschied::V21_CHECKSUM, 3) => "2.2-fund",
                 (11255495967362998295, 3) => "2.2-screen-13",
-                (crate::lindschied::V23_CHECKSUM, 4) => "2.3",
+                (crate::lindschied::V23_CHECKSUM, 4) => "2.4", // the file of 2.3 has the same numbers
                 _ => continue,
             }.into();
             set_in_game(p, Some(saved));

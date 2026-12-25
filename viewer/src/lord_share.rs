@@ -332,42 +332,42 @@ pub fn missing(customs: &[(String, u64)]) -> Vec<String> {
     lack()
 }
 
+/// A zip (stored entries) of `files` (path, bytes), the way `zip -0` writes it.
+pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let (mut out, mut cd) = (vec![], vec![]);
+    for (name, data) in files {
+        let crc = { let mut c = !0u32; for &b in *data { c ^= b as u32; for _ in 0..8 { c = if c & 1 != 0 { (c >> 1) ^ 0xedb88320 } else { c >> 1 }; } } !c };
+        let off = out.len() as u32;
+        let head = |sig: u32, central: bool| {
+            let mut h = sig.to_le_bytes().to_vec();
+            if central { h.extend(20u16.to_le_bytes()); }
+            h.extend([20u16, 0, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()));
+            h.extend(crc.to_le_bytes());
+            h.extend((data.len() as u32).to_le_bytes());
+            h.extend((data.len() as u32).to_le_bytes());
+            h.extend((name.len() as u16).to_le_bytes());
+            h.extend(0u16.to_le_bytes());
+            if central { h.extend([0u16, 0, 0].iter().flat_map(|v| v.to_le_bytes())); h.extend(0u32.to_le_bytes()); h.extend(off.to_le_bytes()); }
+            h.extend(name.as_bytes());
+            h
+        };
+        out.extend(head(0x04034b50, false));
+        out.extend(*data);
+        cd.extend(head(0x02014b50, true));
+    }
+    let (cd_off, cd_len, n) = (out.len() as u32, cd.len() as u32, files.len() as u16);
+    out.extend(cd);
+    out.extend(0x06054b50u32.to_le_bytes());
+    out.extend([0u16, 0, n, n].iter().flat_map(|v| v.to_le_bytes()));
+    out.extend(cd_len.to_le_bytes());
+    out.extend(cd_off.to_le_bytes());
+    out.extend(0u16.to_le_bytes());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A zip (stored entries) of `files` (path, bytes), the way `zip -0` writes it.
-    pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let (mut out, mut cd) = (vec![], vec![]);
-        for (name, data) in files {
-            let crc = { let mut c = !0u32; for &b in *data { c ^= b as u32; for _ in 0..8 { c = if c & 1 != 0 { (c >> 1) ^ 0xedb88320 } else { c >> 1 }; } } !c };
-            let off = out.len() as u32;
-            let head = |sig: u32, central: bool| {
-                let mut h = sig.to_le_bytes().to_vec();
-                if central { h.extend(20u16.to_le_bytes()); }
-                h.extend([20u16, 0, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()));
-                h.extend(crc.to_le_bytes());
-                h.extend((data.len() as u32).to_le_bytes());
-                h.extend((data.len() as u32).to_le_bytes());
-                h.extend((name.len() as u16).to_le_bytes());
-                h.extend(0u16.to_le_bytes());
-                if central { h.extend([0u16, 0, 0].iter().flat_map(|v| v.to_le_bytes())); h.extend(0u32.to_le_bytes()); h.extend(off.to_le_bytes()); }
-                h.extend(name.as_bytes());
-                h
-            };
-            out.extend(head(0x04034b50, false));
-            out.extend(*data);
-            cd.extend(head(0x02014b50, true));
-        }
-        let (cd_off, cd_len, n) = (out.len() as u32, cd.len() as u32, files.len() as u16);
-        out.extend(cd);
-        out.extend(0x06054b50u32.to_le_bytes());
-        out.extend([0u16, 0, n, n].iter().flat_map(|v| v.to_le_bytes()));
-        out.extend(cd_len.to_le_bytes());
-        out.extend(cd_off.to_le_bytes());
-        out.extend(0u16.to_le_bytes());
-        out
-    }
 
     fn lordjson() -> Vec<u8> { br#"{"lord":{"opponent_type":9,"opponent_type_for_speech":9,"lord_gfx_type":0,"flag_type":13}}"#.to_vec() }
     fn castle() -> &'static [u8] { br#"{"pauseDelayAmount":100,"frames":[{"itemType":61,"tilePositionOfsets":[5643],"shouldPause":false}],"miscItems":[]}"# }
@@ -427,7 +427,7 @@ mod tests {
         assert!(l.join("trailer.webm").exists() && l.join("face.png").exists() && l.join("sprite/sprites.tsv").exists());
         assert_eq!(std::fs::read_dir(&m).unwrap().count(), 66, "44 wav (30 lines + lobby add / kick + 12 reactions) + 20 webm + text.txt + react.txt");
         let c = custom_lords::load(&l).expect("loads");
-        assert_eq!(c.version, "2.3");
+        assert_eq!(c.version, "2.4");
         assert_eq!(c.config[305], 4);
         assert_eq!(c.aivs.len(), 8);
         assert_eq!(checksum(&c), GOLDEN, "the zip must match the playtested config and castles");

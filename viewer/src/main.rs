@@ -49,7 +49,11 @@ mod achievements; // DE's achievements, kept locally (achievements.rs)
 mod loader; // start-up loading off the UI thread (loader.rs)
 mod lindschied;
 #[cfg(feature = "live")]
+mod david_chat; // writing with David in a solo game (david_chat.rs)
+#[cfg(feature = "live")]
 mod opponent;
+#[cfg(feature = "live")]
+mod matches; // matches against David, kept to learn from (matches.rs)
 use loader::Session;
 #[cfg(test)]
 mod perf; // load-time / game-speed measurements
@@ -573,6 +577,10 @@ struct Play {
     title: (bool, u32, i64), // (playing, rate bits, tick if paused) the window title last showed
     live: Option<live::Thread>, // --live: records come from the Rust sim thread, `huds` holds just the latest
     banter: lindschied::Banter,
+    /// who reads his answers in a LAN game: the players the question went to (lan.rs mask)
+    talk: u32,
+    #[cfg(feature = "live")]
+    chat: david_chat::Chat,
 }
 
 impl App {
@@ -653,7 +661,7 @@ impl App {
             let (lobby, seed, delay) = if net.is_host() {
                 let mut l = net.lobby.clone();
                 for h in &mut l.humans { h.team = 1; }
-                l.ais = vec![(0, 2)]; // the Rat against them (else the game is won at once)
+                (l.ais, l.customs) = lord_share::to_wire(&[(dev_ai().unwrap_or(0), 2)]); // the Rat (or SHC_AI) against them (else the game is won at once)
                 l.hill = std::env::var("SHC_KOTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0); // SHC_KOTH=300: King of the Hill
                 net.set_lobby(l);
                 net.start(1, lan::DELAY)
@@ -734,6 +742,8 @@ impl App {
         if self.intro.take().is_some() { return; } // KeyManager: Escape ends the start-up intro
         #[cfg(feature = "live")]
         if self.lan_escape() { return; } // closes a LAN game's chat line (lan.rs)
+        #[cfg(feature = "live")]
+        if let Some(p) = self.play.as_mut().filter(|p| self.menu.is_none() && p.chat.is_open()) { return p.chat.close(); }
         match self.menu.as_mut() {
             Some(m) => if let Some(go) = m.back() { self.menu_go(go, el) },
             None if self.ui.as_mut().is_some_and(|u| u.escape_panel()) => {} // the allies / standings panel closes first
@@ -997,7 +1007,9 @@ impl App {
         self.stats = Default::default();
         let rate = rate.unwrap_or_else(|| skirmish::Settings::load().game_speed());
         let mut p = Play { ticks, huds, at: 0, world: replay::World::new(), gm: replay::Gm::new(names), slot: vec![], dirty: vec![],
-            objs: vec![], obj_rows: vec![], battle_done: false, playing, rate, ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: HashMap::new(), title: (false, 0, -1), live: None, banter: Default::default() };
+            objs: vec![], obj_rows: vec![], battle_done: false, playing, rate, ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: HashMap::new(), title: (false, 0, -1), live: None, banter: Default::default(), talk: 0,
+            #[cfg(feature = "live")]
+            chat: Default::default() };
         let mut dirty = vec![];
         p.world.apply(&p.ticks[0], &mut dirty);
         // Slots only for cells tick 0 draws (it resends every tile; GM 38 = off-map ring, never drawn).
@@ -1331,10 +1343,20 @@ impl App {
                 p.huds[0] = f.hud;
                 if p.huds[0].end.as_ref().is_some_and(|e| e.result != 0) { p.playing = false; }
                 #[cfg(feature = "live")]
-                if self.rp.is_none() && self.menu.is_none() && !lan::in_game() {
-                    if let Some(line) = p.banter.message(&p.huds[0], Instant::now(),
-                        menu::opt("MuteInsults", false), lindschied::enabled(lindschied::DIALOGUE)) {
-                        self.ux.say(line);
+                if self.rp.is_none() && self.menu.is_none() {
+                    let now = Instant::now();
+                    if let Some(line) = p.banter.message(&p.huds[0], now, menu::opt("MuteInsults", false), lindschied::enabled(lindschied::DIALOGUE)) {
+                        let l = &p.huds[0].lords;
+                        let name = |q: usize| self.ui.as_ref().map_or(String::new(), |u| u.text_of(&l.who[q]));
+                        let line = line.replace("{}", &name(p.banter.about.1));
+                        // everybody in a LAN game reads what he says to one of them; what concerns them all is said once
+                        let to_all = matches!(p.banter.about.0, "fallen" | "last");
+                        let first = (1..=8).find(|&q| l.in_game[q] && l.human[q] != -1) == Some(l.me as usize);
+                        if !lan::in_game() || !to_all || first { p.chat.hear(&line, now); }
+                        if let Some(d) = lindschied::seat(l).filter(|_| lan::in_game() && (!to_all || first)) {
+                            let line = line.trim_start_matches("David: ");
+                            lan::say_as(d as i32, if to_all { line.into() } else { lindschied::to_one(l, &name(l.me as usize), line) }, None);
+                        }
                     }
                 }
                 applied = true;
@@ -1540,11 +1562,55 @@ impl App {
         }
     }
 
+    /// The talk with David (david_chat.rs) in a solo game he plays in: the OpenChat key (Enter) opens the line, which then
+    /// takes every key press. True = the key is taken.
+    #[cfg(feature = "live")]
+    fn david_key(&mut self, k: &str, c: Option<&str>, pressed: bool) -> bool {
+        let Some(p) = self.play.as_mut().filter(|p| self.menu.is_none() && self.rp.is_none() && p.live.is_some() && !lan::in_game()) else { return false };
+        let Some(hud) = p.huds.first().filter(|h| h.end.is_none()) else { return false };
+        if !p.chat.is_open() {
+            let open = lindschied::seat(&hud.lords).is_some() && pressed && self.keys.get("OpenChat").iter().any(|b| !b.is_empty() && b.trim_end_matches(",mp") == k);
+            if open { p.chat.open(); }
+            return open;
+        }
+        if !pressed || self.mods.super_key() { return false; } // releases still end held scroll keys
+        if let Some(text) = p.chat.key(k, c) {
+            let name = |q: usize| self.ui.as_ref().map_or(String::new(), |u| u.text_of(&hud.lords.who[q]));
+            let order = p.chat.send(&text, hud, name, lindschied::enabled(lindschied::DIALOGUE), Instant::now());
+            if let (Some(o), Some(l)) = (order, &p.live) { l.send(live::Cmd::Action4(o)); }
+        }
+        true
+    }
+
+    /// Every frame: Lord David reads what you wrote (in a LAN game only what is meant for him) and answers, where you wrote
+    /// it. What he agrees to becomes an order of the game.
+    #[cfg(feature = "live")]
+    fn david_reads(&mut self) {
+        let (sent, lords) = lan::take_sent();
+        let Some(p) = self.play.as_mut().filter(|_| self.rp.is_none()) else { return };
+        let (Some(hud), Some(live)) = (p.huds.first(), &p.live) else { return };
+        let Some(david) = lindschied::seat(&hud.lords) else { return };
+        let now = Instant::now();
+        let name = |q: usize| self.ui.as_ref().map_or(String::new(), |u| u.text_of(&hud.lords.who[q]));
+        // he has just spoken, maybe to somebody else: his next remark can wait
+        if lords.contains(&(david as i32)) { p.banter.spoke(now); }
+        for (text, to) in sent {
+            if !p.chat.addressed(&text, hud, name, now) { continue; }
+            p.talk = to;
+            if let Some(o) = p.chat.send(&text, hud, name, lindschied::enabled(lindschied::DIALOGUE), now) { live.send(live::Cmd::Action4(o)); }
+        }
+        if let Some(said) = p.chat.poll(hud, now) {
+            p.banter.spoke(now);
+            if let Some(o) = said.order { live.send(live::Cmd::Action4(o)); }
+            if lan::in_game() { lan::say_as(david as i32, lindschied::to_one(&hud.lords, &name(hud.lords.me as usize), &said.line), Some(p.talk | 1 << hud.lords.me.clamp(0, 31))); }
+        }
+    }
+
     /// A live game's key (Unity KeyCode name with modifiers, `keys.rs`): the scroll keys while held, a press runs its
     /// bound function (`hotkey`); a key bound to nothing falls back to the viewer's own keys (`char_key`, typed `c`).
     fn key_event(&mut self, k: &str, c: Option<&str>, pressed: bool, repeat: bool, el: &ActiveEventLoop) {
         #[cfg(feature = "live")]
-        if self.lan_key(k, c, pressed) { return; } // a LAN game's chat line (lan.rs)
+        if self.lan_key(k, c, pressed) || self.david_key(k, c, pressed) { return; } // a LAN game's chat line (lan.rs), the talk with David
         let code = k.split(',').next().unwrap_or("");
         trace(|w, t| { let _ = writeln!(w, "K {t} {k} {} {:?}", if pressed { "down" } else { "up" }, self.keys.action(k)); }); // SHC_TRACE: the key path
         for (i, f) in ["Left", "Right", "Up", "Down"].into_iter().enumerate() {
@@ -1597,7 +1663,7 @@ impl App {
             // here through the chat log (lan.rs); skirmish: GameAction SkirmishInsult, the line and its speech here
             // (MuteInsults / MuteInsultSpeech). ponytail: the skirmish line shows as a notice, without the player's name
             _ if f.starts_with("Insult") => if let (Some(n), true) = (insult_no(f), st.is_some_and(|h| h.lords.merit_button)) {
-                if lan { lan::send_insult(n); }
+                if lan { lan::send_insult(n); p.banter.taunted(Instant::now()); }
                 else if let Some(l) = &p.live {
                     l.send(live::Cmd::Action([1069, 0, 0]));
                     if !menu::opt("MuteInsults", false) {
@@ -2304,6 +2370,9 @@ impl App {
                     }
                 }
                 self.editor_frame(el); // the map editor's strokes (menu/editor.rs)
+                // David's answer in the talk with him, also while the game is paused
+                #[cfg(feature = "live")]
+                self.david_reads();
                 if let Some(text) = saves::take_notice() { self.ux.note(text); }
                 let ghost = if self.end.scoring() { None } else { self.build_ghost() };
                 // panel buttons -> DLL_GameAction on the sim thread
@@ -2409,7 +2478,12 @@ impl App {
                 // a LAN game's chat and pause / waiting text (lan.rs)
                 #[cfg(feature = "live")]
                 let hud = match &mut self.ui {
-                    Some(u) if self.menu.is_none() && self.play.is_some() && !self.end.scoring() => [hud, lan::overlay(u, self.cam.cursor)].concat(),
+                    Some(u) if self.menu.is_none() && self.play.is_some() && !self.end.scoring() => {
+                        let p = self.play.as_ref().unwrap();
+                        let talk = p.huds.first().filter(|_| p.live.is_some() && self.rp.is_none() && !lan::in_game()).map_or(vec![], |h| p.chat.draw(u, h, Instant::now()));
+                        let david = p.huds.first().and_then(|h| lindschied::seat(&h.lords)).unwrap_or(0) as i32;
+                        [hud, lan::overlay(u, self.cam.cursor, david), talk].concat()
+                    }
                     _ => hud,
                 };
                 // Options > Show Local Time / Show Play Time (menu.rs)

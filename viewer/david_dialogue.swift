@@ -1,5 +1,6 @@
-// Optional, single-use macOS helper. Inputs: --availability or fixed event
-// tags from the HUD. No chat, player names, files, network or simulation access.
+// Optional, single-use macOS helper. Inputs: --availability, fixed event tags from the HUD, or --chat with what the
+// player just wrote to David on stdin. Everything stays in the model on this Mac: no player names, files, network or
+// simulation access, and nothing is kept.
 import Foundation
 import FoundationModels
 
@@ -241,7 +242,40 @@ func respond(_ args: [String]) async throws {
     print("\(first) \(second)")
 }
 
-if CommandLine.arguments.dropFirst().elementsEqual(["--availability"]) {
+/// The player's line, then one line per thing it can mean: key, description, what David does about it. First say which it
+/// is, then phrase the answer. A small model keeps neither facts nor promises, so the facts come from the game (`act`) and
+/// the game checks the line again (david_chat.rs `fit`).
+@available(macOS 26, *)
+func chat(_ input: String) async throws {
+    let lines = input.split(separator: "\n").map(String.init)
+    let kinds = lines.dropFirst().map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }.filter { $0.count == 3 }
+    guard let text = lines.first, !kinds.isEmpty, modelStatus() == .ready else { return }
+    let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
+    var key = kinds[0][0]
+    if kinds.count > 1 {
+        let root = DynamicGenerationSchema(name: "Meaning", properties: [.init(name: "kind", schema: DynamicGenerationSchema(name: "Kind", anyOf: kinds.map { $0[0] }))])
+        let sorter = LanguageModelSession(model: model, instructions: "A player of a castle game writes to Lord David. Say what the message is:\n"
+            + kinds.map { "\($0[0]): the player \($0[1])" }.joined(separator: "\n"))
+        let meaning = try await sorter.respond(to: "Message: \"\(text)\"", schema: try GenerationSchema(root: root, dependencies: []), options: GenerationOptions(sampling: .greedy))
+        key = try meaning.content.value(String.self, forProperty: "kind")
+    }
+    guard let kind = kinds.first(where: { $0[0] == key }) else { return }
+    var line = ""
+    if !kind[2].isEmpty {
+        let writer = LanguageModelSession(model: model, instructions: """
+            You write dialogue for Lord David, a calm, proud, dry-witted medieval lord in a castle game. Plain modern English, short sentences, light humour. \
+            No similes, no poetry, no exclamation marks, no quotation marks. One or two short sentences, together at most 14 words.
+            """)
+        let reply = try? await writer.respond(to: "The player writes to him: \"\(text)\"\nDavid's reaction: \(kind[2])\nWrite exactly what David says to the player.",
+            options: GenerationOptions(temperature: 0.8, maximumResponseTokens: 40))
+        line = (reply?.content ?? "").replacingOccurrences(of: "\t", with: " ")
+    }
+    print("\(key)\t\(line)")
+}
+
+if CommandLine.arguments.dropFirst().elementsEqual(["--chat"]), #available(macOS 26, *) {
+    try? await chat(String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self))
+} else if CommandLine.arguments.dropFirst().elementsEqual(["--availability"]) {
     print(modelStatus().rawValue)
 } else if #available(macOS 26, *) {
     try? await respond(Array(CommandLine.arguments.dropFirst()))

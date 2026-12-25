@@ -348,6 +348,39 @@ impl Ui {
         self.allies = Some(a);
     }
 
+    /// The talk with Lord David while you write (david_chat.rs): his face and name, the last lines and yours below them.
+    /// `rows` as `lan::chat_rows` takes them; bottom left, above the goods.
+    pub(crate) fn talk_panel(&mut self, david: usize, kind: i32, rows: &[crate::lan::ChatRow], line: &str) -> Vec<HudTri> {
+        const W: f32 = 620.0;
+        const H: f32 = 372.0;
+        let mut out = vec![];
+        let p = Pane { o: [24.0 * self.s, self.h - (150.0 + H) * self.s], s: self.s };
+        self.frame2(&mut out, p, W, H, 0xf4);
+        self.lord_face(&mut out, p.r(16.0, 14.0, 56.0, 56.0), david, kind, true, 1.0);
+        let lord = crate::custom_lords::by_kind(kind);
+        self.top_text(&mut out, lord.as_ref().map_or("", |c| &c.name), p.at(86.0, 18.0), 20.0, 0.0, CREAM, true);
+        let title = lord.as_ref().and_then(|c| crate::custom_lords::help_text(c, "TITLE")).unwrap_or_default();
+        self.top_text(&mut out, &title, p.at(86.0, 44.0), 14.0, 0.0, [0.7, 0.68, 0.6, 1.0], true);
+        // every message as many lines as it needs, the newest at the bottom
+        let mut lines: Vec<(String, [f32; 4], String)> = vec![];
+        for (who, colour, text) in rows {
+            let indent = if who.is_empty() { 0.0 } else { self.text(&mut vec![], &format!("{who}  "), 0.0, 0.0, 16.0, 1.0, 0.0, 0.0, CREAM) };
+            for (k, part) in self.wrap(text, 16.0, (W - 40.0) * self.s - indent).into_iter().enumerate() {
+                lines.push((if k == 0 { who.clone() } else { String::new() }, if k == 0 || who.is_empty() { *colour } else { [0.867, 0.867, 0.867, 1.0] }, part));
+            }
+        }
+        let first = lines.len().saturating_sub(10);
+        for (k, (who, colour, text)) in lines[first..].iter().enumerate() {
+            let at = p.at(20.0, 84.0 + 23.0 * k as f32);
+            let x = if who.is_empty() { at[0] } else { self.top_text(&mut out, &format!("{who}  "), at, 16.0, 0.0, *colour, true); at[0] + self.text(&mut vec![], &format!("{who}  "), 0.0, 0.0, 16.0, 1.0, 0.0, 0.0, CREAM) };
+            self.top_text(&mut out, text, [x, at[1]], 16.0, 0.0, if who.is_empty() { *colour } else { [0.867, 0.867, 0.867, 1.0] }, true);
+        }
+        Self::fill(&mut out, p.r(14.0, H - 48.0, W - 28.0, 34.0), [0.0, 0.0, 0.0, 0.6]);
+        let (text, colour) = if line == "_" { ("_ Write to David. Enter sends, Esc closes.", [0.6, 0.58, 0.5, 1.0]) } else { (line, CREAM) };
+        self.top_text(&mut out, text, p.at(24.0, H - 41.0), 17.0, 0.0, colour, true);
+        out
+    }
+
     /// HUD_AlliesPanel (700×320, top centre, margin 0,100): the allies' faces with their request / help / order icons,
     /// the chosen ally's box (name, goods asked for, orders, help, Confirm / Cancel orders) and Orders / Send / Request;
     /// the orders view (Clear, Defend me, attack an enemy) and the goods view (a good, an amount, Confirm / Cancel).

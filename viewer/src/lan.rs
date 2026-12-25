@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
 // 7: custom lords; 8: Extended rules; 9: competitive games and custom maps; 10: T + 1 gate (MIN_DELAY 2).
-const VERSION: u32 = 15; // 15: every peer stops sending turns on the deciding tick.
+const VERSION: u32 = 16; // 16: Lord David listens in the chat (chore 0x71, order 20) and speaks there himself.
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
 /// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.
@@ -631,6 +631,15 @@ impl Net {
         if self.host { self.relay(&m) } else { self.send(&m, self.me) }
     }
 
+    /// In game: Lord David (player `who`) answers our player. The host passes it on, also back to us, so that everybody
+    /// reads the talk in the same order.
+    fn say_as(&mut self, who: i32, text: &str, to: u32) {
+        let m = Msg::Say { from: who, to, text: text.into() };
+        if !self.host { return self.send(&m, self.me); }
+        if to & (1 << self.me.clamp(0, 31)) != 0 { self.chat.push((who, text.into())); }
+        self.relay(&m)
+    }
+
     /// Host: a Say to the peers it names, not back to its sender.
     fn relay(&mut self, m: &Msg) {
         let Msg::Say { from, to, .. } = m else { return };
@@ -743,11 +752,12 @@ impl Net {
             self.set_announce();
         }
         let mut gone = vec![];
+        let humans: Vec<i32> = self.peers.iter().map(|p| p.0).chain([self.me]).collect();
         for k in 0..self.peers.len() {
             let from = self.peers[k].0;
             let (msgs, closed) = match self.peers[k].1.recv() { Ok(v) => (v, false), Err(v) => (v, true) };
             for m in msgs {
-                let Some(m) = (if self.host { check(from, m) } else { Some(m) }) else { continue };
+                let Some(m) = (if self.host { check(from, m, &humans) } else { Some(m) }) else { continue };
                 match &m {
                     Msg::Lobby(l) if !self.host => self.lobby = l.clone(),
                     Msg::Welcome { you } if !self.host => self.me = *you, // renumbered: a player before us left the lobby
@@ -868,12 +878,13 @@ impl Net {
 /// Host: a client's message `m` on connection `from` as the host takes it; None = dropped: one naming another sender,
 /// game input from a spectator, what only the host sends (Left, Joined, Hold, Go, ...), chores the sim can't take
 /// (relayed, one would stop every peer's game), overlong chat. Lobby chat takes the connection's id (a renumbered
-/// client may not know its new one yet).
-fn check(from: i32, m: Msg) -> Option<Msg> {
+/// client may not know its new one yet). A player's computer also speaks for the lord who answers him, never for another
+/// human.
+fn check(from: i32, m: Msg, humans: &[i32]) -> Option<Msg> {
     let player = from < SPECTATOR;
     match m {
         Msg::Chat { text, .. } => (text.len() <= CHAT_MAX).then_some(Msg::Chat { from, text }),
-        Msg::Say { from: f, ref text, .. } if f == from && text.len() <= CHAT_MAX => Some(m),
+        Msg::Say { from: f, ref text, .. } if (f == from || player && (1..=8).contains(&f) && !humans.contains(&f)) && text.len() <= CHAT_MAX => Some(m),
         Msg::Turn { from: f, through, packets } if f == from && player => {
             Some(Msg::Turn { from, through, packets: packets.into_iter().filter(|p| chore_ok(p)).take(TURN_MAX).collect() })
         }
@@ -1077,6 +1088,7 @@ pub struct Status {
     pub coa: Vec<(i32, String)>, // the humans' coats of arms (player, AvatarDesign code)
     pub chat: Vec<(i32, String)>,
     pub say: Vec<(String, u32)>, // lines (insults "\u{1}" + n) and their recipients' mask
+    pub say_as: Vec<(i32, String, u32)>, // what Lord David (a player number) says to our player's words, and to whom
     pub me: i32,
     pub teams: Vec<(i32, i32)>, // the humans' lobby teams (0 = alone)
     pub holding: Option<String>,
@@ -1225,8 +1237,9 @@ impl Lockstep {
     fn log(&mut self, s: String) { eprintln!("lan {}: {s}", self.me); self.log.push(s); }
 
     fn poll(&mut self) {
-        let (say, pause, speed) = { let mut s = self.status.lock().unwrap(); (std::mem::take(&mut s.say), std::mem::take(&mut s.pause), s.speed.take()) };
+        let (say, say_as, pause, speed) = { let mut s = self.status.lock().unwrap(); (std::mem::take(&mut s.say), std::mem::take(&mut s.say_as), std::mem::take(&mut s.pause), s.speed.take()) };
         for (text, to) in say { self.net.say_to(&text, to); }
+        for (who, text, to) in say_as { self.net.say_as(who, &text, to); }
         if pause && !self.spectator {
             let on = self.paused_by == 0;
             if self.net.is_host() { self.pause(self.me, on) } else { self.net.send(&Msg::Pause { from: self.me, on }, self.me) }
@@ -1703,18 +1716,21 @@ pub(crate) struct ChatUi {
     off: bool,                              // MPChatMuted (Mute All Multiplayer Chat)
     hits: Vec<([f32; 4], usize)>,           // the panel's click targets of the last frame (chat_panel.rs codes)
     rect: Option<[f32; 4]>,                 // where the panel was drawn last
+    sent: Vec<(String, u32)>,               // what our player wrote since the last frame, and to whom (`take_sent`)
+    lords: Vec<i32>,                        // lords who spoke since then
 }
 
 impl Default for ChatUi { fn default() -> Self { Self::NEW } }
 
 impl ChatUi {
-    const NEW: ChatUi = ChatUi { open: false, line: String::new(), log: Vec::new(), seen: 0, to: [true; 9], muted: [false; 9], off: false, hits: Vec::new(), rect: None };
+    const NEW: ChatUi = ChatUi { open: false, line: String::new(), log: Vec::new(), seen: 0, to: [true; 9], muted: [false; 9], off: false, hits: Vec::new(), rect: None, sent: Vec::new(), lords: Vec::new() };
 
     /// Messages of `st` not seen yet into the log, unless muted; an insult plays its speech (Insult1..20.wav).
     fn sync(&mut self, st: &Status) {
         let now = Instant::now();
         for (p, t) in st.chat.iter().skip(self.seen) {
             let own = *p == st.me || *p <= 0;
+            if (1..=8).contains(p) && !st.players.iter().any(|q| q.0 == *p) { self.lords.push(*p); }
             if !own && (self.off || self.muted.get(*p as usize).copied().unwrap_or(false)) { continue; }
             match insult(t) {
                 Some(n) => {
@@ -1740,6 +1756,12 @@ impl ChatUi {
         st.players.iter().filter(|(p, _)| self.to.get(*p as usize).copied().unwrap_or(false)).fold(0, |m, (p, _)| m | 1 << p)
     }
 
+    fn send(&mut self, st: &mut Status, line: &str, to: u32) {
+        if line.is_empty() || self.off || to == 0 { return; }
+        st.say.push((line.to_string(), to));
+        self.sent.push((line.to_string(), to));
+    }
+
     /// A key press while the panel is open (Unity key name with modifiers, the typed text): Return sends the line to
     /// the selected players (DetectEnterTextBox: not while chat is muted) and closes the panel.
     pub fn key(&mut self, st: &Mutex<Status>, k: &str, c: Option<&str>) {
@@ -1748,7 +1770,7 @@ impl ChatUi {
                 let line = std::mem::take(&mut self.line);
                 let mut s = st.lock().unwrap();
                 let to = self.mask(&s);
-                if !line.trim().is_empty() && !self.off && to != 0 { s.say.push((line.trim().to_string(), to)); }
+                self.send(&mut s, line.trim(), to);
                 self.open = false;
             }
             "Backspace" | "Delete" => { self.line.pop(); }
@@ -1780,7 +1802,7 @@ impl ChatUi {
             cp::SEND => {
                 let to = self.mask(&s);
                 let line = std::mem::take(&mut self.line);
-                if !line.trim().is_empty() && !self.off && to != 0 { s.say.push((line.trim().to_string(), to)); }
+                self.send(&mut s, line.trim(), to);
             }
             cp::EXIT => self.open = false,
             c if (cp::CHECK..cp::CHECK + 3).contains(&c) => {
@@ -1804,37 +1826,46 @@ const CREAM: [f32; 4] = [0xef as f32 / 255.0, 0xf3 as f32 / 255.0, 0xc6 as f32 /
 
 /// Player `p`'s chat colour: HUD_MPChatMessages.MPTeamColours[remapColours[p]] (`colours`, Status::colours); 0 = the
 /// game's messages (gold).
-fn chat_colour(p: i32, colours: &[u8; 9]) -> [f32; 4] {
+pub(crate) fn chat_colour(p: i32, colours: &[u8; 9]) -> [f32; 4] {
     const C: [[u8; 3]; 9] = [[255, 172, 43], [196, 2, 2], [70, 70, 200], [200, 97, 6], [198, 195, 0], [144, 0, 144], [128, 128, 128], [9, 193, 191], [2, 200, 2]];
     let c = C[if p <= 0 { 0 } else { crate::endgame::colour(colours, p.min(8) as u8) as usize }];
     [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]
 }
 
+/// A line of a chat: who, in which colour (the text's own when nobody says it), and what.
+pub(crate) type ChatRow = (String, [f32; 4], String);
+
+/// MainHUD HUD_MPChatMessages: left, margin bottom 160; a row of 27 per message, oldest on top; 16 px, the name (its
+/// colour) + " " + the text (#DDDDDD) on #99000000 as wide as the line.
+pub(crate) fn chat_rows(u: &mut crate::hud::Ui, out: &mut Vec<crate::hud::HudTri>, rows: &[ChatRow]) {
+    let (s, h, asc) = (u.s, u.h, 16.0 * 0.8);
+    for (k, (who, colour, t)) in rows.iter().enumerate() {
+        let top = h - (160.0 + 27.0 * (rows.len() - k) as f32) * s;
+        let (says, who) = (!who.is_empty(), if who.is_empty() { String::new() } else { format!("{who} ") });
+        let tw = u.text(&mut vec![], &format!("{who}{t}"), 0.0, 0.0, 16.0, 1.0, 0.0, 0.0, CREAM); // (measure)
+        crate::hud::Ui::fill(out, [0.0, top, tw.min(800.0 * s), top + 27.0 * s], [0.0, 0.0, 0.0, 0x99 as f32 / 255.0]);
+        let y = top + (5.0 + asc) * s;
+        let nw = u.text(out, &who, 0.0, y, 16.0, 1.0, 0.0, 0.0, *colour);
+        u.text(out, t, nw, y, 16.0, 1.0, 0.0, 0.0, if says { [0.867, 0.867, 0.867, 1.0] } else { *colour });
+    }
+}
+
 /// main.rs, every frame of a LAN game: the chat messages (HUD_MPChatMessages, bottom left above the goods), the chat
 /// panel while open, and in the middle why the game stands: paused by whom (OST_GAME_PAUSED's text), another hold's
 /// reason, or a slow peer ("Communication delay. Waiting for other players.", TEXT_MULTIPLAYER_CONNECTION_024).
-pub(crate) fn overlay(u: &mut crate::hud::Ui, cursor: [f32; 2]) -> Vec<crate::hud::HudTri> {
+/// `david`: the player number of Lord David, or 0. He is no player of the network game, but he speaks.
+pub(crate) fn overlay(u: &mut crate::hud::Ui, cursor: [f32; 2], david: i32) -> Vec<crate::hud::HudTri> {
     let Some(st) = UI.lock().unwrap().clone() else { return vec![] };
     let st = st.lock().unwrap().clone();
     let mut chat = CHAT.lock().unwrap();
     chat.sync(&st);
-    let name = |p: i32| st.players.iter().find(|q| q.0 == p).map_or(format!("player {p}"), |q| q.1.clone());
+    let name = |p: i32| st.players.iter().find(|q| q.0 == p).map_or_else(|| if p == david { "David".into() } else { format!("player {p}") }, |q| q.1.clone());
     let text = |u: &crate::hud::Ui, t: &str| insult(t).map_or(t.to_string(), |n| u.text_of(&format!("TEXT_INSULTS_{:03}", n + 1)));
     let (s, w, h, mut out) = (u.s, u.w, u.h, vec![]);
-    // MainHUD HUD_MPChatMessages: left, margin bottom 160; a row of 27 per message, oldest on top; 16 px, the name
-    // (its colour) + " " + the text (#DDDDDD) on #99000000 as wide as the line
-    let shown = chat.shown();
-    let asc = 16.0 * 0.8;
-    for (k, (p, t)) in shown.iter().enumerate() {
-        let top = h - (160.0 + 27.0 * (shown.len() - k) as f32) * s;
-        let who = if *p == 0 { String::new() } else { format!("{} ", name(*p)) };
-        let t = text(u, t);
-        let tw = u.text(&mut vec![], &format!("{who}{t}"), 0.0, 0.0, 16.0, 1.0, 0.0, 0.0, CREAM); // (measure)
-        crate::hud::Ui::fill(&mut out, [0.0, top, tw.min(800.0 * s), top + 27.0 * s], [0.0, 0.0, 0.0, 0x99 as f32 / 255.0]);
-        let y = top + (5.0 + asc) * s;
-        let nw = u.text(&mut out, &who, 0.0, y, 16.0, 1.0, 0.0, 0.0, chat_colour(*p, &st.colours));
-        u.text(&mut out, &t, nw, y, 16.0, 1.0, 0.0, 0.0, if *p == 0 { chat_colour(0, &st.colours) } else { [0.867, 0.867, 0.867, 1.0] });
-    }
+    let rows: Vec<ChatRow> = chat.shown().into_iter().map(|(p, t)| {
+        if p == 0 { (String::new(), chat_colour(0, &st.colours), text(u, &t)) } else { (name(p), chat_colour(p, &st.colours), text(u, &t)) }
+    }).collect();
+    chat_rows(u, &mut out, &rows);
     // HUD_MPChatPanel
     if chat.open {
         use crate::menu::chat_panel as cp;
@@ -1984,6 +2015,20 @@ pub(crate) fn ask_speed(rate: f32) -> bool {
 
 /// A LAN game runs (Director.MultiplayerGame).
 pub(crate) fn in_game() -> bool { UI.lock().unwrap().is_some() }
+
+/// What our player has written in the chat since the last call, and to whom; and which lords have spoken there.
+pub(crate) fn take_sent() -> (Vec<(String, u32)>, Vec<i32>) {
+    let mut c = CHAT.lock().unwrap();
+    (std::mem::take(&mut c.sent), std::mem::take(&mut c.lords))
+}
+
+/// Lord David (player `who`) says `text` in the chat of a LAN game, to the players in `to` (None: to everybody).
+pub(crate) fn say_as(who: i32, text: String, to: Option<u32>) {
+    let Some(st) = UI.lock().unwrap().clone() else { return };
+    let mut s = st.lock().unwrap();
+    let to = to.unwrap_or_else(|| s.players.iter().fold(0, |m, (p, _)| m | 1 << (*p).clamp(0, 31)));
+    s.say_as.push((who, text, to));
+}
 
 #[cfg(all(feature = "live", target_os = "macos"))]
 pub(crate) fn log_diagnostics() {
@@ -2159,6 +2204,22 @@ mod tests {
         h.poll();
         assert_eq!(h.chat, vec![(3, "\u{1}3".to_string())], "the host gets the insult, not the private line");
         assert!(cs[1].chat.contains(&(2, "psst".to_string())) && cs[0].chat.contains(&(3, "\u{1}3".to_string())));
+        // Lord David (player 4, played by the computer) answers a guest: from the guest's computer over the host to everybody,
+        // once each. Nobody speaks for another human.
+        for n in [&mut h].into_iter().chain(&mut cs) { n.chat.clear(); }
+        cs[0].say_as(4, "Knock, knock.", 0b1110);
+        cs[0].say_as(3, "I am a chicken", 0b1110);
+        h.say_as(4, "Good day.", 1 << 1 | 1 << 3);
+        let t0 = Instant::now();
+        while (h.chat.len() < 2 || cs[1].chat.len() < 2 || cs[0].chat.is_empty()) && t0.elapsed() < Duration::from_secs(10) {
+            h.poll();
+            for c in &mut cs { c.poll(); }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        for n in [&mut h].into_iter().chain(&mut cs) { n.poll(); n.chat.sort(); }
+        let (both, one) = (vec![(4, "Good day.".to_string()), (4, "Knock, knock.".to_string())], vec![(4, "Knock, knock.".to_string())]);
+        assert_eq!((&h.chat, &cs[1].chat, &cs[0].chat), (&both, &both, &one));
         let st = Status { players: vec![(1, "Host".into()), (2, "Gast0".into()), (3, "Gast1".into())], teams: vec![(1, 1), (2, 1), (3, 2)], me: 1, ..Default::default() };
         let m = Mutex::new(st.clone());
         let mut ui = ChatUi::NEW;
@@ -2259,10 +2320,10 @@ mod tests {
     #[test]
     fn host_limits() {
         let tax = |exec: u8| vec![0x22, exec, 0, 0, 0, 0, 0, 0, 3];
-        assert!(check(2, Msg::Chat { from: 2, text: "x".repeat(CHAT_MAX + 1) }).is_none());
-        assert!(check(2, Msg::Chat { from: 2, text: "x".repeat(CHAT_MAX) }).is_some());
-        assert!(check(2, Msg::Say { from: 2, to: 0, text: "x".repeat(CHAT_MAX + 1) }).is_none());
-        let Some(Msg::Turn { packets, .. }) = check(2, Msg::Turn { from: 2, through: 9, packets: vec![tax(5); TURN_MAX + 40] }) else { panic!("turn") };
+        assert!(check(2, Msg::Chat { from: 2, text: "x".repeat(CHAT_MAX + 1) }, &[1, 2]).is_none());
+        assert!(check(2, Msg::Chat { from: 2, text: "x".repeat(CHAT_MAX) }, &[1, 2]).is_some());
+        assert!(check(2, Msg::Say { from: 2, to: 0, text: "x".repeat(CHAT_MAX + 1) }, &[1, 2]).is_none());
+        let Some(Msg::Turn { packets, .. }) = check(2, Msg::Turn { from: 2, through: 9, packets: vec![tax(5); TURN_MAX + 40] }, &[1, 2]) else { panic!("turn") };
         assert_eq!(packets.len(), TURN_MAX);
         let mut h = Net::test_host();
         let s = TcpStream::connect(("127.0.0.1", h.port())).unwrap();
@@ -3038,6 +3099,16 @@ mod tests {
                 }
             }
             if k >= 1000 && k % 150 == 0 { l.game_action(1007, 1, 70 + (k / 150) % 3); } // Arab archer / slave / slinger
+            // David listens to both of them, each on his own computer
+            if custom && shc_sim::ai::strategy::revision(l.mem_ref(), 3) == 4 {
+                use shc_sim::{ai::scout::truce, ext::WORD};
+                match k - me * 7 {
+                    600 => { let v = crate::lindschied::view(l.mem_ref(), 3, me); assert!(v.price > 0, "{v:?}"); l.game_action4(WORD, 3, 0, v.price); }
+                    700 => { l.game_action4(WORD, 3, 1, 3 - me); l.game_action4(WORD, 3, 2, 0); }
+                    800 => assert!(truce(l.mem_ref(), 3, 1) > 0 && truce(l.mem_ref(), 3, 2) > 0, "both of them have peace"),
+                    _ => {}
+                }
+            }
             // troop orders: box-select around the keep, then a click on a tile toward the AI's keep
             if k >= 1500 {
                 let (ax, ay) = keep(&l, 3).unwrap_or((200, 200));

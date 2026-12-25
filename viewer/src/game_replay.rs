@@ -24,6 +24,8 @@ pub const SNAP_EVERY: usize = 2000;
 /// A section hash goes into the file every this many stepping ticks (desync check during playback).
 const HASH_EVERY: i32 = 100;
 const MAGIC: &[u8] = b"SHCREPLAY1\n";
+/// The same with the start state deflated instead of lz4: 6 MB instead of 11, for matches that are kept (matches.rs).
+const SMALL: &[u8] = b"SHCREPLAY2\n";
 
 // ---------------------------------------------------------------- TickInput <-> i32 array
 
@@ -292,7 +294,7 @@ impl Recorder {
         let Some(Start::Done(start)) = &self.start else { return None };
         Some(Replay {
             start: start.clone(), frames: Arc::new(decode(&self.buf)?), start_tick: self.start_tick,
-            map: map_name(m), play_ms: self.play_ms, preview: vec![], hill: self.hill.clone().flatten(),
+            map: map_name(m), play_ms: self.play_ms, preview: vec![], hill: self.hill.clone().flatten(), about: String::new(),
         })
     }
 }
@@ -315,19 +317,31 @@ pub struct Replay {
     pub play_ms: u64,
     pub preview: Vec<u8>, // packed save header block 0 (palette + 200×200 indices), empty = none
     pub hill: Option<crate::koth::Hill>, // King of the Hill at the start (koth.rs), None = conquest
+    pub about: String, // more info lines (matches.rs), "" = none
 }
 
 impl Replay {
     pub fn ticks(&self) -> usize { self.frames.iter().filter(|f| f.steps()).count() }
 
     /// `SHCREPLAY1\n`, then u32-length blobs: info (`key=value` lines), preview, start (lz4), frames (lz4).
-    pub fn write(&self, path: &std::path::Path) -> std::io::Result<()> {
+    pub fn write(&self, path: &std::path::Path) -> std::io::Result<()> { self.write_as(path, false) }
+
+    /// `small`: a second of work saves half of the file.
+    pub fn write_as(&self, path: &std::path::Path, small: bool) -> std::io::Result<()> {
+        use std::io::Write;
         let (mut buf, mut prev) = (vec![], vec![0; FIELDS.len()]);
         for f in self.frames.iter() { encode(&mut buf, &prev, f); prev = f.inp.clone(); }
         let mut info = format!("map={}\nstart_tick={}\nticks={}\nframes={}\nplay_ms={}\n", self.map, self.start_tick, self.ticks(), self.frames.len(), self.play_ms);
         if let Some(h) = &self.hill { info += &format!("hill={}\n", h.encode()); }
-        let mut out = MAGIC.to_vec();
-        for b in [info.as_bytes(), &self.preview, &self.start, &lz4_flex::block::compress_prepend_size(&buf)] {
+        info += &self.about;
+        let start = if small {
+            let raw = lz4_flex::block::decompress_size_prepended(&self.start).map_err(std::io::Error::other)?;
+            let mut z = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::default());
+            z.write_all(&raw)?;
+            z.finish()?
+        } else { self.start.to_vec() };
+        let mut out = if small { SMALL } else { MAGIC }.to_vec();
+        for b in [info.as_bytes(), &self.preview, &start, &lz4_flex::block::compress_prepend_size(&buf)] {
             out.extend_from_slice(&(b.len() as u32).to_le_bytes());
             out.extend_from_slice(b);
         }
@@ -338,17 +352,26 @@ impl Replay {
     pub fn read(path: &std::path::Path) -> Result<Self, String> {
         let b = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let bad = || format!("{}: not a replay", path.display());
-        let mut r = Rd(b.strip_prefix(MAGIC).ok_or_else(bad)?, 0);
+        let small = b.starts_with(SMALL);
+        let mut r = Rd(b.strip_prefix(if small { SMALL } else { MAGIC }).ok_or_else(bad)?, 0);
         let (info, preview, start, frames) = (r.blob().ok_or_else(bad)?, r.blob().ok_or_else(bad)?, r.blob().ok_or_else(bad)?, r.blob().ok_or_else(bad)?);
+        let start = if small {
+            use std::io::Read;
+            // never more than the memory it stands for, whatever a shared file says
+            let (size, mut raw) = ((mem::END - mem::BASE) as usize, vec![]);
+            flate2::read::DeflateDecoder::new(start).take(size as u64 + 1).read_to_end(&mut raw).map_err(|_| bad())?;
+            if raw.len() != size { return Err(bad()); }
+            lz4_flex::block::compress_prepend_size(&raw)
+        } else { start.to_vec() };
         let info = Info::parse(info);
         let frames = lz4_flex::block::decompress_size_prepended(frames).ok().and_then(|f| decode(&f)).ok_or_else(bad)?;
-        Ok(Replay { start: Arc::new(start.to_vec()), frames: Arc::new(frames), start_tick: info.start_tick, map: info.map, play_ms: info.play_ms, preview: preview.to_vec(), hill: info.hill })
+        Ok(Replay { start: Arc::new(start), frames: Arc::new(frames), start_tick: info.start_tick, map: info.map, play_ms: info.play_ms, preview: preview.to_vec(), hill: info.hill, about: String::new() })
     }
 }
 
 /// A replay file's info block and preview, without decoding the game (save browser).
 #[derive(Clone, Debug, Default)]
-pub struct Info { pub map: String, pub start_tick: i32, pub ticks: i32, pub play_ms: u64, pub preview: Vec<u8>, pub hill: Option<crate::koth::Hill> }
+pub struct Info { pub map: String, pub start_tick: i32, pub ticks: i32, pub play_ms: u64, pub preview: Vec<u8>, pub hill: Option<crate::koth::Hill>, pub app: String, pub result: String, pub lord: String }
 
 impl Info {
     fn parse(b: &[u8]) -> Self {
@@ -356,7 +379,8 @@ impl Info {
         for l in String::from_utf8_lossy(b).lines() {
             let Some((k, v)) = l.split_once('=') else { continue };
             match k { "map" => i.map = v.into(), "start_tick" => i.start_tick = v.parse().unwrap_or(0), "ticks" => i.ticks = v.parse().unwrap_or(0),
-                "play_ms" => i.play_ms = v.parse().unwrap_or(0), "hill" => i.hill = crate::koth::Hill::decode(v), _ => {} }
+                "play_ms" => i.play_ms = v.parse().unwrap_or(0), "hill" => i.hill = crate::koth::Hill::decode(v),
+                "app" => i.app = v.into(), "result" => i.result = v.into(), "lord" => i.lord = v.into(), _ => {} }
         }
         i
     }
@@ -365,7 +389,8 @@ impl Info {
         let mut f = std::fs::File::open(path).ok()?;
         let mut head = vec![0; 1 << 16]; // info + preview fit easily
         let n = f.read(&mut head).ok()?;
-        let mut r = Rd(head[..n].strip_prefix(MAGIC)?, 0);
+        let head = &head[..n];
+        let mut r = Rd(head.strip_prefix(MAGIC).or_else(|| head.strip_prefix(SMALL))?, 0);
         let mut i = Info::parse(r.blob()?);
         i.preview = r.blob().map(<[u8]>::to_vec).unwrap_or_default();
         Some(i)
@@ -503,17 +528,17 @@ pub fn save_replay(l: &mut crate::live::Live) {
     if let Tap::Rec(r) = &mut tap {
         let c = l.mem().clone();
         let path = crate::saves::replay_path(&map_name(&c));
-        if let Some(rep) = r.replay(&c) { std::thread::spawn(move || write_with_preview(rep, c, &path)); }
+        if let Some(rep) = r.replay(&c) { std::thread::spawn(move || match write_with_preview(rep, c, &path, false) { Ok(()) => println!("replay saved: {}", path.display()), Err(e) => eprintln!("replay {}: {e}", path.display()) }); }
     }
     l.tap = Some(tap);
 }
 
 /// `rep` into `path` with the preview the save writer makes of `m` (header block 0: `[-2][u32 n][n bytes]`).
-fn write_with_preview(mut rep: Replay, mut m: Mem, path: &std::path::Path) {
+pub(crate) fn write_with_preview(mut rep: Replay, mut m: Mem, path: &std::path::Path, small: bool) -> std::io::Result<()> {
     let sav = shc_sim::save::save_game(&mut m, 0);
     let n = u32::from_le_bytes(sav[4..8].try_into().unwrap()) as usize;
     rep.preview = sav.get(8..8 + n).map(<[u8]>::to_vec).unwrap_or_default();
-    match rep.write(path) { Ok(()) => println!("replay saved: {}", path.display()), Err(e) => eprintln!("replay {}: {e}", path.display()) }
+    rep.write_as(path, small)
 }
 
 /// A replay file ready to play: a `Live` on its start state, and the controls (with the shared position).
@@ -857,7 +882,7 @@ mod tests {
         let Some(Tap::Rec(r)) = &mut l.tap else { panic!() };
         let rep = r.replay(&m).unwrap();
         let path = crate::saves::replay_path(&map_name(l.mem_ref()));
-        write_with_preview(rep, l.mem_ref().clone(), &path);
+        write_with_preview(rep, l.mem_ref().clone(), &path, false).unwrap();
         assert!(Info::read(&path).is_some_and(|i| !i.preview.is_empty() && i.ticks == 3000));
         for p in [crate::saves::quick_path(), crate::saves::autosave_path()] {
             std::fs::write(&p, shc_sim::save::save_game(&mut l.mem().clone(), 95_000)).unwrap();

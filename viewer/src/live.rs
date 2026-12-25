@@ -1529,6 +1529,8 @@ impl Thread {
                 // Both peers have sent their final Turn. Keep the replay available, but never run
                 // a tick, an input-only pass or a network pause command after the result.
                 if finished {
+                    #[cfg(feature = "live")]
+                    if !replay { crate::matches::keep(&mut l); }
                     while let Ok(cmd) = crx.recv() {
                         #[cfg(feature = "live")]
                         match cmd {
@@ -1665,7 +1667,11 @@ impl Thread {
                         #[cfg(not(feature = "live"))]
                         Ok(Cmd::SaveReplay) => {}
                         Err(mpsc::TryRecvError::Empty) => break,
-                        Err(mpsc::TryRecvError::Disconnected) => return,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            #[cfg(feature = "live")]
+                            if !replay { crate::matches::keep(&mut l); } // he leaves: also worth knowing
+                            return;
+                        }
                     }
                 }
                 if let Some((x, y)) = hover {
@@ -1722,7 +1728,11 @@ impl Thread {
                         else { Duration::from_millis(100) };
                     match crx.recv_timeout(wait) {
                         Ok(c) => wake_command = Some(c),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            #[cfg(feature = "live")]
+                            if !replay { crate::matches::keep(&mut l); }
+                            return;
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
                 }

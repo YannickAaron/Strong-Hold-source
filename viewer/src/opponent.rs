@@ -2,7 +2,7 @@
 //! AI state, player identity or stealth units enter observations or labels.
 use bytemuck::{Pod, Zeroable};
 use shc_sim::{ai, buildings as b, ext, game::player, mem::Mem, units};
-use std::{collections::VecDeque, fs, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 #[path = "opponent_weights.rs"]
 mod net;
@@ -400,10 +400,6 @@ pub fn memory() -> Memory {
         .filter(Memory::valid)
         .unwrap_or_default()
 }
-pub fn export_dir() -> PathBuf {
-    crate::skirmish::profile_dir().join("DavidPredictions")
-}
-
 fn profile() -> Profile {
     if !fs::metadata(profile_path()).is_ok_and(|f| f.is_file() && f.len() <= 1024) {
         return Profile::default();
@@ -415,68 +411,16 @@ fn profile() -> Profile {
         .unwrap_or_default()
 }
 
+/// Matches he has learned from, and predictions he has checked.
 pub fn progress() -> (u32, u32) {
     let p = profile();
     (p.games, p.reviews)
-}
-
-type Row = (i32, i16, bool, Features, [i16; 129]);
-const MAX_ROWS: usize = 1024;
-
-fn export(rows: &VecDeque<Row>) -> std::io::Result<()> {
-    use std::io::Write;
-    if !rows.iter().take(rows.len().saturating_sub(HORIZON)).any(|row| !row.2) {
-        return Ok(());
-    }
-    let dir = export_dir();
-    fs::create_dir_all(&dir)?;
-    // Stream the bounded history to avoid allocating a second copy of
-    // the whole match. Partial writes are never visible to the trainer.
-    let tmp = dir.join(format!(".david-{}.part", std::process::id()));
-    let result = (|| {
-        let mut file = std::io::BufWriter::new(fs::File::create(&tmp)?);
-        let mut id = 0xcbf29ce484222325u64;
-        let mut line = |s: String| {
-            for b in s.bytes() {
-                id = (id ^ u64::from(b)).wrapping_mul(0x100000001b3);
-            }
-            writeln!(file, "{s}")
-        };
-        line(format!(
-            concat!(
-                r#"{{"schema":"david-approach-1","period":400,"horizon":6,"fields":["tick","probability_per_mille","contact","future_contact","features","learned_head"],"#,
-                r#""model":"{}","scale":256,"learned_scale":32768,"hidden":{:?},"bias":{:?},"output":{:?},"intercept":{}}}"#
-            ),
-            net::ID,
-            net::W,
-            net::B,
-            net::V,
-            net::C
-        ))?;
-        for (i, (tick, prob, contact, x, head)) in rows.iter().enumerate() {
-            let outcome = if !contact && i + HORIZON < rows.len() {
-                (1..=HORIZON).any(|k| rows[i + k].2) as i32
-            } else {
-                -1
-            };
-            line(format!("[{tick},{prob},{},{outcome},{x:?},{head:?}]", *contact as u8))?;
-        }
-        file.flush()?;
-        drop(file);
-        fs::rename(&tmp, dir.join(format!("david-{id:016x}.jsonl")))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
 }
 
 /// Only created by the single-player skirmish loader. The simulation sees
 /// just the lookout slot. The replay recorder captures changes to that byte.
 pub struct Session {
     brain: Learner,
-    rows: VecDeque<Row>,
-    sharing: bool,
 }
 
 impl Session {
@@ -531,11 +475,7 @@ impl Session {
             b
         };
         m.set_u8(ext::WATCH + brain.david as u64, brain.watch as u8);
-        Some(Self {
-            brain,
-            rows: VecDeque::new(),
-            sharing: crate::lindschied::enabled(crate::lindschied::EXPORT),
-        })
+        Some(Self { brain })
     }
 
     pub fn snapshot(&self) -> String {
@@ -561,9 +501,6 @@ impl Session {
             let mut known = memory();
             known.add(&self.brain.seen);
             crate::paths::write_atomic(&memory_path(), encode(&known))?;
-        }
-        if self.sharing && crate::lindschied::enabled(crate::lindschied::EXPORT) {
-            export(&self.rows)?;
         }
         Ok(())
     }
@@ -593,20 +530,9 @@ impl Session {
             }
             return false;
         }
-        self.sharing &= crate::lindschied::enabled(crate::lindschied::EXPORT);
-        if let Some((x, contact, prob)) = self.brain.observe(m, p, 1, tick, true) {
+        if let Some((_, contact, _)) = self.brain.observe(m, p, 1, tick, true) {
             if ai::strategy::revision(m, p) == 4 {
                 self.brain.seen.watch(m, p, contact, tick);
-            }
-            if self.sharing {
-                if self.rows.len() == MAX_ROWS {
-                    self.rows.pop_front();
-                }
-                if self.rows.back().is_some_and(|r| tick - r.0 != PERIOD) {
-                    self.rows.clear();
-                }
-                self.rows
-                    .push_back((tick, prob, contact, x, self.brain.profile.weights()));
             }
             m.set_u8(at, self.brain.watch as u8);
         } else {
@@ -657,41 +583,27 @@ mod tests {
     }
 
     #[test]
-    fn profile_carries_forward_once_and_export_is_optional() {
+    fn profile_carries_forward_once() {
         let dir = std::env::temp_dir().join(format!("david-forecast-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         crate::skirmish::set_test_profile(dir.clone());
-        let mut session = Session {
-            brain: Default::default(),
-            rows: Default::default(),
-            sharing: false,
-        };
+        let mut session = Session { brain: Default::default() };
         for i in 0..60 {
             let mut x = [0; 56];
             let contact = i % 12 == 8;
             x[9] = if contact { 16 } else { 0 };
             x[15] = if contact { 10 } else { 18 };
-            let prob = session.brain.advance(&x, contact, true);
-            session
-                .rows
-                .push_back(((i + 2) * PERIOD, prob, contact, x, session.brain.profile.weights()));
+            session.brain.advance(&x, contact, true);
         }
         let mut branch = session.brain;
         session.finish().unwrap();
         assert_eq!(profile(), session.brain.profile);
-        assert!(!export_dir().exists());
         branch.profile.head[16] = -96;
         session.brain = branch;
         session.finish().unwrap();
         assert_eq!(profile().games, 1);
         assert_eq!(memory().games, 1, "one match, whatever is reloaded");
         assert_ne!(profile(), branch.profile);
-        export(&session.rows).unwrap();
-        let path = fs::read_dir(export_dir()).unwrap().next().unwrap().unwrap().path();
-        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 61);
-        if let Some(out) = std::env::var_os("DAVID_TEST_EXPORT") {
-            fs::copy(path, out).unwrap();
-        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

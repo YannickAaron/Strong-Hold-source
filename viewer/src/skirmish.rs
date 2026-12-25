@@ -12,7 +12,12 @@ pub fn maps_dir() -> PathBuf {
     std::env::var_os("SHC_MAPS").map(PathBuf::from).unwrap_or_else(|| crate::paths::streaming_assets().join("Maps"))
 }
 /// Where Save Game writes and Load Game looks first (the .app sets SHC_SAVES to its own folder).
-pub fn saves_dir() -> PathBuf { std::env::var_os("SHC_SAVES").map(PathBuf::from).unwrap_or_else(crossover_saves) }
+pub fn saves_dir() -> PathBuf {
+    // a test with a player folder of its own never writes among the player's saves
+    #[cfg(test)]
+    if let Some(p) = TEST_PROFILE.with_borrow(|p| p.clone()) { return p.join("Saves"); }
+    std::env::var_os("SHC_SAVES").map(PathBuf::from).unwrap_or_else(crossover_saves)
+}
 /// The real game's save folder (macOS: CrossOver bottle "Steam"; Linux: the Proton prefix; paths.rs).
 pub fn crossover_saves() -> PathBuf { crate::paths::game_user().join("Saves") }
 

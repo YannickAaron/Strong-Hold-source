@@ -102,6 +102,11 @@ fn issue_url(text: &str) -> String {
     let marks = if marks.is_empty() { "none".into() } else { marks.join(", ") };
     let status = if saved { "saved" } else { "interrupted" };
     let body = format!("### What happened?\n\n\n### What did you expect?\n\n\n### How can we reproduce it?\n\n\n### Diagnostics\nStrong Hold {version} for Mac | {seconds:.1}s ({status}) | {frames} frames | {ticks} game ticks | {clicks} map presses\nProblem marks: {marks}\n\n<!-- Drag the reviewed .log file from Finder here. This issue and its attachments will be public. -->\n");
+    draft(&body)
+}
+
+/// The page of a new public issue with this text filled in. Nothing is posted until the player does it there.
+pub fn draft(body: &str) -> String {
     let mut url = String::from("https://github.com/YannickAaron/Strong-Hold/issues/new?body=");
     for b in body.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { url.push(b as char); }
@@ -109,6 +114,10 @@ fn issue_url(text: &str) -> String {
     }
     url
 }
+
+/// A file in Finder, a page in the browser.
+pub fn show(path: &std::path::Path) -> std::io::Result<()> { std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn().map(|_| ()) }
+pub fn browse(url: &str) -> std::io::Result<()> { std::process::Command::new("/usr/bin/open").arg(url).spawn().map(|_| ()) }
 
 pub fn active() -> bool { ACTIVE.load(Relaxed) }
 
@@ -217,14 +226,14 @@ impl App {
         let Some(path) = latest(&folder()) else { self.ux.note("No diagnostic log found."); return };
         let mut text = String::new();
         let _ = std::fs::File::open(&path).and_then(|f| f.take((MAX_BYTES + 4096) as u64).read_to_string(&mut text));
-        if std::process::Command::new("/usr/bin/open").arg(issue_url(&text)).spawn().is_err() {
+        if browse(&issue_url(&text)).is_err() {
             self.ux.note("Could not open GitHub. You can still share the log privately.");
         }
         self.reveal_input_log(path);
     }
 
     fn reveal_input_log(&mut self, path: PathBuf) {
-        if std::process::Command::new("/usr/bin/open").arg("-R").arg(path).spawn().is_err() {
+        if show(&path).is_err() {
             self.ux.note("Find your input log in ~/Library/Logs");
         }
     }

@@ -5,7 +5,7 @@
 //! in the player folder's Maps). The Achievements button shows the local achievements (achievements.rs) on the whole
 //! panel. A child module of menu.rs.
 use super::*;
-use crate::lindschied::{self, Availability, DIALOGUE, LEARN, EXPORT};
+use crate::lindschied::{self, Availability, DIALOGUE, KEEP, LEARN};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -14,13 +14,13 @@ pub(super) struct State {
     names: Vec<String>,
     model: lindschied::ModelCheck,
     #[cfg(feature = "live")]
-    learned: Option<(u32, u32)>,
+    learned: Option<(u32, usize)>,
 }
 
 /// The screen's own clicks.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum A { Open, Folder, Check, Notes, Import, Replace(bool), Lord(usize), LordsPage(usize), David(&'static str), CheckModel,
-    #[cfg(feature = "live")] Predictions,
+    #[cfg(all(feature = "live", target_os = "macos"))] Share,
     Maps(bool), Map(u8), MapsFolder, Ach(bool),
     #[cfg(target_os = "macos")] Report }
 
@@ -94,7 +94,6 @@ impl Menu {
                 let on = lindschied::enabled(key);
                 let mut settings = skirmish::Settings::load();
                 settings.set(key, if on { "False" } else { "True" });
-                if key == LEARN && on { settings.set(EXPORT, "False"); }
                 match settings.save() {
                     Ok(()) => {
                         *cfg() = Some(settings);
@@ -105,14 +104,11 @@ impl Menu {
                     Err(e) => self.error = Some(format!("settings.cfg: {e}")),
                 }
             }
-            #[cfg(feature = "live")]
-            A::Predictions => {
-                let dir = crate::opponent::export_dir();
-                let opener = if cfg!(target_os="windows") { "explorer" } else if cfg!(target_os="macos") { "open" } else { "xdg-open" };
-                if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::process::Command::new(opener).arg(&dir).spawn()) {
-                    self.error = Some(format!("{}: {e}",dir.display()));
-                }
-            }
+            #[cfg(all(feature = "live", target_os = "macos"))]
+            A::Share => match crate::matches::share() {
+                Ok((zip, draft)) => if let Err(e) = crate::input_log::show(&zip).and_then(|_| crate::input_log::browse(&draft)) { self.error = Some(format!("{}: {e}", zip.display())); },
+                Err(e) => self.error = Some(e),
+            },
             A::Maps(on) => crate::map_share::SHOW_MAPS.store(on, std::sync::atomic::Ordering::Relaxed),
             A::Map(k) => if let Some(o) = crate::map_share::online().get(k as usize) { crate::map_share::get(&o.name) },
             A::MapsFolder => {
@@ -253,14 +249,13 @@ impl Menu {
 
     /// Keep the switches attached to David's local or downloadable entry, including after a ZIP drop.
     fn david_controls(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, x: f32, y: f32, cursor: [f32; 2], state: &mut State) {
-        let learn = lindschied::enabled(LEARN);
-        let height = if !cfg!(feature = "live") { 52.0 } else if learn { 146.0 } else { 82.0 };
+        let height = if cfg!(feature = "live") { 146.0 } else { 52.0 };
         Ui::fill(out, self.r(x + 65.0, y - 3.0, 483.0, height + 6.0), [0.035, 0.013, 0.002, 0.80]);
         let mut top = y;
         for (key, label) in [
             (DIALOGUE, "On-device replies in English (LLM)"),
             (LEARN, "Learn my attacks locally (neural network)"),
-            (EXPORT, "Save predictions & weights for manual sharing"),
+            (KEEP, "Keep my last 20 matches with him for training"),
         ] {
             if key == DIALOGUE && lindschied::helper().is_none() {
                 self.label(ui, out, "On-device replies unavailable in this build", x + 76.0, top + 15.0, 18.0, 0.0, DIM);
@@ -268,7 +263,7 @@ impl Menu {
                 top += 52.0;
                 continue;
             }
-            if (key == EXPORT && !learn) || (key != DIALOGUE && !cfg!(feature = "live")) { continue; }
+            if key != DIALOGUE && !cfg!(feature = "live") { continue; }
             let row = self.r(x + 76.0, top, if key == DIALOGUE { 338.0 } else { 464.0 }, 30.0);
             let hot = Self::inside(row, cursor);
             let p = self.r(x + 76.0, top + 5.0, 20.0, 20.0);
@@ -289,14 +284,14 @@ impl Menu {
             }
             top += 30.0;
         }
+        // nothing leaves this computer by itself: the button makes a zip and the draft of a public post
         #[cfg(feature = "live")]
-        if learn {
-            let (games, reviews) = *state.learned.get_or_insert_with(crate::opponent::progress);
-            let text = crate::lang::trf("{} games · {} forecasts checked", &[&games, &reviews]);
+        {
+            let (games, kept) = *state.learned.get_or_insert_with(|| (crate::opponent::progress().0, crate::matches::list().len()));
+            let text = crate::lang::trf("Games learned from: {} · kept: {}", &[&games, &kept]);
             self.label(ui, out, &text, x + 76.0, top + 17.0, 16.0, 0.0, DIM);
-            if lindschied::enabled(EXPORT) {
-                self.button(ui, out, "Open local files", x + 360.0, top + 1.0, 180.0, 32.0, Act::Extras(A::Predictions), cursor);
-            }
+            #[cfg(target_os = "macos")]
+            if kept > 0 { self.button(ui, out, "Share last match", x + 360.0, top + 1.0, 180.0, 32.0, Act::Extras(A::Share), cursor); }
         }
     }
 
@@ -364,18 +359,13 @@ fn david_defaults_and_saved_choices() {
     let dir = std::env::temp_dir().join(format!("shc-david-options-{}", std::process::id()));
     skirmish::set_test_profile(dir.clone());
     skirmish::Settings::parse("||SETTINGS||\nScribe:2\n||SETTINGS||\n").save().unwrap();
-    assert!(lindschied::enabled(DIALOGUE) && lindschied::enabled(LEARN));
-    assert!(!lindschied::enabled(EXPORT));
+    assert!([DIALOGUE, LEARN, KEEP].iter().all(|k| lindschied::enabled(k)), "all of it stays on this computer");
     let mut m = Menu::main();
-    m.extras_click(A::David(DIALOGUE));
-    m.extras_click(A::David(EXPORT));
-    assert!(lindschied::enabled(EXPORT));
-    m.extras_click(A::David(LEARN));
+    for key in [DIALOGUE, LEARN, KEEP] { m.extras_click(A::David(key)); }
     reset_cfg();
-    assert!(!lindschied::enabled(DIALOGUE) && !lindschied::enabled(LEARN));
-    assert!(!lindschied::enabled(EXPORT));
+    assert!([DIALOGUE, LEARN, KEEP].iter().all(|k| !lindschied::enabled(k)));
     m.extras_click(A::David(LEARN));
-    assert!(lindschied::enabled(LEARN) && !lindschied::enabled(EXPORT));
+    assert!(lindschied::enabled(LEARN) && !lindschied::enabled(KEEP));
     assert_eq!(skirmish::Settings::load().get("Scribe"), Some("2"));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -423,13 +413,11 @@ fn extras_screen_opens() {
             let r = m.hits.iter().find(|h| h.1 == Act::Extras(a)).unwrap_or_else(|| panic!("missing {a:?}")).0;
             m.click([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]);
         };
-        press(&mut m, &mut u, A::David(EXPORT));
-        assert!(lindschied::enabled(EXPORT));
+        press(&mut m, &mut u, A::David(KEEP));
         press(&mut m, &mut u, A::David(LEARN));
-        assert!(m.hits.iter().any(|h| h.1 == Act::Extras(A::Predictions)));
-        assert!(!lindschied::enabled(LEARN) && !lindschied::enabled(EXPORT));
+        assert!(!lindschied::enabled(LEARN) && !lindschied::enabled(KEEP));
+        assert!(!m.hits.iter().any(|h| h.1 == Act::Extras(A::Share)), "nothing kept, nothing to share");
         press(&mut m, &mut u, A::LordsPage(1));
-        assert!(!m.hits.iter().any(|h| h.1 == Act::Extras(A::David(EXPORT))));
         press(&mut m, &mut u, A::LordsPage(0));
         assert!(!m.hits.iter().any(|h| matches!(h.1, Act::Extras(A::David(_)))));
         press(&mut m, &mut u, A::David(LEARN));

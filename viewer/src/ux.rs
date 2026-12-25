@@ -43,8 +43,6 @@ impl Ux {
     /// main.rs: ask for the next frame right away (else about_to_wait wakes it).
     pub fn continuous(&self) -> bool { self.interval().is_none() }
     pub(crate) fn note(&mut self, s: impl Into<String>) { self.toast = Some((s.into(), Instant::now() + Duration::from_millis(2500))); }
-    /// A line somebody says to you: twice as long to read, and never over another notice.
-    pub(crate) fn say(&mut self, s: String) { if self.toast.is_none() { self.toast = Some((s, Instant::now() + Duration::from_secs(5))); } }
 
     /// Focus lost / back (`on`) while the live game is `playing` (None = no live game): Some(x) = set playing to x.
     /// Leaving pauses it (option `pause_bg`, default on; not under a menu or the quit sheet); coming back resumes it

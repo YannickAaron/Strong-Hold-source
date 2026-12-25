@@ -1,5 +1,5 @@
-//! David's text replies use the displayed game state only. They never enter
-//! the simulation, a replay or the LAN chat stream.
+//! David's remarks use the displayed game state only. They never enter the simulation, a replay or the LAN chat stream.
+//! They appear in the talk with him (david_chat.rs).
 use crate::hud::HudState;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
@@ -10,15 +10,13 @@ pub(crate) const V16_CHECKSUM: u64 = 17084045399404188445;
 pub(crate) const V17_CHECKSUM: u64 = 7665664517318106139;
 pub(crate) const V20_CHECKSUM: u64 = 14971416520348099156;
 pub(crate) const V21_CHECKSUM: u64 = 14912183795598955306;
-pub(crate) const V23_CHECKSUM: u64 = 2063844772567824223;
+pub(crate) const V23_CHECKSUM: u64 = 2063844772567824223; // and 2.4
 
 pub const DIALOGUE: &str = "DavidLocalDialogue";
 pub const LEARN: &str = "DavidLocalLearning";
-pub const EXPORT: &str = "DavidExportForecasts";
-/// Existing choices take precedence. Only the two local features start enabled.
-pub fn enabled(key: &str) -> bool {
-    crate::menu::opt(key, matches!(key, DIALOGUE | LEARN))
-}
+pub const KEEP: &str = "DavidKeepMatches";
+/// Existing choices take precedence. All of it stays on this computer, so it starts enabled.
+pub fn enabled(key: &str) -> bool { crate::menu::opt(key, true) }
 const DEADLINE: Duration = Duration::from_secs(3);
 
 pub fn helper() -> Option<&'static std::path::Path> {
@@ -62,20 +60,54 @@ pub struct View {
     pub lords: i32,
     /// he has met you before (opponent.rs `memory`)
     pub known: bool,
+    /// the player his army is out for (0: nobody) and whether it storms the castle there already
+    pub target: i32,
+    pub storming: bool,
+    /// whom he helps right now, as an ally (0: nobody)
+    pub helps: i32,
+    /// whose men stand at his gate, not counting yours (0: nobody's)
+    pub guest: i32,
+    /// buildings on fire: his and yours
+    pub his_fires: i32,
+    pub your_fires: i32,
+    /// ticks of peace left between you, what he asks for five minutes of it (-1: he is past talking), and your gold
+    pub truce: i32,
+    pub price: i32,
+    pub gold: i32,
+    pub me: i32,
     pub tick: i32,
+}
+
+/// The player number of Lord David, as long as the computer plays him.
+pub fn seat(l: &crate::hud::Lords) -> Option<usize> { (1..=8).find(|&p| p != l.me as usize && l.human[p] == -1 && l.who[p] == NAME) }
+
+/// A line of his in a chat that several people read: it names the one he speaks to.
+pub fn to_one(l: &crate::hud::Lords, name: &str, line: &str) -> String {
+    if (1..=8).filter(|&p| l.in_game[p] && l.human[p] != -1).count() < 2 { line.to_owned() } else { format!("{name}: {line}") }
 }
 
 #[cfg(feature = "live")]
 pub fn view(m: &shc_sim::mem::Mem, david: i32, me: i32) -> View {
-    use shc_sim::{ai, ext, units};
-    let mut v = View { tick: m.i32(shc_sim::core::TICK_COUNTER), ..Default::default() };
+    use shc_sim::{ai, buildings as b, ext, game::player, units};
+    let mut v = View { tick: m.i32(shc_sim::core::TICK_COUNTER), me, ..Default::default() };
     let homes: [(i32, i32); 9] = std::array::from_fn(|p| if p > 0 { ext::raid_home(m, p as i32).unwrap_or_default() } else { (0, 0) });
     let (his, yours) = (homes[david as usize], homes[me as usize]);
     let gap = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
     v.distance = gap(his, yours);
     let friends = ai::allied(m, david, me);
     // a squad that watches over his far fields is not an army on the march
-    let marching = m.i32(shc_sim::game::player(david as u32) + 0x2ba4) != 0;
+    let r = player(david as u32);
+    let marching = m.i32(r + 0x2ba4) != 0;
+    // states 8 and 9: on the way home
+    if (1..8).contains(&m.i32(r + 0x2ba4)) { v.target = m.i32(r + 0x2bd8); }
+    v.storming = ai::scout::storming(m, david);
+    if friends && m.i32(r + 0x384c) == 2 { v.helps = m.i32(r + 0x38e4); }
+    (v.truce, v.price, v.gold) = (ai::scout::truce(m, david, me), ai::scout::price(m, david, me).unwrap_or(-1), m.i32(player(me as u32) + 0x50c));
+    for i in 1..b::SLOTS {
+        if b::state(m, i) != 2 || m.i16(b::rec(i) + 0x2be) == 0 { continue; }
+        if b::owner(m, i) == david { v.his_fires += 1 } else if b::owner(m, i) == me { v.your_fires += 1 }
+    }
+    let mut guests = [0; 9];
     for i in 1..m.i32(units::OBJ) {
         let u = units::u(i);
         if m.i16(u + 0x8c) != 2 || m.i16(u + 0x2a0) != 0 { continue; }
@@ -96,8 +128,10 @@ pub fn view(m: &shc_sim::mem::Mem, david: i32, me: i32) -> View {
             v.on_the_road += (marching && gap(at, his) > 45 && ai::scout::marches(m.i16(u + 0x42a))) as i32;
         } else {
             v.visitors += (visits(yours) && !ai::allied(m, owner, me)) as i32;
+            guests[owner as usize] += (visits(his) && !ai::allied(m, owner, david)) as i32;
         }
     }
+    v.guest = (1..9).max_by_key(|&q| guests[q]).filter(|&q| guests[q] >= 8).unwrap_or(0) as i32;
     if friends { (v.at_his_gate, v.at_your_gate) = (0, 0); }
     for n in [&mut v.shooters, &mut v.armoured, &mut v.riders] { *n = *n * 1000 / v.army.max(1); }
     const TORN_DOWN: u64 = 0x1887ebf30; // i32 per player: buildings he destroyed (the statistics after a match)
@@ -133,11 +167,22 @@ const OCCASIONS: &[Occasion] = &[
         &["David: Go on, Freund. But leave a watch on your walls."]),
     ("visitors", 180, &["David: You have guests, and they are not mine. Do survive.", "David: Somebody else at your gate? I was here first, Kleiner."],
         &["David: They are at your gate, Freund. Hold on!", "David: Man your walls, Freund. You are under attack."]),
+    // `{}`: the lord it is about
+    ("guests", 180, &["David: {} is at my gate. A busy day.", "David: Not now, Kleiner. {} wants to see my keep."],
+        &["David: {} attacks me, Freund. I could use your bows.", "David: {} is at my gate. Stand by me, Freund."]),
+    ("smoke", 240, &["David: Is that smoke over your roofs, Kleiner?", "David: A warm evening over there. Dig a well."], &["David: Your roofs are burning, Freund. Water, quickly!"]),
+    ("burning", 180, &["David: Fire! Buckets, all of you!", "David: My roofs! Somebody will pay for that."], &["David: My village is burning, Freund. Watch the road for me."]),
+    ("elsewhere", 150, &["David: Not you today, Kleiner. {} is first.", "David: My men are off to visit {}. Enjoy the quiet."], &[]),
     ("march", 150, &["David: My swords are on the road. Light your fires, Kleiner.", "David: I am coming to visit. Do not trouble yourself with supper.", "David: Hear that? Marching boots."],
-        &["David: I march. Strike with me, Freund.", "David: My men are on the road. Bring yours."]),
+        &["David: I march on {}. Strike with me, Freund.", "David: My men are on the road to {}. Bring yours."]),
+    ("coming", 120, &[], &["David: Hold on, Freund. My men are on the way to you."]),
+    ("turned", 200, &["David: I have counted your men. I come back with more.", "David: You filled your walls just in time, Kleiner."], &["David: Too many of them. We turn back, Freund."]),
+    ("peaceover", 60, &["David: Our five minutes are over, Kleiner. Man your walls."], &[]),
+    ("broken", 60, &["David: So much for your word, Kleiner.", "David: Soldiers on my land? Then the peace is over."], &[]),
     ("razed", 100, &["David: Your barns burn beautifully.", "David: One farm less to worry about, Kleiner.", "David: You really should guard your fields."], &[]),
     ("raided", 100, &["David: My fields! You will pay for every ear of wheat.", "David: Burning farms, Kleiner? I know that game better.", "David: Enjoy the bonfire. My riders are saddled."], &[]),
     ("atgate", 120, &["David: Knock, knock.", "David: A pleasant castle. I shall keep the curtains.", "David: Come down and greet your guests, Kleiner."], &[]),
+    ("storm", 150, &["David: Over the wall, men! Mind the carpets.", "David: Ladders up. Your keep looks lonely, Kleiner."], &["David: My men are going in. Now, Freund!"]),
     ("rushed", 120, &["David: At my gate already? Good. I was getting bored.", "David: You brought friends. So did I.", "David: Mind the step. It is a long way down."], &[]),
     ("beaten", 90, &["David: Is that all? Send the next ones.", "David: Your men fought well. Briefly.", "David: I shall send you the bill for the cleaning."], &[]),
     ("repelled", 120, &["David: This round is yours. I learn quickly.", "David: Good walls. I will bring more men next time.", "David: Noted, Kleiner. Noted."],
@@ -191,15 +236,17 @@ impl Event {
 
 // Both availability queries and replies run off the frame thread. Reap
 // a stalled helper even if the player already left the menu or match.
-fn run_helper(exe: &std::path::Path, args: &[&str], started: Instant) -> Option<String> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(exe).args(args).stdin(Stdio::null())
+pub(crate) fn run_helper(exe: &std::path::Path, args: &[&str], input: &str, started: Instant, deadline: Duration) -> Option<String> {
+    use std::{io::Write, process::{Command, Stdio}};
+    let mut child = Command::new(exe).args(args).stdin(Stdio::piped())
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    // a few kilobytes at most: they fit the pipe, whether the helper reads them or not
+    let _ = child.stdin.take()?.write_all(input.as_bytes());
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() && started.elapsed() <= DEADLINE => break,
+            Ok(Some(status)) if status.success() && started.elapsed() <= deadline => break,
             Ok(Some(_)) => return None,
-            Ok(None) if started.elapsed() < DEADLINE => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) if started.elapsed() < deadline => std::thread::sleep(Duration::from_millis(25)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -212,7 +259,7 @@ fn run_helper(exe: &std::path::Path, args: &[&str], started: Instant) -> Option<
 }
 
 fn compose(exe: &std::path::Path, tags: [&str; 4], started: Instant) -> Option<String> {
-    let line = run_helper(exe, &tags, started)?;
+    let line = run_helper(exe, &tags, "", started, DEADLINE)?;
     if !(6..=60).contains(&line.len()) ||
         !line.bytes().all(|c| c.is_ascii_alphabetic() || b" .,?!'".contains(&c)) { return None; }
     Some(format!("David: {line}"))
@@ -275,7 +322,7 @@ impl ModelCheck {
         }
         let (tx, rx) = mpsc::channel();
         if std::thread::Builder::new().name("david-availability".into()).spawn(move || {
-            let result = run_helper(exe, &["--availability"], now);
+            let result = run_helper(exe, &["--availability"], "", now, DEADLINE);
             let _ = tx.send((Availability::parse(result.as_deref()), Instant::now()));
         }).is_err() {
             self.result = Some((Availability::Failed, now));
@@ -291,6 +338,9 @@ struct Pending {
     started: Instant,
     rx: mpsc::Receiver<Option<String>>,
 }
+
+/// His army was on the road and is on its way home without having stormed anything.
+pub fn turned(old: &View, now: &View) -> bool { old.on_the_road >= 5 && old.target > 0 && !old.storming && now.target == 0 && now.lords == old.lords && now.truce == 0 }
 
 /// What he has noticed of the war, and when he last spoke about each occasion.
 #[derive(Default)]
@@ -308,7 +358,7 @@ struct War {
 
 impl War {
     /// Compare two looks at the map. Something that happened stays worth a line for ten seconds.
-    fn watch(&mut self, now: &View, clock: Instant) {
+    fn watch(&mut self, now: &View, clock: Instant, allied: bool) {
         let Some(old) = self.before.replace(*now) else { return };
         if now.tick < old.tick || now.tick > old.tick + 2000 { *self = War { before: Some(*now), ..Default::default() }; return; } // another game
         let mut seen = vec![];
@@ -321,7 +371,16 @@ impl War {
         let out = |v: &View| v.away >= 15 && v.away * 10 >= v.army * 6;
         on("away", out(now) && !out(&old));
         on("visitors", now.visitors >= 8 && old.visitors < 8);
-        on("march", now.on_the_road >= 5 && old.on_the_road < 5);
+        // an army that leaves, whom it is for, and how it ends
+        let out = |v: &View| v.on_the_road >= 5 && v.target > 0;
+        on(if allied || now.target == now.me { "march" } else { "elsewhere" }, out(now) && !out(&old) && !now.storming && now.at_your_gate < 5);
+        on("storm", now.storming && !old.storming && (allied || now.target == now.me));
+        on("turned", turned(&old, now) && (allied || old.target == now.me));
+        on("coming", now.helps == now.me && old.helps != now.me);
+        on("guests", now.guest > 0 && old.guest == 0);
+        on("burning", now.his_fires >= 3 && old.his_fires < 3);
+        on("smoke", now.your_fires >= 3 && old.your_fires < 3);
+        on(if old.truce <= 200 { "peaceover" } else { "broken" }, old.truce > 0 && now.truce == 0);
         on("atgate", now.at_your_gate >= 5 && old.at_your_gate < 5);
         on("rushed", now.at_his_gate >= 8 && old.at_his_gate < 8);
         on("wounded", now.his_health < old.his_health && now.his_health / 20 != old.his_health / 20);
@@ -380,9 +439,14 @@ pub(crate) struct Banter {
     war: War,
     pending: Option<Pending>,
     previous: Option<String>,
+    /// the occasion of his last remark, and the player it is about: `{}` in the line stands for his name
+    pub about: (&'static str, usize),
 }
 
 impl Banter {
+    /// He has just answered in the chat: his next remark can wait.
+    pub fn spoke(&mut self, now: Instant) { self.last = Some(now); }
+
     pub fn taunted(&mut self, now: Instant) {
         self.pending = None;
         self.taunt = Some(now);
@@ -411,7 +475,9 @@ impl Banter {
             }
         }
         let event = event?;
-        if let Some(path) = enabled.then(helper).flatten() {
+        self.about = (event.tag, hud.david.map_or(0, |v| if event.tag == "guests" { v.guest } else { v.target }) as usize);
+        // the helper knows no names
+        if let Some(path) = enabled.then(helper).flatten().filter(|_| !event.fallback.contains("{}")) {
             let tags = event.tags(hud);
             let (tx, rx) = mpsc::channel();
             if std::thread::Builder::new().name("david-dialogue".into()).spawn(move || {
@@ -456,7 +522,7 @@ impl Banter {
         let close_call = close && !self.close;
         self.close |= close;
         let elapsed = self.last.map_or(Duration::MAX, |t| now.duration_since(t));
-        if let (Some(view), 0) = (&hud.david, hud.game_paused) { self.war.watch(view, now); }
+        if let (Some(view), 0) = (&hud.david, hud.game_paused) { self.war.watch(view, now, allied); }
         if let Some(sent) = self.taunt {
             let age = now.duration_since(sent);
             if age < Duration::from_secs(3) { return None; } // let the player's line finish
@@ -540,7 +606,7 @@ fn he_speaks_about_what_happens_and_does_not_repeat_himself() {
     let quiet = View { army: 40, his_health: 100, your_health: 100, lords: 2, tick: 1000, ..Default::default() };
     let mut war = War::default();
     let mut look = |t: u64, v: View, allied: bool| {
-        war.watch(&View { tick: 1000 + t as i32 * 25, ..v }, at(t));
+        war.watch(&View { tick: 1000 + t as i32 * 25, me: 1, ..v }, at(t), allied);
         war.next(at(t), allied).map(|n| n.0)
     };
     assert_eq!(look(0, quiet, false), None);
@@ -555,8 +621,9 @@ fn he_speaks_about_what_happens_and_does_not_repeat_himself() {
     assert_eq!(look(90, View { at_his_gate: 3, his_health: 71, army: 12, ..quiet }, false), Some("beaten"));
     // his own march, arrival and defeat; an ally hears of it, but not of what he does to a farm
     let quiet = View { his_health: 71, army: 12, ..quiet };
-    assert_eq!(look(100, View { on_the_road: 20, ..quiet }, false), Some("march"));
-    assert_eq!(look(130, View { on_the_road: 20, at_your_gate: 20, ..quiet }, false), Some("atgate"));
+    assert_eq!(look(100, View { on_the_road: 20, target: 1, ..quiet }, false), Some("march"));
+    assert_eq!(look(130, View { on_the_road: 20, target: 1, at_your_gate: 20, ..quiet }, false), Some("atgate"));
+    assert_eq!(look(145, View { on_the_road: 20, target: 1, storming: true, at_your_gate: 20, ..quiet }, false), Some("storm"));
     assert_eq!(look(160, View { at_your_gate: 1, ..quiet }, true), Some("repelled"));
     assert_eq!(look(172, View { he_burnt: 5, ..quiet }, true), None);
     // nobody on your walls
@@ -566,13 +633,24 @@ fn he_speaks_about_what_happens_and_does_not_repeat_himself() {
     assert_eq!(look(300, View { away: 30, ..quiet }, false), Some("away"));
     assert_eq!(look(330, View { engines: 1, away: 30, ..quiet }, false), Some("engines"));
     assert_eq!(look(360, View { engines: 1, away: 30, visitors: 9, ..quiet }, true), Some("visitors"));
+    // he turns back before your walls; he leaves for somebody else; guests, fire, and a peace that runs out or is broken
+    let quiet = View { engines: 1, away: 30, visitors: 9, ..quiet };
+    assert_eq!(look(400, View { on_the_road: 20, target: 1, ..quiet }, false), Some("march"));
+    assert_eq!(look(440, quiet, false), Some("turned"));
+    assert_eq!(look(480, View { on_the_road: 9, target: 3, ..quiet }, false), Some("elsewhere"));
+    assert_eq!(look(520, View { on_the_road: 9, target: 3, guest: 3, ..quiet }, false), Some("guests"));
+    assert_eq!(look(560, View { on_the_road: 9, target: 3, guest: 3, his_fires: 4, ..quiet }, false), Some("burning"));
+    assert_eq!(look(600, View { truce: 100, ..quiet }, false), None);
+    assert_eq!(look(640, quiet, false), Some("peaceover"));
+    assert_eq!(look(680, View { truce: 9000, ..quiet }, false), None);
+    assert_eq!(look(720, quiet, false), Some("broken"));
     // a jump in time is another game, not a disaster
     assert_eq!(look(20_000, View { lords: 1, he_burnt: 99, ..quiet }, false), None);
     // three raids, three different answers
     let mut war = War::default();
     let mut said = vec![];
     for t in 0..4 {
-        war.watch(&View { tick: 1000 + t * 1500, you_burnt: t as i32 * 3, ..quiet }, at(t as u64 * 120));
+        war.watch(&View { tick: 1000 + t * 1500, you_burnt: t as i32 * 3, ..quiet }, at(t as u64 * 120), false);
         said.extend(war.next(at(t as u64 * 120), false).filter(|n| n.0 == "raided").map(|n| n.1));
     }
     said.sort_unstable();
@@ -581,12 +659,12 @@ fn he_speaks_about_what_happens_and_does_not_repeat_himself() {
     // his greeting depends on how close you live and whether he knows you
     for (distance, known, tag) in [(200, false, "hello"), (80, false, "neighbour"), (80, true, "again")] {
         let (mut war, v) = (War::default(), View { distance, known, tick: 240, ..quiet });
-        war.watch(&v, start);
-        war.watch(&View { tick: 260, ..v }, at(1));
+        war.watch(&v, start, false);
+        war.watch(&View { tick: 260, ..v }, at(1), false);
         assert_eq!(war.next(at(1), false).unwrap().0, tag);
     }
     for (tag, _, rival, ally) in OCCASIONS {
-        assert!(!rival.is_empty(), "{tag}");
+        assert!(!rival.is_empty() || !ally.is_empty(), "{tag}");
         for line in rival.iter().chain(ally.iter()) {
             assert!(line.starts_with("David: ") && line.len() <= 76 && !line.contains("  "), "{line}");
         }
@@ -657,7 +735,7 @@ fn availability_checks_expire_and_fail_closed() {
 fn bundled_dialogue() {
     let exe = std::env::var_os("DAVID_DIALOGUE_HELPER").map(std::path::PathBuf::from).unwrap_or_else(||
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/david-extras/Strong Hold.app/Contents/MacOS/david-dialogue"));
-    let result = run_helper(&exe, &["--availability"], Instant::now());
+    let result = run_helper(&exe, &["--availability"], "", Instant::now(), DEADLINE);
     assert_eq!(Availability::parse(result.as_deref()), Availability::Ready);
     let mut successes = 0;
     for (event, size, position) in [
