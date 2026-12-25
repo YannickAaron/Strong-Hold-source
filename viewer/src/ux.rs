@@ -23,7 +23,7 @@ pub struct Ux {
     turn: gestures::Turn,
     touch_scroll: bool, // inside a touch-surface scroll gesture (gestures::pans)
     pub help: bool, // the F1 sheet is shown
-    toast: Option<(String, Instant)>,
+    toast: Option<(String, Instant)>, // the notice and when it goes away
 }
 
 // Scripted runs (crate::scripted: SHC_SHOT / SHC_INPUT) render every frame, never pause themselves and quit without
@@ -42,8 +42,9 @@ impl Ux {
     }
     /// main.rs: ask for the next frame right away (else about_to_wait wakes it).
     pub fn continuous(&self) -> bool { self.interval().is_none() }
-    pub(crate) fn note(&mut self, s: impl Into<String>) { self.toast = Some((s.into(), Instant::now())); }
-    pub(crate) fn note_if_idle(&mut self, s: &str) { if self.toast.is_none() { self.note(s); } }
+    pub(crate) fn note(&mut self, s: impl Into<String>) { self.toast = Some((s.into(), Instant::now() + Duration::from_millis(2500))); }
+    /// A line somebody says to you: twice as long to read, and never over another notice.
+    pub(crate) fn say(&mut self, s: String) { if self.toast.is_none() { self.toast = Some((s, Instant::now() + Duration::from_secs(5))); } }
 
     /// Focus lost / back (`on`) while the live game is `playing` (None = no live game): Some(x) = set playing to x.
     /// Leaving pauses it (option `pause_bg`, default on; not under a menu or the quit sheet); coming back resumes it
@@ -473,7 +474,7 @@ fn hotkey_label(ui: &Ui, f: &str) -> String {
 /// main.rs, last thing before drawing: the F1 sheet and the current notice on top of everything.
 pub(crate) fn overlay(ux: &mut Ux, ui: Option<&mut Ui>, keys: &Keys, window: &Window, mut hud: Vec<HudTri>) -> Vec<HudTri> {
     let Some(ui) = ui else { return hud };
-    if ux.toast.as_ref().is_some_and(|t| t.1.elapsed() > Duration::from_millis(2500)) { ux.toast = None; }
+    if ux.toast.as_ref().is_some_and(|t| Instant::now() > t.1) { ux.toast = None; }
     #[cfg(target_os = "macos")]
     let recording = crate::input_log::active();
     #[cfg(not(target_os = "macos"))]

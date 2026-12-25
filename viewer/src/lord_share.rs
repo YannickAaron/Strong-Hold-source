@@ -61,9 +61,9 @@ fn import_for_version(file: &Path, root: &Path, replace: bool, app: &str) -> Res
         let mut lords = entries.iter().filter(|e| e.0 == "CustomLords" && &e.1 == n);
         let cfg = lords.clone().find(|e| ext(&e.2) == "lordjson").ok_or_else(|| bad(format!("{n}: no .lordjson")))?;
         let text = String::from_utf8(cfg.3.clone()).map_err(|_| bad(format!("{n}: the .lordjson is not text")))?;
-        custom_lords::lordjson(&text).ok_or_else(|| bad(format!("{n}: the .lordjson does not parse")))?;
         let need = custom_lords::min_app(&text);
         if crate::update::newer(&need, app) { return Err(bad(format!("{n} needs Strong Hold {need} (this is {app}): update the app first, Extras > Update"))); }
+        custom_lords::lordjson(&text).ok_or_else(|| bad(format!("{n}: the .lordjson does not parse")))?;
         for a in lords.by_ref().filter(|e| ext(&e.2) == "aivjson") {
             let t = String::from_utf8(a.3.clone()).ok().and_then(|t| custom_lords::aivjson(&t));
             if t.is_none_or(|b| shc_formats::aiv::parse(&b).is_err()) { return Err(bad(format!("{n}: castle {} does not parse", a.2.display()))); }
@@ -94,7 +94,7 @@ fn import_for_version(file: &Path, root: &Path, replace: bool, app: &str) -> Res
     Ok(names)
 }
 
-/// In a lord's CustomLords folder: the SHA-256 of the zip it came from (pack_zip.py skips dot files).
+/// In a lord's CustomLords folder: the SHA-256 of the zip it came from (`david pack` skips dot files).
 const SHA_FILE: &str = ".zip-sha256";
 
 fn ext(p: &Path) -> String { p.extension().map_or(String::new(), |e| e.to_string_lossy().to_ascii_lowercase()) }
@@ -415,25 +415,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Lord David's release zip (re/lindschied/pack_zip.py, uploaded to the release) imports whole, his sprite/ too.
+    /// Lord David's release zip (`david pack`, uploaded to the release) imports whole, his sprite/ too.
     #[test]
     fn lord_david_zip_imports() {
         let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../re/lindschied/Lord-David-von-Lindschied.zip");
         if !f.exists() { return; }
         let root = dir("david").join("profile");
-        assert!(matches!(import_for_version(&f, &root, false, "0.25.6"), Err(ImportErr::Bad(e)) if e.contains("needs Strong Hold 0.25.7")));
-        assert_eq!(import_for_version(&f, &root, false, "0.25.7"), Ok(vec!["Lord David von Lindschied".into()]));
+        assert!(matches!(import_for_version(&f, &root, false, "0.25.6"), Err(ImportErr::Bad(e)) if e.contains("needs Strong Hold 0.25.")));
+        assert_eq!(import_for_version(&f, &root, false, "9.0.0"), Ok(vec!["Lord David von Lindschied".into()]));
         let (l, m) = (root.join("CustomLords/Lord David von Lindschied"), root.join("CustomMedia/Lord David von Lindschied"));
         assert!(l.join("trailer.webm").exists() && l.join("face.png").exists() && l.join("sprite/sprites.tsv").exists());
         assert_eq!(std::fs::read_dir(&m).unwrap().count(), 66, "44 wav (30 lines + lobby add / kick + 12 reactions) + 20 webm + text.txt + react.txt");
         let c = custom_lords::load(&l).expect("loads");
-        assert_eq!(c.version, "2.2-fund");
-        assert_eq!(c.config[305], 3);
+        assert_eq!(c.version, "2.3");
+        assert_eq!(c.config[305], 4);
         assert_eq!(c.aivs.len(), 8);
         assert_eq!(checksum(&c), GOLDEN, "the zip must match the playtested config and castles");
     }
 
-    /// Compatibility gate: Lord David's committed files (re/lindschied, what pack_zip.py ships) still read as the
+    /// Compatibility gate: Lord David's committed files (re/lindschied, what `david pack` ships) still read as the
     /// same 377 fields and 8 castles (`checksum` = what a LAN peer compares). A parser or aic_fields.tsv change that
     /// alters an installed lord fails here; a deliberate change updates the constant and is a lord-format change
     /// (re/AI.md "Custom lord slots", free fields).
@@ -450,7 +450,7 @@ mod tests {
         assert_eq!((c.config[97], c.config[143] + c.config[152] + c.config[155] + c.config[160]), (60, 150));
         assert_eq!(checksum(&c), GOLDEN, "Lord David's config + castles changed: a lord-format change?");
     }
-    const GOLDEN: u64 = 5815602336817167489;
+    const GOLDEN: u64 = 13648371913228646195;
 
     #[test]
     #[ignore = "local playtest ZIPs; run with SHC_VERSION=0.25.7-local"]
@@ -500,6 +500,11 @@ mod tests {
                 match r { Err(ImportErr::Bad(e)) => assert!(e.contains(&format!("needs Strong Hold {need}")) && e.contains("this is 0.4.2") && e.contains("update the app"), "{need}: {e}"), r => panic!("{need}: {r:?}") }
             }
         }
+        // also when this app cannot even read him
+        let f = d.join("strange.zip");
+        std::fs::write(&f, zip(&[("CustomLords/X/X.lordjson", String::from_utf8(lj("0.5.0")).unwrap().replacen("\"min_app\"", "\"strategy\":9,\"min_app\"", 1).as_bytes())])).unwrap();
+        assert!(matches!(import_for_version(&f, &root, true, "0.4.2"), Err(ImportErr::Bad(e)) if e.contains("needs Strong Hold 0.5.0")));
+        assert!(matches!(import_for_version(&f, &root, true, "0.5.0"), Err(ImportErr::Bad(e)) if e.contains("does not parse")));
         let _ = std::fs::remove_dir_all(&d);
     }
 

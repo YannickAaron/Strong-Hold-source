@@ -3080,9 +3080,9 @@ mod tests {
         let checked = n.hashes_checked;
         let sums = shc_sim::mp::sync_check(l.mem()).unwrap();
         if custom && ticks >= 1600 && shc_sim::ai::strategy::revision(l.mem_ref(), 3) >= 2 {
-            let metrics = shc_sim::ai::strategy::metrics(l.mem_ref(), 3);
-            eprintln!("peer {me}: custom lord strategy {metrics:?}, {checked} checks");
-            assert!(metrics[5] > 0, "AI must actually have run");
+            let plan = shc_sim::ai::scout::plan(l.mem_ref(), 3);
+            eprintln!("peer {me}: custom lord plan {plan}, {checked} checks");
+            assert!(plan > 0, "AI must actually have run");
         }
         done.wait(); // neither peer drops its connection before both are through
         (me, l.tick(), checked, sums)
@@ -3227,7 +3227,7 @@ mod tests {
         while client.started.is_none() && t0.elapsed() < Duration::from_secs(10) { client.poll(); std::thread::sleep(Duration::from_millis(2)); }
         let (cl, cs, cd) = client.started.clone().expect("client got Start");
         let m = game(&lobby, 1, seed).expect("custom lord game");
-        if strategy { assert_eq!(shc_sim::ai::strategy::revision(&m, 3), 3); }
+        if strategy { assert_eq!(shc_sim::ai::strategy::revision(&m, 3), 4); }
         assert_eq!((m.i32(0x188571c34 + 3 * 4), m.i32(shc_sim::ai::F + (3 + 0x1d) * 0x5e4)), (3 + 0x1d, 9), "the AI is the custom lord, Frederick's config");
         assert_eq!(crate::custom_lords::in_game(3).map(|c| c.name), Some("Test Lord".into()));
         let done = Arc::new(std::sync::Barrier::new(2));

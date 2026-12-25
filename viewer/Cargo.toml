@@ -1,7 +1,8 @@
 [package]
 name = "shc-viewer"
-version = "0.25.11"
+version = "0.25.12"
 edition = "2021"
+default-run = "shc-viewer"
 publish = false # ours: about.toml skips it (no licence scan of target/)
 
 [dependencies]
@@ -27,6 +28,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # `--live save.sav` (runs the Rust sim). Default on; `--no-default-features` builds the viewer without ../sim.
 default = ["live"]
 live = ["dep:shc-sim", "dep:shc-audio"]
+# src/bin/david: Lord David's workshop (match runner, network trainer, castles, config); not part of the game
+david = []
 
 # ux.rs / macos.rs: the menu bar and the quit sheet. Same versions winit already pulls in: nothing new to download.
 [target.'cfg(target_os = "macos")'.dependencies]

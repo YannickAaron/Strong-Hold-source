@@ -153,6 +153,7 @@ mod sim {
         pub hill: Option<crate::koth::Hill>,      // King of the Hill (koth.rs); a replay's is its Player's
         pub mission: Option<crate::saves::Mission>, // the trail / campaign mission this game is (saves::Mission, next to its saves)
         pub(crate) learning: Option<crate::opponent::Session>,
+        david: Option<crate::lindschied::View>, // his view of the war, looked at once a second (`hud`)
         #[cfg(test)]
         pub autosave_next: Option<std::path::PathBuf>, // inject a due save without using the player's folder
     }
@@ -201,8 +202,15 @@ mod sim {
             let me = m.i32(ma::LOCAL).max(1);
             Self { radar_n, m, last: vec![[0; 21]; 320_800], tiles, t0: std::time::Instant::now(), sent: false, view: None, preview: vec![],
                 mouse: [-1, -1], centre: [400, 400, 30, 30], pos: None, flattened: false, ret: vec![0; shc_sim::hudstate::RET_LEN], sel: vec![], held: None,
-                troop: Default::default(), idx: vec![], ev: Default::default(), me, net: None, tap: Some(crate::game_replay::Tap::record()), editor: None, hill: None, mission: None, learning: None,
+                troop: Default::default(), idx: vec![], ev: Default::default(), me, net: None, tap: Some(crate::game_replay::Tap::record()), editor: None, hill: None, mission: None, learning: None, david: None,
                 #[cfg(test)] autosave_next: None }
+        }
+
+        /// Long test games are not recorded: the replay's bookkeeping took a third of their time.
+        #[cfg(test)]
+        pub fn unrecorded(&mut self) {
+            self.tap = None;
+            self.m.track_writes(false);
         }
 
         /// A new game in King of the Hill to `target` points (0 = conquest): its hill, fort and guards, koth.rs.
@@ -417,6 +425,10 @@ mod sim {
             // a LAN game's humans: their coats of arms (the who-owns line, the allies panel)
             if let Some(n) = &self.net { for (p, c) in &n.status().lock().unwrap().coa { if let Some(s) = h.lords.coa.get_mut(*p as usize) { *s = c.clone(); } } }
             if let Some(hill) = hill { h.hill = Some(crate::koth::board(hill, &self.m, self.me, &names)); }
+            let david = (1..=8usize).find(|&p| p as i32 != self.me && h.lords.in_game[p] && h.lords.human[p] == -1 && h.lords.who[p] == crate::lindschied::NAME);
+            let tick = self.m.i32(shc_sim::core::TICK_COUNTER);
+            if self.david.is_none_or(|v| !(v.tick..v.tick + 25).contains(&tick)) { self.david = david.map(|p| crate::lindschied::view(&self.m, p as i32, self.me)); }
+            h.david = self.david.filter(|_| david.is_some());
             h
         }
 

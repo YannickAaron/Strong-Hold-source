@@ -10,6 +10,7 @@ pub(crate) const V16_CHECKSUM: u64 = 17084045399404188445;
 pub(crate) const V17_CHECKSUM: u64 = 7665664517318106139;
 pub(crate) const V20_CHECKSUM: u64 = 14971416520348099156;
 pub(crate) const V21_CHECKSUM: u64 = 14912183795598955306;
+pub(crate) const V23_CHECKSUM: u64 = 2063844772567824223;
 
 pub const DIALOGUE: &str = "DavidLocalDialogue";
 pub const LEARN: &str = "DavidLocalLearning";
@@ -31,6 +32,122 @@ pub fn helper() -> Option<&'static std::path::Path> {
     }).as_deref()
 }
 
+/// What you can see on the map of the war between David and you: men, buildings, his lord and yours. No plans, no gold.
+/// Filled once a second on the simulation's thread (live.rs `hud`); it only feeds the lines below.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct View {
+    /// your soldiers, and in thousandths how many of them shoot, wear armour or ride
+    pub army: i32,
+    pub shooters: i32,
+    pub armoured: i32,
+    pub riders: i32,
+    /// your siege engines
+    pub engines: i32,
+    /// your men near his keep, his near yours, those of other lords near yours, his on the road towards somebody, and
+    /// yours far from home but not at his gate
+    pub at_his_gate: i32,
+    pub at_your_gate: i32,
+    pub visitors: i32,
+    pub on_the_road: i32,
+    pub away: i32,
+    /// tiles between his keep and yours
+    pub distance: i32,
+    /// buildings each of you has torn down so far (the game's own count)
+    pub you_burnt: i32,
+    pub he_burnt: i32,
+    /// health of the two lords in percent
+    pub his_health: i32,
+    pub your_health: i32,
+    /// lords still in the game
+    pub lords: i32,
+    /// he has met you before (opponent.rs `memory`)
+    pub known: bool,
+    pub tick: i32,
+}
+
+#[cfg(feature = "live")]
+pub fn view(m: &shc_sim::mem::Mem, david: i32, me: i32) -> View {
+    use shc_sim::{ai, ext, units};
+    let mut v = View { tick: m.i32(shc_sim::core::TICK_COUNTER), ..Default::default() };
+    let homes: [(i32, i32); 9] = std::array::from_fn(|p| if p > 0 { ext::raid_home(m, p as i32).unwrap_or_default() } else { (0, 0) });
+    let (his, yours) = (homes[david as usize], homes[me as usize]);
+    let gap = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+    v.distance = gap(his, yours);
+    let friends = ai::allied(m, david, me);
+    // a squad that watches over his far fields is not an army on the march
+    let marching = m.i32(shc_sim::game::player(david as u32) + 0x2ba4) != 0;
+    for i in 1..m.i32(units::OBJ) {
+        let u = units::u(i);
+        if m.i16(u + 0x8c) != 2 || m.i16(u + 0x2a0) != 0 { continue; }
+        let (owner, ty, at) = (m.i16(u + 0x96) as i32, m.i16(u + 0x8e), (m.i16(u + 0xc4) as i32, m.i16(u + 0xc6) as i32));
+        v.engines += (owner == me && matches!(ty, 39 | 40 | 58 | 59)) as i32;
+        if !matches!(ty, 22..=28 | 70..=76 | 78..=85) || !(1..=8).contains(&owner) { continue; }
+        // near somebody's keep, and not just at home in a castle next door
+        let visits = |keep: (i32, i32)| gap(at, keep) <= 40 && gap(at, keep) < gap(at, homes[owner as usize]);
+        if owner == me {
+            v.army += 1;
+            v.shooters += matches!(ty, 22 | 23 | 70 | 72 | 74 | 76 | 82) as i32;
+            v.armoured += matches!(ty, 25 | 27 | 75) as i32;
+            v.riders += matches!(ty, 28 | 74) as i32;
+            v.at_his_gate += visits(his) as i32;
+            v.away += (gap(at, yours) > 60 && !visits(his)) as i32;
+        } else if owner == david {
+            v.at_your_gate += visits(yours) as i32;
+            v.on_the_road += (marching && gap(at, his) > 45 && ai::scout::marches(m.i16(u + 0x42a))) as i32;
+        } else {
+            v.visitors += (visits(yours) && !ai::allied(m, owner, me)) as i32;
+        }
+    }
+    if friends { (v.at_his_gate, v.at_your_gate) = (0, 0); }
+    for n in [&mut v.shooters, &mut v.armoured, &mut v.riders] { *n = *n * 1000 / v.army.max(1); }
+    const TORN_DOWN: u64 = 0x1887ebf30; // i32 per player: buildings he destroyed (the statistics after a match)
+    (v.you_burnt, v.he_burnt) = (m.i32(TORN_DOWN + me as u64 * 4), m.i32(TORN_DOWN + david as u64 * 4));
+    let health = |p| match ai::build::lord_unit(m, p) { 0 => 0, u => (m.i32(units::u(u) + 0x3c8) as i64 * 100 / m.i32(units::u(u) + 0x3cc).max(1) as i64) as i32 };
+    (v.his_health, v.your_health) = (health(david), health(me));
+    v.lords = (1..=8).filter(|&p| ai::build::lord_unit(m, p) != 0).count() as i32;
+    v.known = ai::scout::habits(m, david) != Default::default();
+    v
+}
+
+/// His lines about the war, by occasion, the most urgent last: seconds until the same occasion may come up again, what he
+/// says to a rival and what he says to an ally. An empty list: he keeps it to himself.
+type Occasion = (&'static str, u64, &'static [&'static str], &'static [&'static str]);
+#[rustfmt::skip]
+const OCCASIONS: &[Occasion] = &[
+    ("hello", 100_000, &["David: Good morning, Kleiner. May the better castle win.", "David: Lindschied greets you. Build well, I like a challenge."],
+        &["David: Good to see your banner, Freund. Let us begin."]),
+    ("neighbour", 100_000, &["David: So close, Kleiner. I can smell your bread from here.", "David: We are neighbours. Keep your goats off my land."],
+        &["David: Neighbours and friends. We share the watch, Freund."]),
+    ("again", 100_000, &["David: You again, Kleiner. I remember how you fight.", "David: We have met before. I made a few notes."],
+        &["David: Side by side this time, Freund. Good."]),
+    ("archers", 400, &["David: Arrows against good steel? Bold.", "David: All bows and no shields. We shall see."], &[]),
+    ("steel", 400, &["David: So much armour. My crossbowmen are delighted.", "David: Expensive men. I will try not to dent them."], &[]),
+    ("riders", 400, &["David: Fine horses. A pity about the stairs.", "David: Knights against walls, Kleiner?"], &[]),
+    ("recruits", 600, &["David: Drums behind your walls. So you do mean to fight.", "David: Your first soldiers. Do they know which end to hold?"],
+        &["David: Soldiers at last. We will need them, Freund."]),
+    ("engines", 400, &["David: Siege engines? Somebody takes me seriously.", "David: You brought carpenters. My walls are flattered."],
+        &["David: Fine engines, Freund. Point them the right way."]),
+    ("unguarded", 240, &["David: I count hardly a soldier behind your walls. Tempting.", "David: No army, Kleiner? You make this too easy.", "David: An open door and nobody home. I may drop by."],
+        &["David: You need soldiers, Freund. I cannot be everywhere."]),
+    ("away", 300, &["David: Your army is out and your keep is alone. Careless.", "David: Busy elsewhere, Kleiner? I could look after your castle."],
+        &["David: Go on, Freund. But leave a watch on your walls."]),
+    ("visitors", 180, &["David: You have guests, and they are not mine. Do survive.", "David: Somebody else at your gate? I was here first, Kleiner."],
+        &["David: They are at your gate, Freund. Hold on!", "David: Man your walls, Freund. You are under attack."]),
+    ("march", 150, &["David: My swords are on the road. Light your fires, Kleiner.", "David: I am coming to visit. Do not trouble yourself with supper.", "David: Hear that? Marching boots."],
+        &["David: I march. Strike with me, Freund.", "David: My men are on the road. Bring yours."]),
+    ("razed", 100, &["David: Your barns burn beautifully.", "David: One farm less to worry about, Kleiner.", "David: You really should guard your fields."], &[]),
+    ("raided", 100, &["David: My fields! You will pay for every ear of wheat.", "David: Burning farms, Kleiner? I know that game better.", "David: Enjoy the bonfire. My riders are saddled."], &[]),
+    ("atgate", 120, &["David: Knock, knock.", "David: A pleasant castle. I shall keep the curtains.", "David: Come down and greet your guests, Kleiner."], &[]),
+    ("rushed", 120, &["David: At my gate already? Good. I was getting bored.", "David: You brought friends. So did I.", "David: Mind the step. It is a long way down."], &[]),
+    ("beaten", 90, &["David: Is that all? Send the next ones.", "David: Your men fought well. Briefly.", "David: I shall send you the bill for the cleaning."], &[]),
+    ("repelled", 120, &["David: This round is yours. I learn quickly.", "David: Good walls. I will bring more men next time.", "David: Noted, Kleiner. Noted."],
+        &["David: They held. I need more men, Freund."]),
+    ("struck", 90, &["David: That one hurt, did it not?", "David: Your lord looks pale, Kleiner."], &["David: Get your lord off the wall, Freund!"]),
+    ("wounded", 90, &["David: A scratch. Now it is my turn.", "David: You drew blood, Kleiner. That was a mistake."], &["David: That was close. Watch my back, Freund."]),
+    ("fallen", 60, &["David: One chair less at the table.", "David: Another lord gone. Who is next, I wonder?"], &["David: One rival less, Freund."]),
+    ("last", 0, &["David: Well fought, Kleiner. I shall remember this.", "David: So this is how it ends. Do not gloat, it is ugly."], &["David: It is up to you now, Freund. Avenge me."]),
+];
+
 struct Event {
     tag: &'static str,
     fallback: &'static str,
@@ -43,7 +160,7 @@ impl Event {
         let l = &hud.lords;
         let (me, d) = (l.me as usize, self.david);
         if !(1..=8).contains(&me) || hud.end.is_some() || !l.in_game[me] ||
-            !l.in_game[d] || l.human[d] != -1 || l.who[d] != NAME ||
+            l.in_game[d] == (self.tag == "last") || l.human[d] != -1 || l.who[d] != NAME ||
             (l.team[me] == l.team[d]) != self.ally { return false; }
         match self.tag {
             "breach" => !hud.keep_enclosed,
@@ -175,6 +292,81 @@ struct Pending {
     rx: mpsc::Receiver<Option<String>>,
 }
 
+/// What he has noticed of the war, and when he last spoke about each occasion.
+#[derive(Default)]
+struct War {
+    before: Option<View>,
+    /// most of your men seen at his gate, and most of his at yours, in the attack that is going on
+    siege: [i32; 2],
+    /// buildings torn down by you and by him when he last mentioned it, or when it last was quiet for half a minute
+    burnt: Option<(Instant, [i32; 2])>,
+    /// occasions he has spoken about: when, and which of its lines he used
+    spoken: Vec<(&'static str, Instant, usize)>,
+    waiting: Vec<(&'static str, Instant)>,
+    lines: usize,
+}
+
+impl War {
+    /// Compare two looks at the map. Something that happened stays worth a line for ten seconds.
+    fn watch(&mut self, now: &View, clock: Instant) {
+        let Some(old) = self.before.replace(*now) else { return };
+        if now.tick < old.tick || now.tick > old.tick + 2000 { *self = War { before: Some(*now), ..Default::default() }; return; } // another game
+        let mut seen = vec![];
+        let mut on = |tag, yes: bool| if yes { seen.push(tag) };
+        let first = old.tick < 250 && now.tick >= 250;
+        on(if now.known { "again" } else if now.distance < 110 { "neighbour" } else { "hello" }, first);
+        on("recruits", now.army >= 10 && old.army < 10);
+        on("engines", now.engines > 0 && old.engines == 0);
+        on("unguarded", now.tick > 3500 && now.army < 6 && now.tick / 750 != old.tick / 750);
+        let out = |v: &View| v.away >= 15 && v.away * 10 >= v.army * 6;
+        on("away", out(now) && !out(&old));
+        on("visitors", now.visitors >= 8 && old.visitors < 8);
+        on("march", now.on_the_road >= 5 && old.on_the_road < 5);
+        on("atgate", now.at_your_gate >= 5 && old.at_your_gate < 5);
+        on("rushed", now.at_his_gate >= 8 && old.at_his_gate < 8);
+        on("wounded", now.his_health < old.his_health && now.his_health / 20 != old.his_health / 20);
+        on("struck", now.your_health < old.your_health && now.your_health / 20 != old.your_health / 20);
+        on("fallen", now.lords < old.lords);
+        let grown = now.army >= 25 && old.army < 25 || now.army >= 60 && old.army < 60;
+        on("archers", grown && now.shooters > 700);
+        on("steel", grown && now.armoured > 600);
+        on("riders", grown && now.riders > 400);
+        // an attack is over when almost nobody of it is left at the gate; it was beaten if it had been a real one
+        let [yours, his] = &mut self.siege;
+        for (most, count, tag) in [(yours, now.at_his_gate, "beaten"), (his, now.at_your_gate, "repelled")] {
+            *most = (*most).max(count);
+            if *most >= 8 && count * 6 <= *most {
+                on(tag, true);
+                *most = 0;
+            } else if count == 0 { *most = 0; }
+        }
+        let count = [now.you_burnt, now.he_burnt];
+        let (since, base) = self.burnt.get_or_insert((clock, [old.you_burnt, old.he_burnt]));
+        for (k, tag) in ["raided", "razed"].into_iter().enumerate() {
+            if count[k] >= base[k] + 2 { on(tag, true); base[k] = count[k]; }
+        }
+        if clock.duration_since(*since) >= Duration::from_secs(30) { (*since, *base) = (clock, count); }
+        self.waiting.extend(seen.into_iter().map(|tag| (tag, clock)));
+    }
+
+    /// The next thing worth saying: the most urgent that is fresh and not worn out.
+    fn next(&mut self, clock: Instant, allied: bool) -> Option<(&'static str, &'static str)> {
+        self.waiting.retain(|w| clock.duration_since(w.1) <= Duration::from_secs(10));
+        let (tag, _, rival, ally) = OCCASIONS.iter().rev().find(|o| {
+            self.waiting.iter().any(|w| w.0 == o.0) && !(if allied { o.3 } else { o.2 }).is_empty()
+                && !self.spoken.iter().any(|s| s.0 == o.0 && clock.duration_since(s.1) < Duration::from_secs(o.1))
+        })?;
+        self.waiting.retain(|w| w.0 != *tag);
+        self.lines += 1;
+        let choices = if allied { ally } else { rival };
+        // one after the other, so that none comes back before the rest had their turn
+        let line = self.spoken.iter().find(|s| s.0 == *tag).map_or(self.lines, |s| s.2 + 1) % choices.len();
+        self.spoken.retain(|s| s.0 != *tag);
+        self.spoken.push((tag, clock, line));
+        Some((tag, choices[line]))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Banter {
     fort: Option<i32>,
@@ -185,6 +377,7 @@ pub(crate) struct Banter {
     enclosed: Option<bool>,
     army: Option<i32>,
     milestones: u8,
+    war: War,
     pending: Option<Pending>,
     previous: Option<String>,
 }
@@ -240,9 +433,15 @@ impl Banter {
         let l = &hud.lords;
         let me = l.me as usize;
         if !(1..=8).contains(&me) || hud.end.is_some() || !l.in_game[me] { return None; }
-        let david = (1..=8).find(|&p| p != me && l.in_game[p] && l.human[p] == -1 && l.who[p] == NAME)?;
+        let david = (1..=8).find(|&p| p != me && l.human[p] == -1 && l.who[p] == NAME)?;
         let allied = l.team[me] == l.team[david];
         let say = |tag, fallback| Some(Event { tag, fallback, david, ally: allied });
+        if !l.in_game[david] {
+            // his lord has fallen while others fight on
+            self.war.before.take()?;
+            self.war.waiting.push(("last", now));
+            return self.war.next(now, allied).and_then(|(tag, line)| say(tag, line));
+        }
         let walls = self.enclosed.replace(hud.keep_enclosed);
         let troops = l.merit[me][3];
         let previous = self.army.replace(troops);
@@ -257,17 +456,25 @@ impl Banter {
         let close_call = close && !self.close;
         self.close |= close;
         let elapsed = self.last.map_or(Duration::MAX, |t| now.duration_since(t));
+        if let (Some(view), 0) = (&hud.david, hud.game_paused) { self.war.watch(view, now); }
         if let Some(sent) = self.taunt {
             let age = now.duration_since(sent);
             if age < Duration::from_secs(3) { return None; } // let the player's line finish
             self.taunt = None;
             if age <= Duration::from_secs(10) && elapsed >= Duration::from_secs(8) {
+                let v = hud.david.unwrap_or(View { army: 50, ..Default::default() });
                 let choices = if allied {
                     ["David: Save it for the other side, Freund.", "David: We still share a banner."]
                 } else if fort == david as i32 {
                     ["David: Louder. The wind is strong up here.", "David: Come up and say that, Kleiner."]
                 } else if fort == l.me {
                     ["David: Enjoy the view while it lasts.", "David: Keep an eye on those stairs."]
+                } else if v.at_your_gate >= 8 {
+                    ["David: Speak up. My men at your gate cannot hear you.", "David: Shout from the window. We are right below."]
+                } else if v.at_his_gate >= 8 {
+                    ["David: Less talk, more climbing.", "David: Brave words from the wrong side of my wall."]
+                } else if v.army < 10 {
+                    ["David: Big words for so few spears.", "David: And who will do the fighting? You?"]
                 } else {
                     ["David: A fine speech. Now show me your army.", "David: Words are cheap, Kleiner."]
                 };
@@ -276,6 +483,11 @@ impl Banter {
                 self.last = Some(now);
                 return say("taunt", reply);
             }
+        }
+        if elapsed < Duration::from_secs(12) { return None; }
+        if let Some((tag, line)) = self.war.next(now, allied) {
+            self.last = Some(now);
+            return say(tag, line);
         }
         if elapsed < Duration::from_secs(15) { return None; }
         if close_call {
@@ -318,6 +530,66 @@ impl Banter {
         };
         self.last = Some(now);
         say(if fort == l.me { "player" } else { "david" }, line)
+    }
+}
+
+#[test]
+fn he_speaks_about_what_happens_and_does_not_repeat_himself() {
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    let quiet = View { army: 40, his_health: 100, your_health: 100, lords: 2, tick: 1000, ..Default::default() };
+    let mut war = War::default();
+    let mut look = |t: u64, v: View, allied: bool| {
+        war.watch(&View { tick: 1000 + t as i32 * 25, ..v }, at(t));
+        war.next(at(t), allied).map(|n| n.0)
+    };
+    assert_eq!(look(0, quiet, false), None);
+    assert_eq!(look(1, quiet, false), None);
+    // one hut is no raid; two farms are. Then your army at his gate, then almost nobody left of it
+    assert_eq!(look(12, View { you_burnt: 1, ..quiet }, false), None);
+    assert_eq!(look(20, View { you_burnt: 2, ..quiet }, false), Some("raided"));
+    assert_eq!(look(24, View { you_burnt: 6, ..quiet }, false), None, "he said that seconds ago");
+    let quiet = View { you_burnt: 6, ..quiet };
+    assert_eq!(look(40, View { at_his_gate: 30, ..quiet }, false), Some("rushed"));
+    assert_eq!(look(60, View { at_his_gate: 30, his_health: 71, ..quiet }, false), Some("wounded"));
+    assert_eq!(look(90, View { at_his_gate: 3, his_health: 71, army: 12, ..quiet }, false), Some("beaten"));
+    // his own march, arrival and defeat; an ally hears of it, but not of what he does to a farm
+    let quiet = View { his_health: 71, army: 12, ..quiet };
+    assert_eq!(look(100, View { on_the_road: 20, ..quiet }, false), Some("march"));
+    assert_eq!(look(130, View { on_the_road: 20, at_your_gate: 20, ..quiet }, false), Some("atgate"));
+    assert_eq!(look(160, View { at_your_gate: 1, ..quiet }, true), Some("repelled"));
+    assert_eq!(look(172, View { he_burnt: 5, ..quiet }, true), None);
+    // nobody on your walls
+    assert_eq!((190..270).filter_map(|t| look(t, View { army: 2, he_burnt: 5, ..quiet }, false)).collect::<Vec<_>>(), ["unguarded"]);
+    // an army far from home, engines, and others at your gate, which an ally sees too
+    let quiet = View { he_burnt: 5, army: 40, ..quiet };
+    assert_eq!(look(300, View { away: 30, ..quiet }, false), Some("away"));
+    assert_eq!(look(330, View { engines: 1, away: 30, ..quiet }, false), Some("engines"));
+    assert_eq!(look(360, View { engines: 1, away: 30, visitors: 9, ..quiet }, true), Some("visitors"));
+    // a jump in time is another game, not a disaster
+    assert_eq!(look(20_000, View { lords: 1, he_burnt: 99, ..quiet }, false), None);
+    // three raids, three different answers
+    let mut war = War::default();
+    let mut said = vec![];
+    for t in 0..4 {
+        war.watch(&View { tick: 1000 + t * 1500, you_burnt: t as i32 * 3, ..quiet }, at(t as u64 * 120));
+        said.extend(war.next(at(t as u64 * 120), false).filter(|n| n.0 == "raided").map(|n| n.1));
+    }
+    said.sort_unstable();
+    said.dedup();
+    assert_eq!(said.len(), 3);
+    // his greeting depends on how close you live and whether he knows you
+    for (distance, known, tag) in [(200, false, "hello"), (80, false, "neighbour"), (80, true, "again")] {
+        let (mut war, v) = (War::default(), View { distance, known, tick: 240, ..quiet });
+        war.watch(&v, start);
+        war.watch(&View { tick: 260, ..v }, at(1));
+        assert_eq!(war.next(at(1), false).unwrap().0, tag);
+    }
+    for (tag, _, rival, ally) in OCCASIONS {
+        assert!(!rival.is_empty(), "{tag}");
+        for line in rival.iter().chain(ally.iter()) {
+            assert!(line.starts_with("David: ") && line.len() <= 76 && !line.contains("  "), "{line}");
+        }
     }
 }
 
@@ -466,7 +738,20 @@ fn responds_to_play_and_respects_the_current_sides() {
     hud.lords.team[1] = 2;
     b.taunted(at(62));
     assert!(b.line(&hud, at(65)).unwrap().contains("share"));
+    // the reply to a taunt depends on where the armies stand
+    hud.lords.team[1] = 1;
+    hud.hill = None;
+    for (t, view, word) in [(100, View { army: 3, ..Default::default() }, "few spears"), (120, View { army: 40, at_his_gate: 20, ..Default::default() }, "wrong side"),
+        (140, View { army: 40, at_your_gate: 20, ..Default::default() }, "cannot hear"), (160, View { army: 40, ..Default::default() }, "Words are cheap")] {
+        hud.david = Some(view);
+        b.war = War::default();
+        b.taunted(at(t));
+        let line = b.line(&hud, at(t + 3)).unwrap();
+        assert!(line.contains(word), "{line}");
+    }
+    // his last words, once
     hud.lords.in_game[2] = false;
-    b.taunted(at(75));
-    assert_eq!(b.line(&hud, at(78)), None);
+    b.taunted(at(190));
+    assert!(b.line(&hud, at(193)).unwrap().contains("how it ends"));
+    assert_eq!(b.line(&hud, at(230)), None);
 }

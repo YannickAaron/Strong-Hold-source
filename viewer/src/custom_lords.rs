@@ -102,14 +102,14 @@ pub fn restore(m: &shc_sim::mem::Mem) {
         if kind != p as i32 + 0x1d { if in_game(p).is_some() { set_in_game(p, None) } continue; }
         let at = shc_sim::ai::F + kind as u64 * shc_sim::ai::CFG_STRIDE as u64;
         let saved_field = |k: usize| {
-            if matches!(m.i32(at + 305 * 4), 2 | 3) && shc_sim::ai::strategy::MEMORY.contains(&k) { 0 }
+            if matches!(m.i32(at + 305 * 4), 2..=4) && shc_sim::ai::strategy::MEMORY.contains(&k) { 0 }
             else { m.i32(at + k as u64 * 4) }
         };
         let same = |c: &Custom| c.config.iter().take(377).enumerate().filter(|&(k, &v)| k != 1 && k != 0x114 && saved_field(k) == v).count();
         if let Some(c) = all.iter().max_by_key(|c| same(c)).filter(|c| same(c) + 2 >= c.config.len().min(377)) {
             set_in_game(p, Some(c.clone()));
         } else if let Some(david) = all.iter().find(|c| c.name == crate::lindschied::NAME) {
-            // David 1.5 through 2.2 share the same eight castles and media.
+            // David 1.5 through 2.3 share the same eight castles and media.
             // Match the exact old checksum after undoing the two engine
             // substitutions. Leave the saved AI and LAN matching untouched.
             let mut saved = david.clone();
@@ -129,6 +129,7 @@ pub fn restore(m: &shc_sim::mem::Mem) {
                 (crate::lindschied::V21_CHECKSUM, 2) => "2.2-memory",
                 (crate::lindschied::V21_CHECKSUM, 3) => "2.2-fund",
                 (11255495967362998295, 3) => "2.2-screen-13",
+                (crate::lindschied::V23_CHECKSUM, 4) => "2.3",
                 _ => continue,
             }.into();
             set_in_game(p, Some(saved));
@@ -363,8 +364,10 @@ pub fn lordjson(text: &str) -> Option<Vec<i32>> {
     // and houses while his peasants wait for arms, in the free field 303
     cfg[MORE_HOUSES_FIELD] = lord.int("more_houses") as i32;
     cfg[CAMPAIGN_FIELD] = lord.int("adaptive_campaign") as i32;
-    let revision = lord.int("strategy_revision");
-    if revision != 0 && (cfg[CAMPAIGN_FIELD] != 4 || !(1..=3).contains(&revision)) { return None; }
+    // Apps before 0.25.12 call a file with a revision they do not know damaged before they look at its `min_app`. Newer
+    // revisions are in `strategy`, next to a `strategy_revision` 3 for them, and they say which app he needs.
+    let revision = Some(lord.int("strategy")).filter(|&v| v != 0).unwrap_or(lord.int("strategy_revision"));
+    if revision != 0 && (cfg[CAMPAIGN_FIELD] != 4 || !(1..=4).contains(&revision)) { return None; }
     cfg[305] = revision as i32;
     Some(cfg)
 }

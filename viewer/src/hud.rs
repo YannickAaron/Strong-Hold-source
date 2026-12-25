@@ -113,6 +113,7 @@ pub struct HudState {
     pub hill: Option<crate::koth::Board>, // --live: King of the Hill (koth.rs); None = conquest
     pub action_points: i32,          // +1280 action_point_count: camera spots (ally pings, events) the HUD button jumps to
     pub keep_enclosed: bool,         // +2596 keep_enclosed: the local keep is walled in (FUN_1800ce6b0), MainHUD's keep icon
+    pub david: Option<crate::lindschied::View>, // --live: what you can see of your war with Lord David, for his lines
 }
 
 /// The lords' part of PlayStateReturnData (+2612.., written in skirmish / multiplayer; C# CopyPlayStateStruct moves the
@@ -253,7 +254,7 @@ impl HudState {
             trade_sell_fixed: std::array::from_fn(|k| s(1372 + k * 2)),
             autotrade: [std::array::from_fn(|k| s2(2356 + k * 2)), std::array::from_fn(|k| s2(2304 + k * 2))],
             autotrade_on: std::array::from_fn(|k| u(2408 + k)),
-            extreme: (u(2809), s2(2810)), action_points: i(1280), keep_enclosed: u(2596) != 0,
+            extreme: (u(2809), s2(2810)), action_points: i(1280), keep_enclosed: u(2596) != 0, david: None,
             cg_total: std::array::from_fn(|k| s2(2446 + 2 * k)),
             cg: std::array::from_fn(|g| std::array::from_fn(|j| (u(2466 + 4 * g + j), s2(2506 + 2 * (4 * g + j))))),
             lords: {

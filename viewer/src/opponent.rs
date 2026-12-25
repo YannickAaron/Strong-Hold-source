@@ -247,10 +247,74 @@ impl Profile {
     }
 }
 
+/// How you play, as David remembers it from one match to the next: averages in which the last match counts a third.
+/// Kept beside the learned weights in the player's folder, never sent anywhere.
+#[derive(Clone, Copy, Pod, Zeroable, Default, PartialEq, Debug)]
+#[repr(C)]
+pub struct Memory {
+    games: i32,
+    /// tick and strength of your first attack on his castle (0: you never came)
+    first: i32,
+    force: i32,
+    /// armoured share of your army, in thousandths
+    armour: i32,
+    /// most farms and workshops he lost to your raiders within a few minutes
+    raids: i32,
+    /// how much stronger than the first guess his attack on you had to be, in percent
+    care: i32,
+}
+
+impl Memory {
+    fn valid(&self) -> bool {
+        (0..=1_000_000).contains(&self.games)
+            && (0..=10_000_000).contains(&self.first)
+            && (0..=100_000).contains(&self.force)
+            && (0..=1000).contains(&self.armour)
+            && (0..=100).contains(&self.raids)
+            && (0..=240).contains(&self.care)
+    }
+
+    /// Fold one finished match in. A match in which you never attacked tells nothing about when you do.
+    fn add(&mut self, seen: &Memory) {
+        let new = self.games == 0;
+        let mix = |old: &mut i32, now: i32| *old = if new { now } else { *old + (now - *old) / 3 };
+        if seen.first > 0 {
+            let first = self.first == 0;
+            for (old, now) in [(&mut self.first, seen.first), (&mut self.force, seen.force)] {
+                *old = if first { now } else { *old + (now - *old) / 3 };
+            }
+        }
+        mix(&mut self.armour, seen.armour);
+        mix(&mut self.raids, seen.raids);
+        mix(&mut self.care, seen.care);
+        self.games = self.games.saturating_add(1).min(1_000_000);
+    }
+
+    /// Every 400 ticks: what this match shows.
+    fn watch(&mut self, m: &Mem, david: i32, contact: bool, tick: i32) {
+        let look = ai::scout::look(m, david);
+        let you = look[1];
+        if contact && self.first == 0 {
+            self.first = tick;
+        }
+        // the first wave, not the whole war
+        if self.first > 0 && tick - self.first <= 2400 {
+            self.force = self.force.max(you.near);
+        }
+        if you.all > 0 {
+            self.armour += (you.armour * 1000 / you.all - self.armour) / 8;
+        }
+        self.raids = self.raids.max(ai::scout::losses(m, david));
+        self.care = ai::scout::care(m, david, 1);
+    }
+}
+
 #[derive(Clone, Copy, Pod, Zeroable, Default)]
 #[repr(C)]
 pub struct Learner {
     history: History,
+    /// this match so far
+    seen: Memory,
     pub profile: Profile,
     last_tick: i32,
     saved_reviews: u32,
@@ -321,6 +385,20 @@ fn decode<T: Pod>(s: &str) -> Option<T> {
 
 fn profile_path() -> PathBuf {
     crate::skirmish::profile_dir().join("DavidLearning-v1.txt")
+}
+fn memory_path() -> PathBuf {
+    crate::skirmish::profile_dir().join("DavidMemory-v1.txt")
+}
+/// What he remembers of you. A missing, foreign or damaged file means a stranger.
+pub fn memory() -> Memory {
+    if !fs::metadata(memory_path()).is_ok_and(|f| f.is_file() && f.len() <= 1024) {
+        return Memory::default();
+    }
+    fs::read_to_string(memory_path())
+        .ok()
+        .and_then(|s| decode::<Memory>(&s))
+        .filter(Memory::valid)
+        .unwrap_or_default()
 }
 pub fn export_dir() -> PathBuf {
     crate::skirmish::profile_dir().join("DavidPredictions")
@@ -418,6 +496,11 @@ impl Session {
         let brain = if new_game {
             let david = (2..=8).find(|&p| eligible(p))?;
             let profile = profile();
+            let known = memory();
+            if known.games > 0 {
+                let habits = ai::scout::Habits { first: known.first, force: known.force, armour: known.armour, raids: known.raids };
+                ai::scout::remember(m, david, habits, known.care / 2);
+            }
             Learner {
                 david,
                 profile,
@@ -429,6 +512,7 @@ impl Session {
             let h = b.history;
             if !eligible(b.david)
                 || !b.profile.valid()
+                || !b.seen.valid()
                 || !(0..=1).contains(&b.watch)
                 || !(0..=m.i32(shc_sim::core::TICK_COUNTER)).contains(&b.last_tick)
                 || h.samples > 6_000_000
@@ -474,6 +558,9 @@ impl Session {
         {
             next.games = next.games.saturating_add(1);
             crate::paths::write_atomic(&profile_path(), encode(next))?;
+            let mut known = memory();
+            known.add(&self.brain.seen);
+            crate::paths::write_atomic(&memory_path(), encode(&known))?;
         }
         if self.sharing && crate::lindschied::enabled(crate::lindschied::EXPORT) {
             export(&self.rows)?;
@@ -508,6 +595,9 @@ impl Session {
         }
         self.sharing &= crate::lindschied::enabled(crate::lindschied::EXPORT);
         if let Some((x, contact, prob)) = self.brain.observe(m, p, 1, tick, true) {
+            if ai::strategy::revision(m, p) == 4 {
+                self.brain.seen.watch(m, p, contact, tick);
+            }
             if self.sharing {
                 if self.rows.len() == MAX_ROWS {
                     self.rows.pop_front();
@@ -552,6 +642,21 @@ mod tests {
     }
 
     #[test]
+    fn memory_averages_matches_and_survives_damage() {
+        let mut known = Memory::default();
+        known.add(&Memory { first: 9000, force: 300, armour: 600, raids: 6, care: 80, ..Default::default() });
+        assert_eq!(known, Memory { games: 1, first: 9000, force: 300, armour: 600, raids: 6, care: 80 });
+        // a quiet match does not make him forget when you come, but it does fade the rest
+        known.add(&Memory::default());
+        assert_eq!(known, Memory { games: 2, first: 9000, force: 300, armour: 400, raids: 4, care: 54 });
+        known.add(&Memory { first: 6000, force: 600, armour: 400, raids: 4, care: 54, ..Default::default() });
+        assert_eq!((known.first, known.force), (8000, 400));
+        assert_eq!(decode::<Memory>(&encode(&known)), Some(known));
+        assert!(!Memory { care: 900, ..known }.valid() && !Memory { first: -1, ..known }.valid());
+        assert!(decode::<Memory>(&encode(&known).replace(':', ";")).is_none());
+    }
+
+    #[test]
     fn profile_carries_forward_once_and_export_is_optional() {
         let dir = std::env::temp_dir().join(format!("david-forecast-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -579,6 +684,7 @@ mod tests {
         session.brain = branch;
         session.finish().unwrap();
         assert_eq!(profile().games, 1);
+        assert_eq!(memory().games, 1, "one match, whatever is reloaded");
         assert_ne!(profile(), branch.profile);
         export(&session.rows).unwrap();
         let path = fs::read_dir(export_dir()).unwrap().next().unwrap().unwrap().path();

@@ -1334,7 +1334,7 @@ impl App {
                 if self.rp.is_none() && self.menu.is_none() && !lan::in_game() {
                     if let Some(line) = p.banter.message(&p.huds[0], Instant::now(),
                         menu::opt("MuteInsults", false), lindschied::enabled(lindschied::DIALOGUE)) {
-                        self.ux.note_if_idle(&line);
+                        self.ux.say(line);
                     }
                 }
                 applied = true;
