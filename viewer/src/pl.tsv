@@ -64,9 +64,14 @@ LLM unavailable · Using written replies	Model niedostępny · Gotowe odpowiedzi
 Couldn’t check Apple Intelligence	Nie udało się sprawdzić Apple Intelligence
 Using written replies	Gotowe odpowiedzi
 Learn my attacks locally (neural network)	Ucz się, jak atakuję (lokalna sieć neuronowa)
-Save predictions & weights for manual sharing	Zapisuj prognozy i wagi modelu do udostępnienia
-{} games · {} forecasts checked	Rozgrywki: {} · Sprawdzone prognozy: {}
-Open local files	Otwórz pliki lokalne
+Keep my last 50 matches with him for training	Zachowuj 50 ostatnich gier z nim do treningu
+Games learned from: {} · kept: {}	Gry użyte do nauki: {} · zachowane: {}
+Share last match	Udostępnij ostatnią grę
+No match against David kept yet. Play one of at least two minutes.	Nie zachowano jeszcze żadnej gry z Davidem. Rozegraj grę trwającą co najmniej dwie minuty.
+Press Enter to write to him	Naciśnij Enter, aby do niego napisać
+David is thinking…	David się zastanawia…
+David does not answer you for a while. An apology would help.	David przez jakiś czas nie będzie odpowiadać. Przeprosiny mogą pomóc.
+_ Write to David. Enter sends, Esc closes.	_ Napisz do Davida. Enter wysyła, Esc zamyka.
 Previous	Poprzednia
 Next	Następna
 Maps	Mapy
@@ -203,6 +208,7 @@ The game is full.	Brak wolnych miejsc.
 The game is running: watch it instead.	Gra już trwa. Możesz dołączyć jako widz.
 The saved game has no free player: watch it instead.	W zapisanej grze nie ma wolnych miejsc. Możesz dołączyć jako widz.
 No such player is missing in that game.	Twoje miejsce w tej grze nie jest już dostępne.
+All in one team have nobody to fight: add another lord first.	Wszyscy są w jednej drużynie i nie mają z kim walczyć. Najpierw dodaj kolejnego władcę.
 No pauses left (3 per game).	Wykorzystano wszystkie 3 pauzy w tej grze.
 Connection: good	Dobre połączenie
 Connection: fair	Przeciętne połączenie

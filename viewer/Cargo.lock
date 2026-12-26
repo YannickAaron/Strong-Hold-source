@@ -2010,7 +2010,7 @@ dependencies = [
 
 [[package]]
 name = "shc-viewer"
-version = "0.25.15"
+version = "0.25.16"
 dependencies = [
  "block2",
  "bytemuck",
