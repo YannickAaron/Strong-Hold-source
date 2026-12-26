@@ -69,11 +69,24 @@ fn hill_campaign() {
     assert!(taken, "fixture did not establish a player tower");
 }
 
-/// The probes read game state only: the draw pass gets a 2-tile view instead of the whole map (it dominated their
-/// time). PROBE_FULL_VIEW=1 keeps the whole map (to check a result does not depend on it).
+/// The probes read game state only: the draw pass gets no row of the map to draw (it dominated their time).
+/// PROBE_FULL_VIEW=1 keeps the whole map (to check a result does not depend on it).
 fn headless(l: &mut crate::live::Live) {
-    if std::env::var_os("PROBE_FULL_VIEW").is_none() { l.view = Some([0, 2, 0, 2]); }
+    if std::env::var_os("PROBE_FULL_VIEW").is_none() { l.view = Some([0, 0, 0, -1]); }
     l.unrecorded();
+}
+
+/// PROBE_DUMP=5000,15000:FOLDER/NAME: the whole state of any of these matches at those ticks, as FOLDER/NAME-5000.mem for the
+/// speed and exactness test (sim/src/bin/bench.rs).
+pub(crate) fn dump(m: &Mem) {
+    static AT: std::sync::OnceLock<Option<(Vec<i32>, String)>> = std::sync::OnceLock::new();
+    let Some((ticks, to)) = AT.get_or_init(|| {
+        let v = std::env::var("PROBE_DUMP").ok()?;
+        let (ticks, to) = v.split_once(':').expect("PROBE_DUMP=TICKS:FOLDER/NAME");
+        Some((ticks.split(',').map(|t| t.parse().unwrap()).collect(), to.to_owned()))
+    }) else { return };
+    let t = m.i32(shc_sim::core::TICK_COUNTER);
+    if ticks.contains(&t) { std::fs::write(format!("{to}-{t}.mem"), m.dump()).unwrap(); }
 }
 
 /// Player p's David 2.3 becomes 2.2 (Fund) again, for the tests of what only the older one does.
@@ -540,9 +553,12 @@ fn david_lessons() {
     };
     let mut base = match &kept { Some(path) => crate::game_replay::open(path).expect("a kept match").0, None => crate::live::Live::from_mem(m) };
     if kept.is_none() { headless(&mut base); }
+    let mut begun = 0;
     let (p, q) = if kept.is_some() {
+        custom_lords::restore(base.mem_ref());
+        // a recording starts before the lords have walked in
+        while people(base.mem_ref()).is_empty() && begun < 900 { base.step(); begun += 1; }
         let m = base.mem_ref();
-        custom_lords::restore(m);
         let p = (1..=8).find(|&p| custom_lords::in_game(p).is_some_and(|c| c.name == NAME)).expect("David is in it") as i32;
         // of several people the one next door
         let keep = |q| shc_sim::ext::raid_home(m, q).unwrap_or((9999, 9999));
@@ -557,7 +573,7 @@ fn david_lessons() {
     if let Some(path) = &kept { let ticks = crate::game_replay::Info::read(path).unwrap().ticks; stops = (1..=8).map(|k| ticks * k / 9).filter(|&t| t >= 900).collect(); }
     let mut you = human.then(|| Sparring::new(roll(0, 5) as usize, roll(40, 320)));
     if let Some(you) = &mut you { you.peaceful = true; }
-    for t in 1..=*stops.last().unwrap() {
+    for t in begun + 1..=*stops.last().expect("a match of more than two minutes") {
         base.step();
         if let Some(you) = &mut you { if t >= 600 { you.step(base.mem(), t); } }
         if t == 300 && kept.is_none() { for p in [p, q].into_iter().take(1 + himself as usize) { own(base.mem(), p, 351, 10_000_000); } } // no attack of his own
@@ -1997,7 +2013,7 @@ fn he_leaves_the_line_of_fire() {
 }
 
 /// The people in a match: whoever has a lord and is no computer lord.
-fn people(m: &Mem) -> Vec<i32> { (1..=8).filter(|&q| ai::build::lord_unit(m, q) != 0 && m.i32(shc_sim::game::player(q as u32) + ai::P_LORD) == 0).collect() }
+pub(crate) fn people(m: &Mem) -> Vec<i32> { (1..=8).filter(|&q| ai::build::lord_unit(m, q) != 0 && m.i32(shc_sim::game::player(q as u32) + ai::P_LORD) == 0).collect() }
 
 /// Read a kept match (PROBE_REPLAY, matches.rs) the way a trainer would. A STUDY line for each of the people in it: what he
 /// had when, his first soldiers and his first visit, what he tore down and lost, how David marched and how it ended.
@@ -2599,6 +2615,57 @@ fn lindschied_duel() {
     eprintln!("PEAK people/gold/food/home/siege={peaks:?}");
     println!("DUEL {} slot={pd} {result} tick={} low={low:?} attacks={attacks:?}", crate::skirmish::LORDS.get(foe).unwrap_or(&"Rival"), l.tick());
     custom_lords::set_in_game(pd as usize, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The David of this code against the one of another commit (`david versus`), each with his own config and castles
+/// (PROBE_RIVAL: the other one's folder). Who has what after every minute, his attacks as lessons, and in the end who won.
+#[cfg(feature = "rival")]
+#[test]
+#[ignore = "see viewer/src/bin/david/versus.rs"]
+fn david_versus() {
+    use shc_sim::{game::player, units};
+    let arg = |key: &str, default| std::env::var(key).ok().map_or(default, |v| v.parse::<i32>().unwrap());
+    let dir = folder("versus", &[1, 2, 3, 4, 5, 6, 7, 8]);
+    let (his, rival, from) = (dir.join("CustomLords").join(NAME), dir.join("CustomLords/Rival"), PathBuf::from(std::env::var_os("PROBE_RIVAL").expect("PROBE_RIVAL")));
+    std::fs::create_dir_all(&rival).unwrap();
+    for f in ["avatar.png", "face.png"] { std::fs::copy(his.join(f), rival.join(f)).unwrap(); }
+    for f in std::fs::read_dir(from.join("castles")).unwrap().flatten() { std::fs::copy(f.path(), rival.join(f.file_name())).unwrap(); }
+    std::fs::copy(from.join(format!("{NAME}.lordjson")), rival.join("Rival.lordjson")).unwrap();
+    crate::skirmish::set_test_profile(dir.clone());
+    custom_lords::rescan();
+    let lord = |name: &str| BASE + custom_lords::names().iter().position(|n| n == name).unwrap();
+    let (new, old) = if arg("PROBE_SWAP", 0) != 0 { (2, 1) } else { (1, 2) };
+    let map = crate::skirmish::maps_dir().join(std::env::var("PROBE_MAP").unwrap_or("Edessa.map".into()));
+    let mut ais = vec![(lord(NAME), new), (lord("Rival"), old)];
+    ais.sort_by_key(|a| a.1);
+    let lobby = crate::skirmish::Lobby { ais, keeps: Some([0, 1, -10, -10, -10, -10, -10, -10]), seed: arg("PROBE_SEED", 1), goods: 1, outposts: false, ..crate::skirmish::Lobby::new(map.clone()) };
+    let mut setup = crate::skirmish::setup_at(&lobby, 1);
+    setup.humans.clear();
+    let mut m = Mem::default();
+    shc_sim::terrain::init_static(&mut m);
+    shc_sim::setup::new_skirmish(&mut m, &setup, &std::fs::read(map).unwrap(), 1, Some(lobby.seed));
+    shc_sim::RIVALS.store(1 << old, std::sync::atomic::Ordering::Relaxed);
+    let mut l = crate::live::Live::from_mem(m);
+    headless(&mut l);
+    let (limit, mut result, mut end, mut lessons, mut war) = (arg("PROBE_TICKS", 33_600), "open", 0, Lessons::default(), 0);
+    for t in 1..=limit {
+        l.step();
+        end = t;
+        if t < 600 { continue; }
+        lessons.tick(l.mem(), new, t, war);
+        let m = l.mem_ref();
+        war = m.i32(player(new as u32) + 0x2ba4);
+        let lords = [new, old].map(|p| ai::build::lord_unit(m, p));
+        if t % 2400 == 0 {
+            let side = |p: i32, lord: i32| format!("{} {} {} {}", m.i32(player(p as u32) + 0x2180), m.i32(player(p as u32) + 0x50c), ai::scout::look(m, p)[p as usize].all,
+                if lord == 0 { 0 } else { m.i32(units::u(lord) + 0x3c8) as i64 * 100 / m.i32(units::u(lord) + 0x3cc).max(1) as i64 });
+            println!("AT {} {} {}", t / 2400, side(new, lords[0]), side(old, lords[1]));
+        }
+        if lords.contains(&0) { result = match lords { [0, 0] => "open", [0, _] => "old", _ => "new" }; break; }
+    }
+    println!("VERSUS {result} tick={end}");
+    for p in [new, old] { custom_lords::set_in_game(p as usize, None); }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

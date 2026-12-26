@@ -1745,6 +1745,24 @@ mod tests {
         let t0 = l.tick();
         for _ in 0..50 { l.step(); }
         assert_eq!(l.tick() - t0, 50);
+        if crate::cache_dir().join("sprites.tsv").is_file() {
+            let mut app = crate::App::with_assets();
+            app.start_live(l, crate::Session { trail: Some((21, 0, 1)), ..Default::default() });
+            assert!(app.can_restart());
+            app.menu = Some(Menu::pause(true));
+            app.restart_mission();
+            let deadline = Instant::now() + std::time::Duration::from_secs(10);
+            while app.loading.in_progress() {
+                assert!(Instant::now() < deadline, "solo co-op restart stalled");
+                app.loading_tick();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert!(app.menu.is_none());
+            assert_eq!(app.trail, Some((21, 0, 1, false)));
+            let worker = app.play.as_ref().unwrap().live.as_ref().unwrap();
+            assert!(worker.lan.is_none() && worker.tick == t0);
+            assert_eq!(coop_ui().ally, Some(6));
+        }
         record_win(21, 0, 0, 0, 0);
         assert_eq!(coop_progress(21, Some("AI Sultan")).times[0], 0);
         // Back resets the lobby; hosting opens the chat line

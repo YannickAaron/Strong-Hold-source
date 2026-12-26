@@ -345,10 +345,10 @@ pub struct Menu {
     pub error: Option<String>,
     in_game: bool,             // opened from a running game (Escape): Back / Load return to the pause menu
     progress: skirmish::Progress, // campaign screens: unlocked / won missions
-    can_restart: bool,         // pause menu: the game came from the lobby (Restart Mission replays it)
+    pub(super) can_restart: bool, // pause menu: in LAN co-op this can change while a partner reconnects
     add_ai: bool,              // Lobby: the Add-AI face grid is open
     teams_open: bool,          // Lobby: the round-table Teams popup is open
-    team_pick: Option<usize>,  // Teams: the picked-up member (0 = you, 1.. = AI k - 1)
+    team_pick: Option<usize>,  // Teams: the picked-up member (as `teams`)
     keep_pick: Option<usize>,  // the radar: the picked-up start position (click another / drop on it to swap)
     brief: Option<String>,     // Lobby: the selected map's own briefing (user maps)
     help: Vec<(u8, String)>,   // Briefing Help tab: the mission's help page as (0 title / 1 heading / 2 text) blocks
@@ -566,12 +566,18 @@ impl Menu {
     pub fn is_credits(&self) -> bool { matches!(self.screen, Screen::Credits(_)) }
 
     /// Right click (MouseRightButtonUp): a Free Build option steps back.
-    /// The left button let go: a start position dragged onto another on the radar swaps them (`Act::Keep`).
+    /// The left button let go: a start position dragged onto another on the radar swaps them (`Act::Keep`), a face at
+    /// the round table dragged onto another joins its team, onto the centre button leaves it.
     pub fn release(&mut self, c: [f32; 2]) -> Option<Go> {
         if self.finish_map_drag(c) { return None; }
-        let a = self.keep_pick?;
         let &(_, hit) = self.hits.iter().rev().find(|(p, _)| c[0] >= p[0] && c[0] < p[2] && c[1] >= p[1] && c[1] < p[3])?;
-        if matches!(hit, Act::Keep(k) if k != a) { self.click(c) } else { None }
+        let drop = match hit {
+            Act::Keep(k) => self.keep_pick.is_some_and(|a| a != k),
+            Act::TeamFace(m) => self.team_pick.is_some_and(|a| a != m),
+            Act::TeamCancel => self.team_pick.is_some(),
+            _ => false,
+        };
+        if drop { self.click(c) } else { None }
     }
 
     pub fn right_click(&mut self, c: [f32; 2]) {
@@ -869,11 +875,11 @@ impl Menu {
                 }
                 Act::DelAi(k) => {
                     crate::audio::genie_kick(l.ais[k].0);
-                    let mut t = teams(l);
-                    t.remove(k + 1);
+                    let mut t = teams(self.mp.net.as_ref(), l);
+                    t.remove(humans + k);
                     l.ais.remove(k);
                     normalize(&mut t);
-                    set_teams(l, &t);
+                    set_teams(self.mp.net.as_mut(), l, &t);
                     // remove_player_from_keep_locations; the members after it move up (their keeps and castles too)
                     skirmish::remove_keep(&mut l.keeps, humans + k);
                     l.aivs.copy_within(k + 2.., k + 1);
@@ -881,27 +887,28 @@ impl Menu {
                 }
                 // the dim overlay re-sends TeamsOpen on every click: the line only on the first
                 Act::TeamsOpen => { if !self.teams_open { crate::audio::speech(3, "Genie_01.wav") } (self.teams_open, self.team_pick) = (true, None) }
-                Act::TeamsClose => { if self.teams_open && !l.ais.is_empty() { crate::audio::speech(3, "Genie_02.wav") } (self.teams_open, self.team_pick) = (false, None) }
+                Act::TeamsClose => { if self.teams_open && !l.ais.is_empty() { crate::audio::speech(3, "Genie_02.wav") } (self.teams_open, self.team_pick, self.error) = (false, None, None) }
                 // pick a face, then another: the first joins the second's team (FRONT_Multiplayer "TeamFace", ReSortTeamInfo)
-                Act::TeamFace(m) => { crate::audio::ui(crate::audio::ui_id::TABLE, 1.0); match self.team_pick.take() {
+                Act::TeamFace(m) if m < humans + l.ais.len() => { crate::audio::ui(crate::audio::ui_id::TABLE, 1.0); match self.team_pick.take() {
                     None => self.team_pick = Some(m),
                     Some(a) if a == m => {}
                     Some(a) => {
-                        let mut t = teams(l);
+                        let mut t = teams(self.mp.net.as_ref(), l);
                         if t[m] == 0 { t[m] = t.iter().max().unwrap_or(&0) + 1; }
                         t[a] = t[m];
                         normalize(&mut t);
-                        set_teams(l, &t);
-                        if a > 0 { crate::audio::genie_team(l.ais[a - 1].0, t[a] == t[0]) } // the lord's team line
+                        set_teams(self.mp.net.as_mut(), l, &t);
+                        self.error = (t[a] == 0).then(|| "All in one team have nobody to fight: add another lord first.".into());
+                        if a >= humans && t[a] > 0 { crate::audio::genie_team(l.ais[a - humans].0, t[a] == t[0]) } // the lord's team line
                     }
                 } },
                 // the centre button: the picked member leaves its team
                 Act::TeamCancel => if let Some(a) = self.team_pick.take() {
                     crate::audio::ui(crate::audio::ui_id::TABLE, 1.0);
-                    let mut t = teams(l);
+                    let mut t = teams(self.mp.net.as_ref(), l);
                     t[a] = 0;
                     normalize(&mut t);
-                    set_teams(l, &t);
+                    set_teams(self.mp.net.as_mut(), l, &t);
                 },
                 // the radar's start positions: pick one, then click (or drop on) another: the two swap their members
                 Act::Keep(k) => match self.keep_pick.take() {
@@ -2196,6 +2203,7 @@ impl Menu {
         self.frame(out, 1084.0, 120.0, 232.0, 232.0, false);
         // keep shields: start position k -> member order[k] (skirmish::setup; Customize sets the mission's)
         let order = l.keeps.unwrap_or(std::array::from_fn(|k| k as i32));
+        let team = teams(self.mp.net.as_ref(), l);
         for (k, &(kx, ky)) in info.iter().flat_map(|i| i.keeps.iter()).enumerate().take(positions) {
             if kx < 0 { continue; }
             let at = |v: i32, d: i32| ((v - d) as f32 * 232.0 / 200.0).clamp(4.0, 212.0);
@@ -2209,7 +2217,7 @@ impl Menu {
             let r = if picked && self.mouse.1 && !hot { [cursor[0] - 8.0 * self.s, cursor[1] - 8.0 * self.s, cursor[0] + 8.0 * self.s, cursor[1] + 8.0 * self.s] } else { self.r(sx, sy, 16.0, 16.0) };
             ui.img_fit(out, s, r, [1.0; 4]);
             if !self.add_ai && !self.teams_open { self.hits.push((p, Act::Keep(k))); }
-            if let Some(&t) = m.and_then(|m| teams(l).get(m).copied()).as_ref().filter(|&&t| t > 0) {
+            if let Some(&t) = m.and_then(|m| team.get(m)).filter(|&&t| t > 0) {
                 ui.img_fit(out, &format!("Team Allies Shield {t} Large"), self.r(sx + 14.0, sy + 8.0, 12.0, 12.0), [1.0; 4]);
             }
         }
@@ -2309,7 +2317,8 @@ impl Menu {
         let (px, py) = (299.0, 178.5);
         self.frame(out, px - 3.0, py - 3.0, 774.0, 417.0, true);
         pic(out, "table", self.r(px - 4.0, py - 2.0, 776.0, 415.0), 1.0);
-        let t = teams(l);
+        let t = teams(self.mp.net.as_ref(), l);
+        let nh = self.mp_humans();
         let order = seats(&t);
         for (k, &m) in order.iter().enumerate() {
             if t[m] > 0 {
@@ -2324,7 +2333,7 @@ impl Menu {
             let p = self.r(px + fx, py + fy, 72.0, 72.0);
             self.member_face(ui, out, l, m, p, if self.team_pick == Some(m) { 0.4 } else { 1.0 });
             if t[m] > 0 { ui.img(out, &format!("Team Allies Shield {} Large", t[m]), self.r(px + fx - 12.0, py + fy - 14.0, 24.0, 29.0), [1.0; 4]); }
-            let name = if m == 0 { coa::player_name() } else { ui.text_of(&computer_name_key(l.ais[m - 1].0)) };
+            let name = if m >= nh { ui.text_of(&computer_name_key(l.ais[m - nh].0)) } else { self.mp.net.as_ref().map_or_else(coa::player_name, |n| n.lobby.humans[m].name.clone()) };
             self.text(ui, out, &name, px + fx + 36.0, py + fy + 86.0, 14.0, 0.5, NAME_COLOURS[m.min(7)]);
             self.hits.push((p, Act::TeamFace(m)));
         }
@@ -2336,19 +2345,21 @@ impl Menu {
         }
     }
 
-    /// A member's face: colour background + lord face (AIs) or your coat of arms + Face Border (GetLocalAvatar; the
+    /// A member's face: colour background + lord face (AIs) or the human's coat of arms + Face Border (GetLocalAvatar; the
     /// crusader shield without the game's Avatars pictures).
     fn member_face(&self, ui: &Ui, out: &mut Vec<HudTri>, l: &Lobby, m: usize, p: [f32; 4], a: f32) {
         let c = [1.0, 1.0, 1.0, a];
         ui.img(out, FACE_BACKGROUNDS[m.min(7)], p, c);
-        if m == 0 {
+        let nh = self.mp_humans();
+        if m < nh {
             let k = (p[2] - p[0]) * 0.15;
-            if !coa::draw_mine(out, p, c) { ui.img_fit(out, "shield_crusader", [p[0] + k, p[1] + k, p[2] - k, p[3] - k], c); }
+            let code = self.mp.net.as_ref().map_or_else(|| coa::mine().code(), |n| n.lobby.humans[m].coa.clone());
+            if !coa::draw_face(out, &code, p, c) { ui.img_fit(out, "shield_crusader", [p[0] + k, p[1] + k, p[2] - k, p[3] - k], c); }
             ui.img(out, "Face Border", p, c);
-        } else if let Some(cl) = crate::custom_lords::of_lord(l.ais[m - 1].0) {
+        } else if let Some(cl) = crate::custom_lords::of_lord(l.ais[m - nh].0) {
             if !crate::custom_lords::draw_face(out, &cl, p, c) { if let Some(&(face, _)) = FACES.iter().find(|f| f.1 == crate::custom_lords::parent(&cl)) { ui.img(out, face, p, c); } }
             ui.img(out, "Face Border", p, c);
-        } else if let Some(&(face, _)) = FACES.iter().find(|f| f.1 == l.ais[m - 1].0) {
+        } else if let Some(&(face, _)) = FACES.iter().find(|f| f.1 == l.ais[m - nh].0) {
             ui.img(out, face, p, c);
         }
     }
@@ -2464,11 +2475,15 @@ const START_GOLD: [[(i32, i32); 5]; 3] = [
     [(40000, 3000), (20000, 7000), (10000, 10000), (7000, 20000), (3000, 40000)],
 ];
 
-/// The lobby's teams, one per member (you first): 0 = no team, real teams 1..k.
-fn teams(l: &Lobby) -> Vec<i32> { std::iter::once(l.team).chain(l.ais.iter().map(|a| a.1)).collect() }
-fn set_teams(l: &mut Lobby, t: &[i32]) {
+/// The lobby's teams, one per member (you or the LAN host, the other LAN players, the AIs): 0 = no team, real teams 1..k.
+fn teams(net: Option<&crate::lan::Net>, l: &Lobby) -> Vec<i32> {
+    let guests = net.into_iter().flat_map(|n| n.lobby.humans.iter().skip(1).map(|h| h.team));
+    std::iter::once(l.team).chain(guests).chain(l.ais.iter().map(|a| a.1)).collect()
+}
+fn set_teams(net: Option<&mut crate::lan::Net>, l: &mut Lobby, t: &[i32]) {
     l.team = t[0];
-    for (a, &v) in l.ais.iter_mut().zip(&t[1..]) { a.1 = v; }
+    let guests = net.into_iter().flat_map(|n| n.lobby.humans.iter_mut().skip(1).map(|h| &mut h.team));
+    for (a, &v) in guests.chain(l.ais.iter_mut().map(|a| &mut a.1)).zip(&t[1..]) { *a = v; }
 }
 
 /// ReSortTeamInfo: a team of one is no team, everyone in one team is nobody allied, ids renumbered 1..k in order.

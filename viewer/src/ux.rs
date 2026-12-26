@@ -402,7 +402,7 @@ impl App {
             if !self.live() { return; }
             self.set_playing(false);
             self.ux.auto_paused = false;
-            self.menu = Some(crate::menu::Menu::pause(self.last_lobby.is_some() || self.campaign.is_some()));
+            self.menu = Some(crate::menu::Menu::pause(self.can_restart()));
         }
         f(self.menu.as_mut().unwrap());
     }

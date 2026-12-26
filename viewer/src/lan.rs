@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
 // 7: custom lords; 8: Extended rules; 9: competitive games and custom maps; 10: T + 1 gate (MIN_DELAY 2).
-const VERSION: u32 = 17; // 16: Lord David listens in the chat (chore 0x71, order 20) and speaks there himself. 17: his castle, his temper.
+const VERSION: u32 = 18; // 16: Lord David listens in the chat (chore 0x71, order 20) and speaks there himself. 17: his castle, his temper. 18: co-op mission restart on the existing connections.
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
 /// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.
@@ -160,6 +160,8 @@ pub enum Msg {
     Have { from: i32, missing: Vec<String> },
     /// Host → a client that lacks the lobby's user map: the file (map_share::receive checks it).
     MapFile { name: String, sum: u64, bytes: Vec<u8> },
+    /// Host orders a fresh co-op mission; each peer echoes this after its last old turn.
+    Restart,
 }
 
 // ---- wire format: [u32 len][kind u8][fields], little endian, strings / blobs u32-length-prefixed
@@ -273,6 +275,7 @@ impl Msg {
             Msg::Speed { rate } => { w.u8(23).i32(*rate); }
             Msg::Have { from, missing } => { w.u8(24).i32(*from).i32(missing.len() as i32); for n in missing { w.str(n); } }
             Msg::MapFile { name, sum, bytes } => { w.u8(25).str(name).u64(*sum).bytes(bytes); }
+            Msg::Restart => { w.u8(26); }
         }
         let mut out = (w.0.len() as u32).to_le_bytes().to_vec();
         out.extend(w.0);
@@ -328,6 +331,7 @@ impl Msg {
             23 => Msg::Speed { rate: r.i32()? },
             24 => { let from = r.i32()?; Msg::Have { from, missing: (0..r.len()?).map(|_| r.str()).collect::<Option<_>>()? } }
             25 => Msg::MapFile { name: r.str()?, sum: r.u64()?, bytes: r.bytes()? },
+            26 => Msg::Restart,
             _ => return None,
         })
     }
@@ -337,6 +341,7 @@ impl Msg {
 struct Conn {
     w: TcpStream,
     rx: mpsc::Receiver<Option<Msg>>,
+    awaiting_restart: bool,
 }
 
 impl Conn {
@@ -356,7 +361,7 @@ impl Conn {
             let stop = m.is_none();
             if tx.send(m).is_err() || stop { return; }
         });
-        Ok(Conn { w: s, rx })
+        Ok(Conn { w: s, rx, awaiting_restart: false })
     }
     /// Bytes written (0 = the connection is gone). A failed write (the peer gone, or taking nothing for WRITE_TIMEOUT)
     /// closes it: the reader thread then reports it closed.
@@ -371,6 +376,12 @@ impl Conn {
         let mut v = vec![];
         loop {
             match self.rx.try_recv() {
+                // TCP preserves order. On the host, discard the previous game's
+                // traffic up to the reply, before Net can relay it. On a client,
+                // leave everything after Start or Restart for the new Lockstep.
+                Ok(Some(Msg::Restart)) if self.awaiting_restart => self.awaiting_restart = false,
+                Ok(Some(_)) if self.awaiting_restart => {}
+                Ok(Some(m @ (Msg::Start { .. } | Msg::Restart))) => { v.push(m); return Ok(v); }
                 Ok(Some(m)) => v.push(m),
                 Ok(None) | Err(mpsc::TryRecvError::Disconnected) => return Err(v),
                 Err(mpsc::TryRecvError::Empty) => return Ok(v),
@@ -1096,6 +1107,9 @@ pub struct Status {
     pub pause: bool,
     /// Paused by (player, pauses that player has left).
     pub paused: Option<(i32, i32)>,
+    /// Only the host of a co-op mission with a connected partner can restart it.
+    pub can_restart: bool,
+    pub restart: bool, // UI → game: Restart Mission / Play Again
     /// UI → game: this player asks for game speed n (keys, Options slider; the host decides).
     pub speed: Option<i32>,
     /// Game → UI: the speed everyone runs at from now on (main.rs `rate`).
@@ -1168,6 +1182,7 @@ pub struct Lockstep {
     retried: Instant,                 // the last reconnect attempt
     dead_host: Option<i32>,           // new host: the old one, kicked at the migration hold
     paused_by: i32,                   // the player who paused the game (0 = running)
+    restart: bool,                    // client received the host's restart marker
     pauses: BTreeMap<i32, i32>,       // host: pauses used per player
     speed: i32,                       // the game speed everyone runs at (ticks/s; the lobby's at the start)
     /// The game mode's state outside the sim memory (koth.rs `Hill::bytes`, kept current by Live): the host sends it
@@ -1192,12 +1207,13 @@ impl Lockstep {
             through, active, inbox: vec![], kicks: vec![], own: Default::default(), theirs: Default::default(), last: tick, error: None,
             hashes_checked: 0, resyncs: 0, log: vec![], status, epoch: Instant::now(), rtt: Default::default(), max_rtt: 0.0,
             pinged: Instant::now(), adapted: Instant::now(), steps: vec![], stepped: None, hold: None, lost: Default::default(), migrate: None, retried: Instant::now(),
-            dead_host: None, paused_by: 0, pauses: Default::default(), speed, rules: vec![], rules_in: None };
+            dead_host: None, paused_by: 0, restart: false, pauses: Default::default(), speed, rules: vec![], rules_in: None };
         // the host of a loaded game / with spectators: they get its state at the first tick
         if ls.net.is_host() {
             let state: Vec<i32> = ls.net.peers.iter().map(|(p, _)| *p).filter(|&p| ls.net.lobby.loaded || p >= SPECTATOR).collect();
             if !state.is_empty() { ls.start_hold(tick, "the game state for the players joining", state); }
         }
+        ls.status.lock().unwrap().can_restart = ls.can_restart();
         ls
     }
 
@@ -1233,10 +1249,55 @@ impl Lockstep {
     /// The UI's view of this game; keep a clone before the Lockstep moves into the sim thread.
     pub fn status(&self) -> Arc<Mutex<Status>> { self.status.clone() }
 
+    fn can_restart(&self) -> bool {
+        self.net.is_host() && self.net.lobby.coop.is_some() && self.net.lobby.humans.len() == 2 && !self.net.lobby.loaded
+            && self.net.started.is_some() && self.net.removed.is_empty() && self.lost.is_empty()
+            && self.hold.as_ref().is_none_or(|h| h.state.is_empty())
+            && self.net.peers.iter().all(|(_, c)| !c.awaiting_restart)
+            && self.net.peers.iter().filter(|(p, _)| *p < SPECTATOR).count() + 1 == self.net.lobby.humans.len()
+    }
+
+    /// Called between ticks, also while paused or showing the results. After
+    /// the final turn only established connections can participate in a restart.
+    pub(crate) fn restart_requested(&mut self, finished: bool) -> bool {
+        if self.net.lobby.coop.is_none() || self.net.lobby.loaded || self.net.started.is_none() { return false; }
+        if finished && !self.restart {
+            let host = self.net.is_host();
+            self.net.peers.retain_mut(|(_, c)| match c.recv() {
+                Ok(msgs) => {
+                    if !host && msgs.iter().any(|m| matches!(m, Msg::Restart)) { self.restart = true; }
+                    true
+                }
+                Err(_) => false,
+            });
+        }
+        if !self.net.is_host() { return self.restart; }
+        let mut s = self.status.lock().unwrap();
+        if finished { s.can_restart = self.can_restart(); }
+        std::mem::take(&mut s.restart) && self.can_restart()
+    }
+
+    /// Hand the session back to the normal LAN start path. The original Start
+    /// retains both humans, their keeps, the seed and the initial input delay.
+    /// Only the sockets and lobby survive; commands, clocks and scores start fresh.
+    pub(crate) fn into_restart(self) -> crate::menu::mp_menu::Started {
+        let mut net = self.net;
+        let (lobby, seed, delay) = net.started.clone().expect("started co-op session");
+        let host = net.is_host();
+        for (_, c) in &mut net.peers {
+            c.send(&Msg::Restart);
+            c.awaiting_restart = host;
+        }
+        net.state = self.spectator; // rejoined players can build the mission again
+        net.lobby = lobby.clone();
+        crate::menu::mp_menu::Started { net, lobby, seed, delay }
+    }
+
     fn now_ms(&self) -> u32 { self.epoch.elapsed().as_millis() as u32 }
     fn log(&mut self, s: String) { eprintln!("lan {}: {s}", self.me); self.log.push(s); }
 
     fn poll(&mut self) {
+        if self.restart { return; }
         let (say, say_as, pause, speed) = { let mut s = self.status.lock().unwrap(); (std::mem::take(&mut s.say), std::mem::take(&mut s.say_as), std::mem::take(&mut s.pause), s.speed.take()) };
         for (text, to) in say { self.net.say_to(&text, to); }
         for (who, text, to) in say_as { self.net.say_as(who, &text, to); }
@@ -1248,7 +1309,6 @@ impl Lockstep {
             if self.net.is_host() { self.set_speed(rate) } else { self.net.send(&Msg::Speed { rate }, self.me) }
         }
         let msgs = self.net.poll();
-        { let mut s = self.status.lock().unwrap(); if s.chat.len() != self.net.chat.len() { s.chat = self.net.chat.clone(); } } // also while held
         if self.net.error.is_some() && !self.net.is_host() && self.migrate.is_none() && self.error.is_none() {
             // the host is gone: try it again, then host migration (`migrate_step`)
             let old = self.net.host_id;
@@ -1258,6 +1318,8 @@ impl Lockstep {
         }
         for m in msgs {
             match m {
+                Msg::Restart if !self.net.is_host() && self.net.started.is_some()
+                    && self.net.lobby.coop.is_some() && !self.net.lobby.loaded => self.restart = true,
                 Msg::Turn { from, through, packets } => {
                     let t = self.through.entry(from).or_insert(through);
                     *t = (*t).max(through);
@@ -1328,6 +1390,10 @@ impl Lockstep {
                 _ => {}
             }
         }
+        // Keep the menu current while held, including during a reconnect.
+        let mut s = self.status.lock().unwrap();
+        s.can_restart = self.can_restart();
+        if s.chat.len() != self.net.chat.len() { s.chat = self.net.chat.clone(); }
     }
 
     /// Host: stop everyone before the RunTick at `at` (no peer can be past it: they stop before the RunTick at our
@@ -1423,6 +1489,7 @@ impl Lockstep {
     /// because a hold may read or replace it.
     pub fn ready(&mut self, m: &mut shc_sim::mem::Mem) -> bool {
         self.poll();
+        if self.restart { return false; }
         self.timing();
         let tick = m.i32(shc_sim::core::TICK_COUNTER);
         if self.migrate_step(m, tick) { return false; }
@@ -2063,9 +2130,26 @@ pub(crate) fn speed_setting(cfg: f32) -> bool {
 #[cfg(feature = "live")]
 impl crate::App {
 
+    fn apply_lan_restart(&mut self) -> bool {
+        let Some(start) = self.play.as_ref().and_then(|p| p.live.as_ref()).and_then(|l| l.restarted.try_recv().ok()) else { return false };
+        // The old worker has relinquished the connections. Drop its last
+        // frame and any open menu or placement before starting the new game.
+        self.play = None;
+        self.menu = None;
+        self.loading = Default::default();
+        self.drag_from = None;
+        self.cam.drag = false;
+        self.cam.keys = [false; 4];
+        if let Some(u) = &mut self.ui { u.drop_tool(); u.radar = false; }
+        *UI.lock().unwrap() = None;
+        self.lan_start(start);
+        true
+    }
+
     /// Every frame: the menu's LAN session (a client's game start), a LAN game that stopped (desync without resync,
     /// host gone for good: back to the menu with the reason), what the game waits for in the window title.
     pub(crate) fn lan_tick(&mut self, el: &winit::event_loop::ActiveEventLoop) {
+        if self.apply_lan_restart() { return; }
         if let Some(go) = self.menu.as_mut().and_then(|m| m.mp_poll()) { self.menu_go(go, el); }
         let Some(st) = UI.lock().unwrap().clone() else { return };
         let Some(p) = &mut self.play else { *UI.lock().unwrap() = None; return };
@@ -2114,7 +2198,7 @@ mod tests {
             Msg::Rtt { max_ms: 3 }, Msg::Hold { at: 9, why: "x".into(), state: vec![2, 100] }, Msg::PageHashes { from: 2, hashes: vec![0, u64::MAX] },
             Msg::Pages { to: 2, last: true, idx: vec![4, 9], lz: vec![1, 2] }, Msg::Synced { from: 2 },
             Msg::Go { at: 9, through: vec![(1, 20)], active: vec![1, 2], rules: b"koth1,5".to_vec() }, Msg::Joined { who: 100, tick: 0, through: 0 }, Msg::Pause { from: 2, on: true }, Msg::Paused { by: 2, left: 1 },
-            Msg::Speed { rate: 65 }, Msg::Have { from: 2, missing: vec!["Lord T".into()] }] {
+            Msg::Speed { rate: 65 }, Msg::Have { from: 2, missing: vec!["Lord T".into()] }, Msg::Restart] {
             let e = m.encode();
             assert_eq!(u32::from_le_bytes(e[..4].try_into().unwrap()) as usize, e.len() - 4);
             assert_eq!(format!("{:?}", Msg::decode(&e[4..]).unwrap()), format!("{m:?}"));
@@ -2285,6 +2369,7 @@ mod tests {
         c.send(&Msg::Turn { from: 2, through: 50, packets: vec![tax(0x22, 5), tax(b'}', 5), tax(0x7c, 5), tax(0x22, 0), tax(0x22, 5)[..8].to_vec()] }, 2);
         c.send(&Msg::Turn { from: 1, through: 99, packets: vec![tax(0x22, 5)] }, 2);
         c.send(&Msg::Left { who: 1, at: 5 }, 2);
+        c.send(&Msg::Restart, 2);
         c.send(&Msg::Pause { from: 1, on: true }, 2);
         let me = s.me;
         s.send(&Msg::Turn { from: me, through: 99, packets: vec![tax(0x22, 5)] }, me);
@@ -2400,6 +2485,26 @@ mod tests {
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     }
 
+    /// The pause announcement precedes the stop by the input delay. Both
+    /// peers can be at the same tick while still on their way to the hold.
+    #[cfg(feature = "live")]
+    fn pause_both(mut ls: Vec<Live>, by: i32) -> Vec<Live> {
+        ls.iter().find(|l| l.me == by).unwrap().net.as_ref().unwrap().status().lock().unwrap().pause = true;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            ls = run_for(ls, 200);
+            if ls.iter().all(|l| {
+                let n = l.net.as_ref().unwrap();
+                n.paused_by == by && n.hold.as_ref().is_some_and(|h| l.tick() == h.at)
+                    && n.status.lock().unwrap().holding.is_some()
+            }) {
+                assert_eq!(ls[0].tick(), ls[1].tick());
+                return ls;
+            }
+            assert!(Instant::now() < deadline, "not paused: {} / {}", log(&ls[0]), log(&ls[1]));
+        }
+    }
+
     /// The pause (ours): the client's Pause key stops both games at the same tick, they stay there; the host's
     /// Pause key resumes, both go on in sync; a player's 4th pause is refused (a game message to them).
     #[cfg(feature = "live")]
@@ -2408,15 +2513,8 @@ mod tests {
         if !maps() { return; }
         let ls = start(1, 10);
         let st: Vec<_> = ls.iter().map(|l| l.net.as_ref().unwrap().status()).collect();
-        let mut ls = run_for(ls, 200);
-        st[1].lock().unwrap().pause = true;
-        let t0 = Instant::now();
-        loop {
-            ls = run_for(ls, 200);
-            let paused = st.iter().all(|s| s.lock().unwrap().paused == Some((2, PAUSES - 1)));
-            if paused && ls[0].tick() == ls[1].tick() { break; }
-            assert!(t0.elapsed() < Duration::from_secs(30), "not paused: {} / {}", log(&ls[0]), log(&ls[1]));
-        }
+        let mut ls = pause_both(run_for(ls, 200), 2);
+        assert!(st.iter().all(|s| s.lock().unwrap().paused == Some((2, PAUSES - 1))));
         let at = ls[0].tick();
         ls = run_for(ls, 500);
         assert_eq!((ls[0].tick(), ls[1].tick()), (at, at), "stays paused");
@@ -2880,6 +2978,108 @@ mod tests {
         let j = std::thread::spawn(move || Net::join_as(addr, "Gast0", Join::Rejoin(2), 0, 0).err());
         while !j.is_finished() { n.poll(); std::thread::sleep(Duration::from_millis(2)); }
         assert_eq!(j.join().unwrap().as_deref(), Some("No such player is missing in that game."));
+    }
+
+    /// Restart a paused human co-op mission, then Play Again from the frozen
+    /// results. Reuse the sockets twice with the same players and swapped keeps.
+    #[cfg(feature = "live")]
+    #[test]
+    fn coop_restart_two_peers() {
+        if !crate::skirmish::maps_dir().join("TippedScales.map").exists() { return; }
+        let mut ls = start_with(1, 5, |l| {
+            l.map = "TippedScales.map".into();
+            l.ais.clear();
+            for h in &mut l.humans { h.team = 1; }
+            l.coop = Some((1, 0, true));
+        });
+        let original = ls[0].net.as_ref().unwrap().net.started.clone().unwrap();
+        let start = ls[0].tick();
+        ls = run_all(ls, start + 30);
+        for finished in [false, true] {
+            let host = ls[0].net.as_ref().unwrap().status();
+            assert!(host.lock().unwrap().can_restart);
+            assert!(!ls[1].net.as_ref().unwrap().status().lock().unwrap().can_restart);
+            if finished {
+                for l in &mut ls {
+                    l.mem().set_i32(0x183663f68, 1);
+                    shc_sim::game::end_check(l.mem());
+                    assert!(l.finished());
+                }
+            } else {
+                ls = pause_both(ls, 1);
+                // This old turn is in flight when the host restarts. Accepting
+                // it in the new game would let the host run ahead of its peer.
+                ls[1].net.as_mut().unwrap().net.send(&Msg::Turn { from: 2, through: 5000, packets: vec![] }, 2);
+                host.lock().unwrap().restart = true;
+            }
+            let mut workers: Vec<_> = ls.into_iter().map(|l| crate::live::Thread::spawn(l, true, 90.0)).collect();
+            if finished {
+                for worker in &mut workers {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while worker.frames().is_empty() {
+                        assert!(Instant::now() < deadline, "missing final frame");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                host.lock().unwrap().restart = true;
+            }
+            ls = workers.into_iter().zip([1, 2]).map(|(worker, me)| {
+                let s = worker.restarted.recv_timeout(Duration::from_secs(5)).expect("restart on both peers");
+                assert_eq!((&s.lobby, s.seed, s.delay), (&original.0, original.1, original.2));
+                assert_eq!(s.net.me, me);
+                let mut l = Live::from_mem(game(&s.lobby, me, s.seed).unwrap());
+                assert_eq!(l.tick(), start);
+                assert!(!l.finished());
+                l.view = Some([0, 40, 0, 40]);
+                let mut n = Lockstep::new(s.net, s.delay, start);
+                n.hash_every = 5;
+                n.resync = false;
+                l.net = Some(n);
+                l
+            }).collect();
+            ls[1].set_tax(3);
+            ls = run_all(ls, start + 100);
+            assert!(ls.iter().all(|l| l.tick() == start + 100 && l.net.as_ref().unwrap().hashes_checked > 10));
+            assert!(ls[0].net.as_ref().unwrap().through[&2] < 5000);
+            assert_eq!(sums(&mut ls[0]), sums(&mut ls[1]));
+        }
+    }
+
+    /// Exercise the pause menu's dispatch and the handoff back to lan_start.
+    /// Although both apps have a trail id, neither should launch a solo trail.
+    #[cfg(feature = "live")]
+    #[test]
+    fn coop_restart_menu() {
+        if !crate::skirmish::maps_dir().join("TippedScales.map").is_file()
+            || !crate::cache_dir().join("sprites.tsv").is_file() { return; }
+        crate::skirmish::set_test_profile(std::env::temp_dir().join("shc-coop-restart-test"));
+        let ls = start_with(1, 5, |l| {
+            l.map = "TippedScales.map".into();
+            l.ais.clear();
+            l.coop = Some((1, 0, false));
+        });
+        let mut apps = [crate::App::with_assets(), crate::App::with_assets()];
+        for (app, l) in apps.iter_mut().zip(ls) {
+            app.start_live(l, crate::Session { trail: Some((21, 0, 1)), ..Default::default() });
+            app.menu = Some(crate::menu::Menu::pause(app.can_restart()));
+        }
+        assert!(apps[0].can_restart() && !apps[1].can_restart());
+        apps[1].restart_mission();
+        apps[0].restart_mission();
+        for (app, me) in apps.iter_mut().zip([1, 2]) {
+            assert!(!app.loading.in_progress());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !app.apply_lan_restart() {
+                assert!(Instant::now() < deadline, "player {me} did not restart");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(app.menu.is_none());
+            assert_eq!(app.trail, Some((21, 0, 1, false)));
+            let worker = app.play.as_ref().unwrap().live.as_ref().unwrap();
+            let s = worker.lan.as_ref().unwrap().lock().unwrap();
+            assert_eq!((s.me, s.players.len()), (me, 2));
+        }
+        *UI.lock().unwrap() = None;
     }
 
     /// Once the guest has won, both workers must stop on the very same frame,

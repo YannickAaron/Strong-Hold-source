@@ -736,6 +736,31 @@ impl App {
         if self.gfx.is_some() { self.upload_scene(); } // started from the menu: the window exists already
     }
 
+    fn can_restart(&self) -> bool {
+        if let Some(s) = self.play.as_ref().and_then(|p| p.live.as_ref()).and_then(|l| l.lan.as_ref()) {
+            return s.lock().unwrap().can_restart;
+        }
+        self.last_lobby.is_some() || self.campaign.is_some() || self.trail.is_some()
+    }
+
+    #[cfg(feature = "live")]
+    fn restart_mission(&mut self) {
+        use loader::Request;
+        // A LAN trail also has a trail id for progress. Only solo trails use the
+        // local launcher, which requires an AI ally for a co-op mission.
+        if let Some(s) = self.play.as_ref().and_then(|p| p.live.as_ref()).and_then(|l| l.lan.as_ref()) {
+            let mut s = s.lock().unwrap();
+            if s.can_restart { s.restart = true; }
+            return;
+        }
+        match (self.trail, self.campaign, &self.last_lobby) {
+            (Some((t, id, d, _)), ..) => self.menu_start(Request::Trail(t, id, d)),
+            (_, Some((id, ..)), _) => self.menu_start(Request::Mission { id, from_story: false }),
+            (_, _, Some(l)) => self.menu_start(Request::Skirmish(l.clone())),
+            _ => {}
+        }
+    }
+
     /// Escape: in game the pause menu (sim paused), in the menu one screen back; quits the --replay / --map viewers.
     fn escape(&mut self, el: &ActiveEventLoop) {
         if self.menu.is_none() && self.end.scoring() { self.end.results(); return; }
@@ -749,7 +774,7 @@ impl App {
             None if self.ui.as_mut().is_some_and(|u| u.escape_panel()) => {} // the allies / standings panel closes first
             None if self.play.as_ref().is_some_and(|p| p.live.is_some()) => {
                 if let Some(p) = &mut self.play { p.playing = false; }
-                self.menu = Some(menu::Menu::pause(self.last_lobby.is_some() || self.campaign.is_some() || self.trail.is_some()));
+                self.menu = Some(menu::Menu::pause(self.can_restart()));
             }
             None => el.exit(),
         }
@@ -896,12 +921,7 @@ impl App {
             #[cfg(feature = "live")]
             menu::Go::Load(f) => self.menu_start(Request::Load(f)),
             #[cfg(feature = "live")]
-            menu::Go::Restart => match (self.trail, self.campaign, &self.last_lobby) {
-                (Some((t, id, d, _)), ..) => self.menu_start(Request::Trail(t, id, d)),
-                (_, Some((id, ..)), _) => self.menu_start(Request::Mission { id, from_story: false }),
-                (_, _, Some(l)) => self.menu_start(Request::Skirmish(l.clone())),
-                _ => {}
-            },
+            menu::Go::Restart => self.restart_mission(),
             #[cfg(feature = "live")]
             menu::Go::Mission(id) => {
                 let from_story = self.menu.as_ref().is_some_and(|m| m.is_story());
@@ -2459,11 +2479,12 @@ impl App {
                 // The result and the score screen sit over a frozen game.
                 #[cfg(feature = "live")]
                 { self.end.trail = self.trail.map(|t| (t.0, t.1, self.play.as_ref().and_then(|p| p.live.as_ref()).map_or(0, |l| l.tick))); }
+                let can_restart = self.can_restart();
                 let hud = match (&mut self.ui, &self.play) {
                     (Some(u), Some(p)) if self.menu.is_none() => {
                         let sz = crate::win_size(&g.window).to_logical::<f32>(g.window.scale_factor());
                         let st = p.huds.get(p.at - 1).cloned().unwrap_or_default();
-                        [hud, self.end.draw(&st, u, sz.width, sz.height, self.cam.cursor, self.last_lobby.is_some() || self.campaign.is_some() || self.trail.is_some())].concat()
+                        [hud, self.end.draw(&st, u, sz.width, sz.height, self.cam.cursor, can_restart)].concat()
                     }
                     _ => hud,
                 };
@@ -2542,6 +2563,7 @@ impl App {
                 }
                 let hud = match (&mut self.menu, &mut self.ui) {
                     (Some(m), Some(u)) if self.intro.is_none() => {
+                        if m.is_pause() { m.can_restart = can_restart; }
                         // front end: its backdrop video's frame due now (menu.rs draws it)
                         if let (false, false, Some(h)) = (m.is_pause(), video::full_busy(), &g.hud) { self.menu_loop.update(&g.queue, &h.video); }
                         let sz = crate::win_size(&g.window).to_logical::<f32>(g.window.scale_factor());

@@ -521,7 +521,7 @@ mod tests {
         let g = m.i32(GROUPS);
         let target = m.i16(GROUPS + g as u64 * 0x688 + 0x64c) as i32;
         println!("building {bid} at {bx},{by}: cursor {cursor:?}, group {g} target {target}");
-        assert!(cursor.len() == 1 && cursor[0].0 == 107 && (48..64).contains(&cursor[0].1), "attack cursor (GM 107, frame 48 + animation): {cursor:?}");
+        assert!(cursor.len() == 1 && cursor[0].0 == 107 && (49..=64).contains(&cursor[0].1), "attack cursor (GM 107, frame 48 + animation 1..16): {cursor:?}");
         assert_eq!(target, bid, "no attack order on the enemy building");
     }
 

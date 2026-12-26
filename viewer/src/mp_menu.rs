@@ -135,6 +135,7 @@ impl Menu {
                 Some(None)
             }
             Act::LoadList => Some(None),
+            Act::TeamsOpen | Act::TeamsClose => None, // a client looks, the host seats
             // Browsing is local. Only the host can pick a map or change the game rules.
             Act::Lobby(lobby::A::ModeOpen | lobby::A::ModeClose | lobby::A::Search | lobby::A::ClearSearch
                 | lobby::A::Sort(_) | lobby::A::Filter(_) | lobby::A::Choose(..) | lobby::A::Fits | lobby::A::Reset
@@ -247,8 +248,12 @@ impl Menu {
 
     /// Host: the lobby screen's state to the clients when it changed.
     fn mp_push(&mut self) {
-        let (Some(net), Screen::Lobby(l)) = (self.mp.net.as_mut(), &self.screen) else { return };
+        let (Some(net), Screen::Lobby(l)) = (self.mp.net.as_mut(), &mut self.screen) else { return };
         if !net.is_host() { return; }
+        // a player who left can leave a team of one, or everyone else in one team
+        let mut t = teams(Some(net), l);
+        normalize(&mut t);
+        set_teams(Some(net), l, &t);
         let speed = if l.competitive { skirmish::COMPETITIVE_SPEED } else { skirmish::Settings::load().game_speed() as i32 };
         let mut humans = net.lobby.humans.clone();
         if let Some(h) = humans.first_mut() { h.team = l.team; }
@@ -279,7 +284,9 @@ impl Menu {
         // on every screen (the host picking a save, a lord's page): else a player joining meanwhile gets no answer
         self.mp_push();
         let net = self.mp.net.as_mut().unwrap();
+        let before = net.lobby.humans.len();
         net.poll();
+        if net.lobby.humans.len() != before { self.team_pick = None; } // the members moved up or down
         if let Some(e) = net.error.clone() {
             *self = Menu { screen: Screen::Mp(T::Lan), error: Some(e), ..Self::main() };
             self.mp_scan();
@@ -436,6 +443,85 @@ fn lan_lobby_menus() {
     for peer in [&h, &c] {
         assert_eq!(tiles(&peer.lobby, peer.net.me, peer.seed), [Some(third), Some(first), None]);
     }
+}
+
+/// The round table in a LAN lobby: every human and AI has a seat, the host allies a guest with himself or with an AI by
+/// clicks or a drag, the guest's screen and the started game follow; a player who leaves dissolves his team.
+#[cfg(feature = "live")]
+#[test]
+fn lan_teams() {
+    if !skirmish::maps_dir().join("Crater Lake.map").exists() { return; }
+    let act = |m: &mut Menu, a: Act| { m.hits = vec![([0.0, 0.0, 1.0, 1.0], a)]; m.click([0.5, 0.5]) };
+    let mut host = Menu::main();
+    host.mp = Mp { net: Some(lan::Net::test_host()), ..Default::default() };
+    host.mp_open_lobby(Some("Crater Lake.map"));
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], host.mp.net.as_ref().unwrap().port()));
+    let join = std::thread::spawn(move || lan::Net::join(addr, "Gast"));
+    let t0 = Instant::now();
+    while !join.is_finished() && t0.elapsed() < Duration::from_secs(5) { host.mp_poll(); std::thread::sleep(Duration::from_millis(5)); }
+    let mut client = Menu::main();
+    client.mp = Mp { net: Some(join.join().unwrap().expect("join")), ..Default::default() };
+    client.mp_open_lobby(Some("Crater Lake.map"));
+    let of = |m: &Menu| { let Screen::Lobby(l) = &m.screen else { panic!("left the lobby") }; teams(m.mp.net.as_ref(), l) };
+    let sync = |host: &mut Menu, client: &mut Menu| {
+        let t0 = Instant::now();
+        loop {
+            host.mp_poll();
+            client.mp_poll();
+            if of(host) == of(client) { return of(host); }
+            assert!(t0.elapsed() < Duration::from_secs(5), "host {:?}, client {:?}", of(host), of(client));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // host 0, guest 1, the Rat 2
+    act(&mut host, Act::TeamsOpen);
+    act(&mut host, Act::TeamFace(1));
+    act(&mut host, Act::TeamFace(0));
+    assert_eq!((of(&host), host.error.is_some()), (vec![0, 0], true), "two allies and nobody to fight: says why");
+    act(&mut host, Act::AddLord(0));
+    act(&mut host, Act::TeamFace(1));
+    act(&mut host, Act::TeamFace(0));
+    assert_eq!((sync(&mut host, &mut client), &host.error), (vec![1, 1, 0], &None), "the two humans");
+    act(&mut client, Act::TeamsOpen);
+    act(&mut client, Act::TeamFace(1));
+    assert!(client.teams_open && client.team_pick.is_none(), "a guest looks, the host seats");
+    // dragged: the guest onto the centre button, then the Rat onto the guest
+    for (from, to) in [(Act::TeamFace(1), Act::TeamCancel), (Act::TeamFace(2), Act::TeamFace(1))] {
+        act(&mut host, from);
+        host.hits = vec![([0.0, 0.0, 1.0, 1.0], to)];
+        host.release([0.5, 0.5]);
+        assert!(host.team_pick.is_none(), "dropped");
+    }
+    act(&mut host, Act::AddLord(4));
+    assert_eq!(sync(&mut host, &mut client), [0, 1, 1, 0], "guest + Rat against the host and Saladin");
+    let Some(Go::Lan(g)) = host.mp_click_first(Act::Start).flatten() else { panic!("Play") };
+    let m = lan::game(&g.lobby, 1, g.seed).unwrap();
+    let t: Vec<i32> = (0..4u64).map(|k| m.i32(0x1837ebed0 + k * 4)).collect();
+    assert!(t[1] == t[2] && t[0] != t[1] && t[3] != t[1] && t[0] != t[3], "the sim's teams {t:?}");
+}
+
+/// The guest leaves a team of two: the other member stands alone again.
+#[cfg(feature = "live")]
+#[test]
+fn lan_team_leaver() {
+    if !skirmish::maps_dir().join("Crater Lake.map").exists() { return; }
+    let mut host = Menu::main();
+    host.mp = Mp { net: Some(lan::Net::test_host()), ..Default::default() };
+    host.mp_open_lobby(Some("Crater Lake.map"));
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], host.mp.net.as_ref().unwrap().port()));
+    let join = std::thread::spawn(move || lan::Net::join(addr, "Gast"));
+    let t0 = Instant::now();
+    while !join.is_finished() && t0.elapsed() < Duration::from_secs(5) { host.mp_poll(); std::thread::sleep(Duration::from_millis(5)); }
+    let guest = join.join().unwrap().expect("join");
+    if let Screen::Lobby(l) = &mut host.screen { l.ais = vec![(0, 1), (4, 0)]; }
+    host.mp.net.as_mut().unwrap().lobby.humans[1].team = 1;
+    host.team_pick = Some(3);
+    drop(guest);
+    let t0 = Instant::now();
+    while host.mp_humans() > 1 && t0.elapsed() < Duration::from_secs(5) { host.mp_poll(); std::thread::sleep(Duration::from_millis(5)); }
+    host.mp_poll();
+    assert!(matches!(&host.screen, Screen::Lobby(l) if l.ais == [(0, 0), (4, 0)]));
+    assert!(host.mp_humans() == 1 && host.team_pick.is_none());
 }
 
 /// A LAN lobby follows its host: a player who joins while the host is off the lobby (picking a saved game) gets in

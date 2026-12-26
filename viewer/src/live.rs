@@ -288,6 +288,7 @@ mod sim {
             let mouse = self.troop.apply(&mut self.m, rot, self.mouse);
             let first = !std::mem::replace(&mut self.sent, true);
             let [l, r, t, b] = match self.view {
+                Some([_, _, top, bottom]) if !first && bottom < top => [0, 0, 0, -1000], // nobody watches (test matches): no row at all
                 // `camera` gives the 800-tile frame; GameMap's render bounds are in the map's own (rows 0..size,
                 // columns 0..size / 2) and the pass adds (800 - size) / 2 to rows, half that to columns (draw::pass)
                 Some([l, r, t, b]) if !first => {
@@ -376,6 +377,8 @@ mod sim {
         /// One sim tick (DLL_RunTick with the sim step); returns the records it produced.
         pub fn step(&mut self) -> Vec<Rec> {
             let recs = self.run_tick(true);
+            #[cfg(test)]
+            crate::lindschied_check::dump(&self.m);
             // the rotation after the tick: run_tick resets the draw cache, the sim step turns the map (terrain::f795e0)
             // and the draw pass then sends the new rotation's records
             let mut out = vec![[0i16; 21]];
@@ -1470,7 +1473,9 @@ pub struct Thread {
     drawn_sent: std::time::Instant,        // when the last TroopIn::Drawn went out
     pub cursor: Option<Rec>,       // the sim's cursor sprite of the last frame (draw record type 5), if any
     pub replay: bool,              // playing a replay: only Run / View / Step / Radar reach the sim (game_replay.rs)
-    multiplayer: bool,             // resolve the actual .msv destination before queueing a save
+    pub lan: Option<std::sync::Arc<std::sync::Mutex<crate::lan::Status>>>,
+    #[cfg(feature = "live")]
+    pub restarted: std::sync::mpsc::Receiver<crate::menu::mp_menu::Started>,
     pub stats: std::sync::Arc<std::sync::Mutex<crate::stats::History>>, // per-player values over time (stats.rs), sampled on the sim thread
     pub ed: std::sync::Arc<std::sync::Mutex<Option<crate::menu::editor::Info>>>, // the map editor's map info, after each frame
     pub saved: std::sync::Arc<std::sync::Mutex<Option<Result<std::path::PathBuf, String>>>>, // the last Cmd::SaveMap's result, taken by the editor HUD
@@ -1488,7 +1493,12 @@ impl Thread {
         for action in actions { tx.send(Cmd::Action(action)).unwrap(); }
         let (ftx, rx) = mpsc::channel::<Frame>();
         let (tick, rot) = (l.tick(), l.rotation());
-        let multiplayer = l.in_mp();
+        #[cfg(feature = "live")]
+        let lan = l.net.as_ref().map(|n| n.status());
+        #[cfg(not(feature = "live"))]
+        let lan = None;
+        #[cfg(feature = "live")]
+        let (restart_tx, restarted) = mpsc::channel();
         #[cfg(feature = "live")]
         let replay = l.tap.as_ref().is_some_and(|t| t.playing());
         #[cfg(not(feature = "live"))]
@@ -1525,25 +1535,38 @@ impl Thread {
             if finished {
                 let _ = ftx.send(Frame { recs: vec![], hud: l.hud(), tick: l.tick(), rot: l.rotation(), radar: None, goto: None });
             }
+            #[cfg(feature = "live")]
+            let mut kept = false; // the finished match, once (matches.rs)
             'match_: loop {
                 #[cfg(feature = "live")]
                 { let s = shc_sim::sound::drain(); crate::lord_react::heard(&s); crate::audio::forward(s); } // the sim's sound queue is per thread: the UI thread plays it
+                #[cfg(feature = "live")]
+                if l.net.as_mut().is_some_and(|n| n.restart_requested(finished)) {
+                    let _ = restart_tx.send(l.net.take().unwrap().into_restart());
+                    break 'match_;
+                }
                 // Both peers have sent their final Turn. Keep the replay available, but never run
                 // a tick, an input-only pass or a network pause command after the result.
                 if finished {
                     #[cfg(feature = "live")]
-                    if !replay { crate::matches::keep(&mut l, true); }
-                    while let Ok(cmd) = crx.recv() {
-                        #[cfg(feature = "live")]
-                        match cmd {
-                            Cmd::SaveReplay => crate::game_replay::save_replay(&mut l),
-                            Cmd::Save(save) => l.save_snapshot(save, None),
-                            _ => {}
+                    if !replay && !std::mem::replace(&mut kept, true) { crate::matches::keep(&mut l, true); }
+                    // A partner can be on the results screen when the host picks Play Again.
+                    let cmd = if l.in_mp() {
+                        match crx.recv_timeout(Duration::from_millis(50)) {
+                            Ok(cmd) => cmd,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
                         }
-                        #[cfg(not(feature = "live"))]
-                        let _ = cmd;
+                    } else if let Ok(cmd) = crx.recv() { cmd } else { return };
+                    #[cfg(feature = "live")]
+                    match cmd {
+                        Cmd::SaveReplay => crate::game_replay::save_replay(&mut l),
+                        Cmd::Save(save) => l.save_snapshot(save, None),
+                        _ => {}
                     }
-                    return;
+                    #[cfg(not(feature = "live"))]
+                    let _ = cmd;
+                    continue;
                 }
                 let mut step = false;
                 let mut hover = None;
@@ -1736,7 +1759,8 @@ impl Thread {
             if !replay { crate::matches::keep(&mut l, true); }
         });
         Self { tx, rx, work, tick, rot, verdict, tool: None, hover_at: [i32::MIN; 2], mouse_at: [i32::MIN; 2], outline: Default::default(),
-            keys: [false; 3], rect: Default::default(), sent: ([f32::NAN; 2], [0.0; 2], [false; 3]), drawn_sent: std::time::Instant::now(), cursor: None, stats, ed, saved, replay, multiplayer }
+            keys: [false; 3], rect: Default::default(), sent: ([f32::NAN; 2], [0.0; 2], [false; 3]), drawn_sent: std::time::Instant::now(), cursor: None, stats, ed, saved, replay, lan,
+            #[cfg(feature = "live")] restarted }
     }
 
     /// The app quits: the thread ends and writes the match down first (matches.rs), a second of work.
@@ -1816,7 +1840,7 @@ impl Thread {
 
     pub fn save(&self, path: std::path::PathBuf) {
         if self.replay { return; }
-        let sent = crate::saves::Pending::manual(&path, self.multiplayer).and_then(|save| {
+        let sent = crate::saves::Pending::manual(&path, self.lan.is_some()).and_then(|save| {
             self.tx.send(Cmd::Save(save)).map_err(|_| std::io::Error::other("Game stopped"))
         });
         if let Err(e) = sent { crate::saves::report(&path, Err(e), false); }

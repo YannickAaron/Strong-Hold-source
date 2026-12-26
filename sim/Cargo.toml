@@ -1,4 +1,4 @@
-# Placeholder: the simulation's source isn't published (README.md). Its real [package] and [dependencies]:
+# Placeholder: the simulation's source isn't published (README.md). Its real [package], [dependencies] and [features]:
 [package]
 name = "shc-sim"
 version = "0.1.0"
@@ -7,4 +7,9 @@ publish = false # ours: about.toml skips it (no licence scan of target/)
 
 [dependencies]
 shc-formats = { path = "../formats" }
+
+[features]
+oracle = []
+unchecked = []
+rival = []
 

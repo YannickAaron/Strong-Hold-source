@@ -74,6 +74,9 @@ pub fn share() -> Result<(PathBuf, String), String> {
 pub(crate) mod tests {
     use super::*;
 
+    /// Nothing is drawn: it took nine tenths of the time.
+    const UNSEEN: Option<[i32; 4]> = Some([0, 0, 0, -1]);
+
     /// A match goes into the folder and comes out the same, first with an autosave and then whole when it is over; the oldest
     /// make room; the zip holds the newest one.
     #[test]
@@ -90,6 +93,7 @@ pub(crate) mod tests {
         let david = crate::custom_lords::BASE + crate::custom_lords::names().iter().position(|n| n == lindschied::NAME).unwrap();
         let lobby = crate::skirmish::Lobby { ais: vec![(david, 0)], seed: 7, ..crate::skirmish::Lobby::new(map) };
         let mut l = Live::from_mem(crate::skirmish::start(&lobby).unwrap());
+        l.view = UNSEEN;
         let first = l.tick();
         for _ in 0..200 { l.step(); }
         keep(&mut l, true);
@@ -108,6 +112,11 @@ pub(crate) mod tests {
         assert_eq!((info.map.as_str(), info.app.as_str(), info.result.as_str(), info.ticks), ("Crater Lake", env!("CARGO_PKG_VERSION"), "left", l.tick() - first));
         assert!(info.lord.starts_with(lindschied::NAME));
         same_match(&path, &l, &["/Users/", "/home/", &home.to_string_lossy()]);
+        // `david lessons --matches` waits so long for the lords to walk in
+        let (mut start, _) = crate::game_replay::open(&path).unwrap();
+        start.view = UNSEEN;
+        for _ in 0..900 { start.step(); }
+        assert_eq!(crate::lindschied_check::people(start.mem_ref()), [1], "the player is in it");
         let (zip, url) = share().unwrap();
         assert!(zip.exists() && url.contains("issues/new?") && url.contains("Crater%20Lake"));
         crate::custom_lords::set_in_game(2, None);
@@ -117,6 +126,7 @@ pub(crate) mod tests {
     /// The file plays to the state `l` is in, and none of the words is in it.
     pub fn same_match(path: &Path, l: &Live, words: &[&str]) {
         let (mut again, _) = crate::game_replay::open(path).unwrap();
+        again.view = UNSEEN;
         while matches!(&again.tap, Some(Tap::Play(p)) if !p.done()) { again.step(); }
         assert_eq!(crate::game_replay::state_hash(again.mem_ref()), crate::game_replay::state_hash(l.mem_ref()), "the same match");
         let state = crate::game_replay::restore(&Replay::read(path).unwrap().start);
