@@ -55,7 +55,7 @@ impl Menu {
         let n = self.mp.net.as_ref()?;
         Some(n.lobby.humans.iter().enumerate().map(|(k, h)| {
             let kind = if k == 0 { "Host".to_string() } else { "Player".to_string() };
-            let me = if k as i32 + 1 == n.me { format!("{} (you)", h.name) } else { h.name.clone() };
+            let me = if k as i32 + 1 == n.me { crate::lang::trf("{} (you)", &[&h.name]) } else { h.name.clone() };
             (kind, me)
         }).collect())
     }

@@ -163,7 +163,7 @@ const NOT_YET: &str = "Not in the native port yet.";
 pub enum Go { Load(PathBuf), Replay(PathBuf), Start(Lobby), Quit, Resume, ToMenu, Save(PathBuf), Restart, Mission(i32), Brief(i32), QuitMission(usize), FreeBuild(PathBuf, skirmish::FreeBuild), Scenario(PathBuf, i32), Settings(Option<u8>), Action([i32; 3]), Tutorial, Trail(i32, i32, i32), Lan(Box<mp_menu::Started>), Editor(editor::Start) }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Act { Skirmish, LoadList, Quit, Back, Pick(usize), Fair(i32), Goods(i32), Outposts, AddAiOpen, AddAiClose, AddLord(usize), DelAi(usize), LordInfo(usize), LordInfoClose, LordTrailer, TeamsOpen, TeamsClose, TeamFace(usize), TeamCancel, Keep(usize), Restart, Campaigns, Campaign(usize), ToCampaigns, Mission(i32), PlayMission, Difficulty, BriefStart, BriefQuit, BriefTab(u8), Hint(usize), HelpBack, StoryAdvance, Sandbox, SoloOpen(bool), SoloNext, SoloPlay, SoloDifficulty, Advanced, Cycle(u8), Faction(i32), Flag(u8), Include(u8), Options, OptPage(u8), OptBack, OptFolder, ScreenMode, ApplyMode, Check(u8), Slider(u8), Group(u8, bool), Reset(u8), Colour(i32), HkRow(u16), HkSlot(u8), HkClose, HkApply, HkClear, HkCancel, HkPreset(bool), Nop, Tutorial, Start, Resume, ToMenu, Save, Trail(trail_menu::A), Mp(mp_menu::A), Help(help::A), Lobby(lobby::A), Update, GameFiles, Extras(extras::A),
+enum Act { Skirmish, LoadList, Quit, Back, Pick(usize), Fair(i32), Goods(i32), Outposts, AddAiOpen, AddAiClose, AddLord(usize), DelAi(usize), LordInfo(usize), LordInfoClose, LordTrailer, TeamsOpen, TeamsClose, TeamFace(usize), TeamCancel, Keep(usize), Restart, Campaigns, Campaign(usize), ToCampaigns, Mission(i32), PlayMission, Difficulty, BriefStart, BriefQuit, BriefTab(u8), Hint(usize), HelpBack, StoryAdvance, Sandbox, SoloOpen(bool), SoloNext, SoloPlay, SoloDifficulty, Advanced, Cycle(u8), Faction(i32), Flag(u8), Include(u8), Options, OptPage(u8), OptBack, OptFolder, ScreenMode, ApplyMode, Check(u8), Slider(u8), Group(u8, bool), Reset(u8), Colour(i32), HkRow(u16), HkSlot(u8), HkClose, HkApply, HkClear, HkCancel, HkPreset(bool), Nop, Tutorial, Start, Resume, ToMenu, Save, Trail(trail_menu::A), Mp(mp_menu::A), Help(help::A), Lobby(lobby::A), Update, GameFiles, LanguageFiles, Extras(extras::A),
     WinSize, SaveGo, Delete(usize), Yes, No, Sort(u8), Credits, Ed(editor::A), Coa(coa::A), NameBox, Cheat(i32), Scribe(u8), Language,
 }
 
@@ -211,7 +211,7 @@ const CHECKS: [(u8, &str, &str, bool, f32, f32); 20] = [
     (1, "PlayUISFX", "TEXT_NEW_TEXT2_155", true, 373.5, 543.0), (1, "GenieSpeech", "TEXT_SKIRMISH_MISC_013", true, 373.5, 573.0),
     (1, "ReduceMusicVolumeForSpeech", "TEXT_NEW_TEXT2_165", true, 373.5, 603.0), (1, "!BackgroundAudio", "TEXT_NEW_CTEXT_242", false, 373.5, 633.0),
     (1, "MuteInsults", "TEXT_NEW_CTEXT_267", false, 373.5, 663.0), (1, "MuteInsultSpeech", "TEXT_NEW_CTEXT_268", false, 373.5, 693.0),
-    // EnglishSpeechCheck: only when the language has speech of its own (FatControler.UsesEnglishSpeechFolder; ours: German)
+    // EnglishSpeechCheck: only when the language has speech of its own (FatControler.UsesEnglishSpeechFolder; ours: German and Polish)
     (1, "EnglishSpeech", "TEXT_NEW_CTEXT_241", false, 373.5, 723.0),
     (2, "Moat", "TEXT_NEW_CTEXT_204", false, 375.5, 623.48), (2, "Confirm_Disband_Troops", "TEXT_NEW_CTEXT_393", true, 375.5, 658.48),
     (4, "CustomIntros", "TEXT_NEW_TEXT2_143", true, 373.5, 163.8),
@@ -766,6 +766,7 @@ impl Menu {
             (_, Act::Update) => if crate::update::click() { return Some(Go::Quit) },
             (_, Act::Extras(a)) => return self.extras_click(a),
             (_, Act::GameFiles) => crate::setup::start_update(),
+            (Screen::Options(op), Act::LanguageFiles) if !op.in_game => crate::setup::start_language(),
             (Screen::Options(_), Act::OptBack) => return self.close_options(),
             (Screen::Options(_), Act::OptFolder) => {
                 let dir = skirmish::profile_dir();
@@ -1732,7 +1733,7 @@ impl Menu {
         let ty = if matches!(op.page, 3 | 7) { 80.0 } else if op.page == 4 { 78.0 } else { 83.0 };
         if (vis(ty, 30.0) || op.page >= 3) && op.page != 6 { self.label(ui, out, &tx(ui, title), 548.5, ty + 15.0 - sc, 24.0, 0.5, BLACK); }
         for (i, &(page, key, label, _, x, y)) in CHECKS.iter().enumerate() {
-            if page != op.page || !vis(y, 23.0) || key == "EnglishSpeech" && !crate::lang::german() { continue; }
+            if page != op.page || !vis(y, 23.0) || key == "EnglishSpeech" && crate::lang::voice_folder().is_none() { continue; }
             let (on, row, p) = (self.check_on(i), self.r(x, y - sc, 350.0, 23.0), self.r(x, y + 1.5 - sc, 20.0, 20.0));
             let hot = Self::inside(row, cursor); // the label is part of the box (CheckBox content)
             widget(out, |o| Ui::checkbox(o, p, on, hot, hot && ui.down));
@@ -1779,7 +1780,7 @@ impl Menu {
                 if vis(703.0, 28.0) { self.glow(ui, out, &tx(ui, "TEXT_NEW_TEXT_088"), 470.0, 703.0 - sc, 250.0, None, Some(Act::Reset(0)), cursor); }
             }
             1 => {
-                let y = if crate::lang::german() { 753.0 } else { 723.0 }; // under English Speech
+                let y = if crate::lang::voice_folder().is_some() { 753.0 } else { 723.0 }; // under English Speech
                 if vis(y, 28.0) { self.glow(ui, out, &tx(ui, "TEXT_NEW_TEXT_088"), 446.5, y - sc, 250.0, None, Some(Act::Reset(1)), cursor) }
             }
             // Controls: the four GlowSB pairs, game speed, checks, Reset
@@ -1867,10 +1868,13 @@ impl Menu {
                 self.label(ui, out, crate::lang::name(&l), 546.0, y + 16.0, 16.0, 0.0, [0.905, 0.73, 0.402, 1.0]);
                 self.hits.push((p, Act::Language));
                 // the game's texts stay in the install's language without a crusader.txt in this one (lang.rs)
-                if !crate::lang::has_texts(&l) {
-                    self.para(ui, out, "The game's texts for this language aren't downloaded.", 374.0, y + 40.0, 350.0, 14.0, BLACK);
-                    // ours: the game-file download picks the language's depot (text + speech) — Steam login needed
-                    self.button(ui, out, crate::lang::tr("Download the game files in this language"), 374.0, y + 66.0, 350.0, 30.0, Act::GameFiles, cursor);
+                let missing_voice = matches!(l.as_str(), "plPL" | "deDE") && crate::lang::voice_folder().is_none();
+                if !crate::lang::has_texts(&l) || missing_voice {
+                    self.para(ui, out, "Game text or speech is missing for this language.", 374.0, y + 40.0, 350.0, 14.0, BLACK);
+                    // The installer restarts the viewer. Never offer it during a game.
+                    if !op.in_game {
+                        self.button(ui, out, crate::lang::tr("Download the game files in this language"), 374.0, y + 66.0, 350.0, 30.0, Act::LanguageFiles, cursor);
+                    }
                 }
                 let name = coa::player_name();
                 let p = self.r(398.5, 108.5, 300.0, 35.0);
@@ -1984,7 +1988,7 @@ impl Menu {
 
     /// Typography.Capitals="SmallCaps": capitals at `size`, lower case as capitals at 78 % (fontdue has no smcp).
     fn small_caps(&self, ui: &mut Ui, out: &mut Vec<HudTri>, s: &str, cx: f32, y: f32, size: f32, color: [f32; 4]) {
-        let runs: Vec<(String, f32)> = s.chars().map(|c| if c.is_lowercase() { (c.to_uppercase().collect(), size * 0.78) } else { (c.to_string(), size) }).collect();
+        let runs: Vec<(String, f32)> = crate::lang::tr(s).chars().map(|c| if c.is_lowercase() { (c.to_uppercase().collect(), size * 0.78) } else { (c.to_string(), size) }).collect();
         let width: f32 = runs.iter().map(|(t, z)| ui.text(&mut vec![], t, 0.0, 0.0, *z, 1.0, 0.0, 0.0, color)).sum();
         let mut x = self.o[0] + cx * self.s - width / 2.0;
         for (t, z) in &runs { x += ui.text(out, t, x, self.o[1] + y * self.s, *z, 1.0, 0.0, 0.0, color); }
@@ -2839,8 +2843,62 @@ fn options_save_settings() {
     assert_eq!((cfg.get("MasterVolume"), cfg.get("ReduceMusicVolumeForSpeech"), cfg.game_speed(), cfg.get("Name")), (Some("0.5"), Some("False"), 90.0, Some("Lord X")));
     assert_eq!(cfg.keys, "||KEYS||\nPause:P:\n||KEYS||\n");
     assert!(matches!(m.screen, Screen::Main));
-    assert_eq!((key_name(&u, "Alpha3,shift"), key_name(&u, "Keypad5"), key_name(&u, "LeftArrow")), ("Shift 3".into(), "Numpad 5".into(), "LeftArrow".into()));
+    // The modifier, keypad prefix and arrow names come from the selected game's text column.
+    assert_eq!(key_name(&u, "Alpha3,shift"), format!("{} 3", u.text_of("TEXT_HOT_KEYS_079")));
+    assert_eq!(key_name(&u, "Keypad5"), format!("{} 5", u.text_of("TEXT_HOT_KEYS_082")));
+    assert_eq!(key_name(&u, "LeftArrow"), u.text_of("TEXT_HOT_KEYS_091"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Language is process-wide. Exercise the real picker without changing other tests' UI.
+#[test]
+fn options_language() {
+    const CHILD: &str = "SHC_TEST_OPTIONS_LANGUAGE";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "menu::options_language"]).env(CHILD, "1").env_remove("SHC_LANG").output().unwrap();
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && log.contains("1 passed"), "{log}\n{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("shc-language-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    skirmish::set_test_profile(&dir);
+    skirmish::Settings::default().save().unwrap();
+    let Some(mut u) = Ui::load(&crate::cache_dir().join("ui")) else { std::fs::remove_dir_all(dir).unwrap(); return };
+    let press = |m: &mut Menu, u: &mut Ui, a: Act| {
+        m.draw(u, 1920.0, 1080.0, [0.0; 2]);
+        let p = m.hits.iter().find(|h| h.1 == a).expect("control on screen").0;
+        m.click([(p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0])
+    };
+    // Only English game files. Native labels still change, and the missing pack can be downloaded.
+    let langs = ["enUS".to_string()];
+    crate::lang::init(&langs);
+    let mut m = Menu::main();
+    m.open_options();
+    press(&mut m, &mut u, Act::OptPage(4));
+    for (locale, back) in [("deDE", "Zurück"), ("plPL", "Wstecz"), ("enUS", "Back")] {
+        assert!(matches!(press(&mut m, &mut u, Act::Language), Some(Go::Settings(None))));
+        assert_eq!(crate::lang::locale(), locale);
+        assert_eq!(crate::lang::tr("Back"), back);
+        assert_eq!(crate::lang::tr("Missing translation"), "Missing translation");
+        assert_eq!(skirmish::Settings::read(&dir).unwrap().get("NativeLanguage"), Some(locale));
+        if locale == "plPL" {
+            crate::lang::set("enUS");
+            reset_cfg();
+            crate::lang::init(&langs);
+            assert_eq!(crate::lang::tr("Back"), "Wstecz");
+            m.draw(&mut u, 1920.0, 1080.0, [0.0; 2]);
+            assert!(m.hits.iter().any(|h| h.1 == Act::LanguageFiles));
+            let mut paused = Menu::pause(true);
+            paused.open_options();
+            press(&mut paused, &mut u, Act::OptPage(4));
+            paused.draw(&mut u, 1920.0, 1080.0, [0.0; 2]);
+            assert!(paused.hits.iter().any(|h| h.1 == Act::Language));
+            assert!(!paused.hits.iter().any(|h| h.1 == Act::LanguageFiles));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Options > Hotkeys: Pause row -> Hotkey 1 -> press L -> Apply. L leaves Lord, settings.cfg has it, a fresh load

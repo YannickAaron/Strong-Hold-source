@@ -740,8 +740,13 @@ fn stroke_states() {
     let mut h = Hud::new(&Start::Load(dir.join("Maps/New Map.map")));
     assert_eq!(h.save_to(), Some(dir.join("Maps/New Map.map")));
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(save_note(Ok(dir.join("Maps/A.map"))), "Saved A.map");
-    assert_eq!(save_note(Err("disk full".into())), "Can't save: disk full");
+    let (saved, failed) = match crate::lang::steam(&crate::lang::locale()) {
+        "polish" => ("Zapisano: A.map", "Nie udało się zapisać: disk full"),
+        "german" => ("A.map gespeichert", "Speichern nicht möglich: disk full"),
+        _ => ("Saved A.map", "Can't save: disk full"),
+    };
+    assert_eq!(save_note(Ok(dir.join("Maps/A.map"))), saved);
+    assert_eq!(save_note(Err("disk full".into())), failed);
 }
 
 /// A bad map file (garbage, a truncated one) is an error line, never a panic on the UI thread.
