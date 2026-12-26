@@ -69,12 +69,13 @@ LLM unavailable · Using written replies	LLM nicht verfügbar · Vorgefertigte A
 Couldn’t check Apple Intelligence	Apple Intelligence konnte nicht geprüft werden
 Using written replies	Vorgefertigte Antworten
 Learn my attacks locally (neural network)	Meine Angriffe lokal lernen (neuronales Netz)
-Keep my last 20 matches with him for training	Meine letzten 20 Spiele gegen ihn fürs Training aufbewahren
+Keep my last 50 matches with him for training	Meine letzten 50 Spiele gegen ihn fürs Training aufbewahren
 Games learned from: {} · kept: {}	Gelernt aus Spielen: {} · aufbewahrt: {}
 Share last match	Letztes Spiel teilen
 No match against David kept yet. Play one of at least two minutes.	Noch kein Spiel gegen David aufbewahrt. Spiel eins von mindestens zwei Minuten.
 Press Enter to write to him	Enter drücken, um ihm zu schreiben
 David is thinking…	David überlegt…
+David does not answer you for a while. An apology would help.	David antwortet dir eine Weile nicht. Eine Entschuldigung würde helfen.
 _ Write to David. Enter sends, Esc closes.	_ Schreib David. Enter sendet, Esc schließt.
 Previous	Zurück
 Next	Weiter

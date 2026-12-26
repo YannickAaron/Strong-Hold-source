@@ -389,6 +389,10 @@ fn profile_path() -> PathBuf {
 fn memory_path() -> PathBuf {
     crate::skirmish::profile_dir().join("DavidMemory-v1.txt")
 }
+/// Who won the last match, 1: you, 2: he.
+fn last_path() -> PathBuf {
+    crate::skirmish::profile_dir().join("DavidLastMatch-v1.txt")
+}
 /// What he remembers of you. A missing, foreign or damaged file means a stranger.
 pub fn memory() -> Memory {
     if !fs::metadata(memory_path()).is_ok_and(|f| f.is_file() && f.len() <= 1024) {
@@ -442,7 +446,8 @@ impl Session {
             let profile = profile();
             let known = memory();
             if known.games > 0 {
-                let habits = ai::scout::Habits { first: known.first, force: known.force, armour: known.armour, raids: known.raids };
+                let last = fs::read_to_string(last_path()).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+                let habits = ai::scout::Habits { first: known.first, force: known.force, armour: known.armour, raids: known.raids, last };
                 ai::scout::remember(m, david, habits, known.care / 2);
             }
             Learner {
@@ -487,7 +492,7 @@ impl Session {
         (self.brain.profile.games, self.brain.profile.reviews)
     }
 
-    fn finish(&mut self) -> std::io::Result<()> {
+    fn finish(&mut self, won: bool) -> std::io::Result<()> {
         let current = profile();
         let next = &mut self.brain.profile;
         // A second finish from a reloaded save mustn't double-count this
@@ -501,6 +506,7 @@ impl Session {
             let mut known = memory();
             known.add(&self.brain.seen);
             crate::paths::write_atomic(&memory_path(), encode(&known))?;
+            crate::paths::write_atomic(&last_path(), if won { "1" } else { "2" })?;
         }
         Ok(())
     }
@@ -525,7 +531,7 @@ impl Session {
         }
         if ended {
             m.set_u8(at, 0);
-            if let Err(e) = self.finish() {
+            if let Err(e) = self.finish(m.i32(player(1) + 0x2244) == 1) {
                 eprintln!("David learning: {e}");
             }
             return false;
@@ -596,11 +602,12 @@ mod tests {
             session.brain.advance(&x, contact, true);
         }
         let mut branch = session.brain;
-        session.finish().unwrap();
+        session.finish(false).unwrap();
         assert_eq!(profile(), session.brain.profile);
+        assert_eq!(fs::read_to_string(last_path()).unwrap(), "2");
         branch.profile.head[16] = -96;
         session.brain = branch;
-        session.finish().unwrap();
+        session.finish(true).unwrap();
         assert_eq!(profile().games, 1);
         assert_eq!(memory().games, 1, "one match, whatever is reloaded");
         assert_ne!(profile(), branch.profile);

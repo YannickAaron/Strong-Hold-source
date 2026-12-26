@@ -242,13 +242,14 @@ func respond(_ args: [String]) async throws {
     print("\(first) \(second)")
 }
 
-/// The player's line, then one line per thing it can mean: key, description, what David does about it. First say which it
-/// is, then phrase the answer. A small model keeps neither facts nor promises, so the facts come from the game (`act`) and
-/// the game checks the line again (david_chat.rs `fit`).
+/// The player's line, then what David calls him (call, name), the talk so far (say, who, what) and one line per thing it can
+/// mean: key, description, what David does about it. First say which it is, then phrase the answer, a few times over. A small model keeps neither facts nor
+/// promises, so those come from the game, which checks every line again and takes the first that will do (david_chat.rs).
 @available(macOS 26, *)
 func chat(_ input: String) async throws {
     let lines = input.split(separator: "\n").map(String.init)
-    let kinds = lines.dropFirst().map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }.filter { $0.count == 3 }
+    let rows = lines.dropFirst().map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }.filter { $0.count == 3 }
+    let (talk, kinds) = (rows.filter { $0[0] == "say" }, rows.filter { $0[0] != "say" && $0[0] != "call" })
     guard let text = lines.first, !kinds.isEmpty, modelStatus() == .ready else { return }
     let model = SystemLanguageModel(guardrails: .permissiveContentTransformations)
     var key = kinds[0][0]
@@ -260,17 +261,34 @@ func chat(_ input: String) async throws {
         key = try meaning.content.value(String.self, forProperty: "kind")
     }
     guard let kind = kinds.first(where: { $0[0] == key }) else { return }
-    var line = ""
+    var said: [String] = []
     if !kind[2].isEmpty {
-        let writer = LanguageModelSession(model: model, instructions: """
-            You write dialogue for Lord David, a calm, proud, dry-witted medieval lord in a castle game. Plain modern English, short sentences, light humour. \
-            No similes, no poetry, no exclamation marks, no quotation marks. One or two short sentences, together at most 14 words.
-            """)
-        let reply = try? await writer.respond(to: "The player writes to him: \"\(text)\"\nDavid's reaction: \(kind[2])\nWrite exactly what David says to the player.",
-            options: GenerationOptions(temperature: 0.8, maximumResponseTokens: 40))
-        line = (reply?.content ?? "").replacingOccurrences(of: "\t", with: " ")
+        let traits = ["counts everything twice", "has a cook who is ruder than any enemy", "distrusts horses", "had a strict father", "sleeps badly before noon", "is proud of his books", "likes a glass of wine after work", "cannot stand mud"].shuffled()
+        let name = rows.first { $0[0] == "call" }?[1] ?? "Kleiner"
+        let before = talk.map { ($0[1] == "David" ? "David: " : "Player: ") + $0[2] + "\n" }.joined()
+        for trait in traits.prefix(3) {
+            let writer = LanguageModelSession(model: model, instructions: """
+                You are the voice of Lord David von Lindschied in a castle game: a medieval lord from the Rhineland, proud, calm and dry-witted, never cruel. He calls the player \(name) now and then. \
+                He \(trait), but that is not worth mentioning every time.
+                Answer the message as David: one or two short sentences, at most 16 words, plain modern English, dry understatement, with a small thought of his own about what was said. \
+                Never just repeat the message. No poetry, no exclamation marks, no quotation marks, no comparisons. No news about armies, fights, gold or deals.
+                Player: your castle is ugly
+                David: It was not built to please you.
+                Player: do you like beer?
+                David: After work. You keep me from both.
+                Player: i have 300 knights
+                David: Then you also have 300 horses to feed.
+                Player: i am bored
+                David: Dig a moat, \(name). It got me through two winters.
+                Player: you are a coward
+                David: I am alive. It is often confused.
+                """)
+            let reply = try? await writer.respond(to: "\(before)Player: \(text)\n[\(kind[2])]\nDavid:", options: GenerationOptions(temperature: 0.9, maximumResponseTokens: 40))
+            // the second paragraph is where it gets poetic
+            if let line = reply?.content.split(separator: "\n").first { said.append(line.replacingOccurrences(of: "\t", with: " ")) }
+        }
     }
-    print("\(key)\t\(line)")
+    print(([key] + said).joined(separator: "\t"))
 }
 
 if CommandLine.arguments.dropFirst().elementsEqual(["--chat"]), #available(macOS 26, *) {

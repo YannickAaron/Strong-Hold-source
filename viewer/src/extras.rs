@@ -255,7 +255,7 @@ impl Menu {
         for (key, label) in [
             (DIALOGUE, "On-device replies in English (LLM)"),
             (LEARN, "Learn my attacks locally (neural network)"),
-            (KEEP, "Keep my last 20 matches with him for training"),
+            (KEEP, "Keep my last 50 matches with him for training"),
         ] {
             if key == DIALOGUE && lindschied::helper().is_none() {
                 self.label(ui, out, "On-device replies unavailable in this build", x + 76.0, top + 15.0, 18.0, 0.0, DIM);

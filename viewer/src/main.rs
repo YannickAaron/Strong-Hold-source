@@ -1348,11 +1348,11 @@ impl App {
                     if let Some(line) = p.banter.message(&p.huds[0], now, menu::opt("MuteInsults", false), lindschied::enabled(lindschied::DIALOGUE)) {
                         let l = &p.huds[0].lords;
                         let name = |q: usize| self.ui.as_ref().map_or(String::new(), |u| u.text_of(&l.who[q]));
-                        let line = line.replace("{}", &name(p.banter.about.1));
+                        let line = p.chat.echo(p.banter.about.0).unwrap_or_else(|| line.replace("{}", &name(p.banter.about.1)));
                         // everybody in a LAN game reads what he says to one of them; what concerns them all is said once
                         let to_all = matches!(p.banter.about.0, "fallen" | "last");
                         let first = (1..=8).find(|&q| l.in_game[q] && l.human[q] != -1) == Some(l.me as usize);
-                        if !lan::in_game() || !to_all || first { p.chat.hear(&line, now); }
+                        if !lan::in_game() || !to_all || first { p.chat.hear(&line, p.banter.about.0, now); }
                         if let Some(d) = lindschied::seat(l).filter(|_| lan::in_game() && (!to_all || first)) {
                             let line = line.trim_start_matches("David: ");
                             lan::say_as(d as i32, if to_all { line.into() } else { lindschied::to_one(l, &name(l.me as usize), line) }, None);
@@ -1599,7 +1599,7 @@ impl App {
             p.talk = to;
             if let Some(o) = p.chat.send(&text, hud, name, lindschied::enabled(lindschied::DIALOGUE), now) { live.send(live::Cmd::Action4(o)); }
         }
-        if let Some(said) = p.chat.poll(hud, now) {
+        if let Some(said) = p.chat.poll(hud, p.banter.diary(), now) {
             p.banter.spoke(now);
             if let Some(o) = said.order { live.send(live::Cmd::Action4(o)); }
             if lan::in_game() { lan::say_as(david as i32, lindschied::to_one(&hud.lords, &name(hud.lords.me as usize), &said.line), Some(p.talk | 1 << hud.lords.me.clamp(0, 31))); }
@@ -2034,9 +2034,10 @@ fn set_windowed(window: &Window, windowed: bool) {
 }
 
 impl ApplicationHandler for App {
-    #[cfg(target_os = "macos")]
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
         if input_log::active() { self.stop_input_log("exit"); }
+        if let Some(sim) = self.play.as_mut().and_then(|p| p.live.take()) { sim.finish(); }
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {

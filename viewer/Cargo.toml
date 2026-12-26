@@ -1,6 +1,6 @@
 [package]
 name = "shc-viewer"
-version = "0.25.13"
+version = "0.25.14"
 edition = "2021"
 default-run = "shc-viewer"
 publish = false # ours: about.toml skips it (no licence scan of target/)

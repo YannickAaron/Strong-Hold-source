@@ -340,6 +340,7 @@ mod sim {
                     Ok(save) => self.save_snapshot(save, Some(ms)),
                     Err(e) => crate::saves::report(&path, Err(e), true),
                 }
+                crate::matches::keep(self, false);
             }
             self.sel = out.selected.iter().flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes())).collect();
             input_log!("result tick={} step={step} tile={:?} sh1={} lan={} selected={} id_type={:?}",
@@ -1463,6 +1464,7 @@ pub struct Thread {
     tool: Option<i32>, pub hover_at: [i32; 2], mouse_at: [i32; 2], // what the UI last sent
     pub outline: SelectionOutline,
     pub keys: [bool; 3],           // shift, ctrl, alt held (DLL_RunTick)
+    work: std::thread::JoinHandle<()>,
     rect: std::cell::Cell<[f32; 4]>, // the window's world-px rect last sent with Cmd::View (on-screen units)
     sent: ([f32; 2], [f32; 2], [bool; 3]), // the last TroopIn::Cursor
     drawn_sent: std::time::Instant,        // when the last TroopIn::Drawn went out
@@ -1499,7 +1501,7 @@ impl Thread {
         let ed_out = ed.clone();
         let saved = std::sync::Arc::new(std::sync::Mutex::new(None));
         let saved_out = saved.clone();
-        std::thread::spawn(move || {
+        let work = std::thread::spawn(move || {
             // QoS one class under the UI thread's: at the default class a busy Mac (builds, a browser) took the core away
             // for 50-400 ms in the middle of a 3 ms tick, so ticks came in bursts and walking units stopped between them.
             // User-interactive (the UI's own) kept the ticks as even but dropped more display frames under load
@@ -1523,14 +1525,14 @@ impl Thread {
             if finished {
                 let _ = ftx.send(Frame { recs: vec![], hud: l.hud(), tick: l.tick(), rot: l.rotation(), radar: None, goto: None });
             }
-            loop {
+            'match_: loop {
                 #[cfg(feature = "live")]
                 { let s = shc_sim::sound::drain(); crate::lord_react::heard(&s); crate::audio::forward(s); } // the sim's sound queue is per thread: the UI thread plays it
                 // Both peers have sent their final Turn. Keep the replay available, but never run
                 // a tick, an input-only pass or a network pause command after the result.
                 if finished {
                     #[cfg(feature = "live")]
-                    if !replay { crate::matches::keep(&mut l); }
+                    if !replay { crate::matches::keep(&mut l, true); }
                     while let Ok(cmd) = crx.recv() {
                         #[cfg(feature = "live")]
                         match cmd {
@@ -1667,11 +1669,7 @@ impl Thread {
                         #[cfg(not(feature = "live"))]
                         Ok(Cmd::SaveReplay) => {}
                         Err(mpsc::TryRecvError::Empty) => break,
-                        Err(mpsc::TryRecvError::Disconnected) => {
-                            #[cfg(feature = "live")]
-                            if !replay { crate::matches::keep(&mut l); } // he leaves: also worth knowing
-                            return;
-                        }
+                        Err(mpsc::TryRecvError::Disconnected) => break 'match_,
                     }
                 }
                 if let Some((x, y)) = hover {
@@ -1710,7 +1708,7 @@ impl Thread {
                     n += 1;
                     if l.rotation() != last_rot { (last_rot, goto) = (l.rotation(), goto.or(rot_goto.take())); }
                     *ed_out.lock().unwrap() = l.editor_info();
-                    if ftx.send(Frame { recs, hud: HudState { speed: rate, ..l.hud() }, tick: l.tick(), rot: l.rotation(), radar, goto }).is_err() { return; }
+                    if ftx.send(Frame { recs, hud: HudState { speed: rate, ..l.hud() }, tick: l.tick(), rot: l.rotation(), radar, goto }).is_err() { break; }
                 } else if input {
                     // paused: the draw pass (preview layer, panel state) without a sim step
                     l.view = rect.map(camera);
@@ -1718,7 +1716,7 @@ impl Thread {
                     finished = !replay && l.finished();
                     if l.rotation() != last_rot { (last_rot, goto) = (l.rotation(), goto.or(rot_goto.take())); }
                     *ed_out.lock().unwrap() = l.editor_info();
-                    if ftx.send(Frame { recs, hud: HudState { speed: rate, ..l.hud() }, tick: l.tick(), rot: l.rotation(), radar: None, goto }).is_err() { return; }
+                    if ftx.send(Frame { recs, hud: HudState { speed: rate, ..l.hud() }, tick: l.tick(), rot: l.rotation(), radar: None, goto }).is_err() { break; }
                 } else {
                     // Wake immediately on input. Keep running waits short: macOS
                     // coalesces longer timeouts, and LAN uses a separate channel.
@@ -1728,18 +1726,25 @@ impl Thread {
                         else { Duration::from_millis(100) };
                     match crx.recv_timeout(wait) {
                         Ok(c) => wake_command = Some(c),
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            #[cfg(feature = "live")]
-                            if !replay { crate::matches::keep(&mut l); }
-                            return;
-                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
                 }
             }
+            // the player leaves: also worth knowing
+            #[cfg(feature = "live")]
+            if !replay { crate::matches::keep(&mut l, true); }
         });
-        Self { tx, rx, tick, rot, verdict, tool: None, hover_at: [i32::MIN; 2], mouse_at: [i32::MIN; 2], outline: Default::default(),
+        Self { tx, rx, work, tick, rot, verdict, tool: None, hover_at: [i32::MIN; 2], mouse_at: [i32::MIN; 2], outline: Default::default(),
             keys: [false; 3], rect: Default::default(), sent: ([f32::NAN; 2], [0.0; 2], [false; 3]), drawn_sent: std::time::Instant::now(), cursor: None, stats, ed, saved, replay, multiplayer }
+    }
+
+    /// The app quits: the thread ends and writes the match down first (matches.rs), a second of work.
+    pub fn finish(self) {
+        let Self { tx, rx, work, .. } = self;
+        drop((tx, rx));
+        let start = std::time::Instant::now();
+        while !work.is_finished() && start.elapsed().as_secs() < 10 { std::thread::sleep(std::time::Duration::from_millis(5)); }
     }
 
     /// Send DLL_StartMapAction once per change, ahead of any click or drag.

@@ -427,7 +427,7 @@ mod tests {
         assert!(l.join("trailer.webm").exists() && l.join("face.png").exists() && l.join("sprite/sprites.tsv").exists());
         assert_eq!(std::fs::read_dir(&m).unwrap().count(), 66, "44 wav (30 lines + lobby add / kick + 12 reactions) + 20 webm + text.txt + react.txt");
         let c = custom_lords::load(&l).expect("loads");
-        assert_eq!(c.version, "2.4");
+        assert_eq!(c.version, "2.5");
         assert_eq!(c.config[305], 4);
         assert_eq!(c.aivs.len(), 8);
         assert_eq!(checksum(&c), GOLDEN, "the zip must match the playtested config and castles");

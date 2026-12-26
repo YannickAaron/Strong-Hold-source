@@ -5,7 +5,7 @@ Crusader: Definitive Edition, **except the simulation** (`sim/`). It's here so y
 Mac before you trust the DMG: every line that uses the network, your Steam sign-in, your disk or other programs is in
 this repository.
 
-Snapshot v0.25.13 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
+Snapshot v0.25.14 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
 
 ## What's here
 
@@ -32,7 +32,7 @@ Also not here: game files of any kind. The app gets those from your own copy of 
 
 - **Lord David:** `viewer/src/opponent.rs` and `viewer/src/opponent_weights.rs` implement the optional
   local approach predictor. `viewer/src/saves.rs` keeps its state beside native saves. `viewer/src/matches.rs`
-  keeps your last 20 solo matches against him as replays and, on your click, makes a zip of the newest one and opens
+  keeps your last 50 matches against him, solo and LAN, as replays and, on your click, makes a zip of the newest one and opens
   a draft post in the browser; it sends nothing. `viewer/src/david_chat.rs` is the talk with him,
   `viewer/src/lindschied.rs` his own remarks. Both use `viewer/david_dialogue.swift`, a helper around the Mac's
   on-device model: it gets your message to David and a list of topics, or four labels about an event, and has no

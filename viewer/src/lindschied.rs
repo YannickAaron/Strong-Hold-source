@@ -10,7 +10,7 @@ pub(crate) const V16_CHECKSUM: u64 = 17084045399404188445;
 pub(crate) const V17_CHECKSUM: u64 = 7665664517318106139;
 pub(crate) const V20_CHECKSUM: u64 = 14971416520348099156;
 pub(crate) const V21_CHECKSUM: u64 = 14912183795598955306;
-pub(crate) const V23_CHECKSUM: u64 = 2063844772567824223; // and 2.4
+pub(crate) const V23_CHECKSUM: u64 = 2063844772567824223; // and 2.4 and 2.5
 
 pub const DIALOGUE: &str = "DavidLocalDialogue";
 pub const LEARN: &str = "DavidLocalLearning";
@@ -58,8 +58,9 @@ pub struct View {
     pub your_health: i32,
     /// lords still in the game
     pub lords: i32,
-    /// he has met you before (opponent.rs `memory`)
+    /// he has met you before (opponent.rs `memory`), and who won the last match (1: you, 2: he)
     pub known: bool,
+    pub last: i32,
     /// the player his army is out for (0: nobody) and whether it storms the castle there already
     pub target: i32,
     pub storming: bool,
@@ -74,9 +75,27 @@ pub struct View {
     pub truce: i32,
     pub price: i32,
     pub gold: i32,
+    /// how angry you have made him, 0 to 8
+    pub temper: i32,
+    /// his soldiers, and how much of the way to his target the first of them has behind him, in percent
+    pub men: i32,
+    pub road: i32,
+    /// the buildings of each of you that stand (`HOUSES`), and a bit for every lord who lives
+    pub his: [i16; 7],
+    pub yours: [i16; 7],
+    pub alive: i32,
     pub me: i32,
     pub tick: i32,
 }
+
+/// What the two of you tear down, for his accounts: one of it, several, and the game's numbers for it.
+pub const HOUSES: [(&str, &str, &[i32]); 7] = [("a farm", "farms", &[30, 31, 32, 33]), ("a hut", "huts", &[3]), ("a house", "houses", &[1]), ("a bakery", "bakeries", &[17, 34]),
+    ("a mine", "mines", &[5, 20]), ("an inn", "inns", &[22]), ("a building", "buildings", &[])];
+
+/// Something that happened between David and you, for the talk with him (david_chat.rs): `n` men, gold, health in percent or
+/// a player's number, or what was torn down.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Note { pub tick: i32, pub what: &'static str, pub n: i32, pub houses: [i16; 7] }
 
 /// The player number of Lord David, as long as the computer plays him.
 pub fn seat(l: &crate::hud::Lords) -> Option<usize> { (1..=8).find(|&p| p != l.me as usize && l.human[p] == -1 && l.who[p] == NAME) }
@@ -103,10 +122,14 @@ pub fn view(m: &shc_sim::mem::Mem, david: i32, me: i32) -> View {
     v.storming = ai::scout::storming(m, david);
     if friends && m.i32(r + 0x384c) == 2 { v.helps = m.i32(r + 0x38e4); }
     (v.truce, v.price, v.gold) = (ai::scout::truce(m, david, me), ai::scout::price(m, david, me).unwrap_or(-1), m.i32(player(me as u32) + 0x50c));
+    v.temper = ai::scout::temper(m, david, me);
     for i in 1..b::SLOTS {
-        if b::state(m, i) != 2 || m.i16(b::rec(i) + 0x2be) == 0 { continue; }
-        if b::owner(m, i) == david { v.his_fires += 1 } else if b::owner(m, i) == me { v.your_fires += 1 }
+        if b::state(m, i) != 2 { continue; }
+        let (fires, houses) = match b::owner(m, i) { p if p == david => (&mut v.his_fires, &mut v.his), p if p == me => (&mut v.your_fires, &mut v.yours), _ => continue };
+        *fires += (m.i16(b::rec(i) + 0x2be) != 0) as i32;
+        houses[HOUSES.iter().position(|h| h.2.contains(&b::kind(m, i))).unwrap_or(6)] += 1;
     }
+    let mut left = i32::MAX;
     let mut guests = [0; 9];
     for i in 1..m.i32(units::OBJ) {
         let u = units::u(i);
@@ -124,8 +147,12 @@ pub fn view(m: &shc_sim::mem::Mem, david: i32, me: i32) -> View {
             v.at_his_gate += visits(his) as i32;
             v.away += (gap(at, yours) > 60 && !visits(his)) as i32;
         } else if owner == david {
+            v.men += 1;
             v.at_your_gate += visits(yours) as i32;
-            v.on_the_road += (marching && gap(at, his) > 45 && ai::scout::marches(m.i16(u + 0x42a))) as i32;
+            if marching && ai::scout::marches(m.i16(u + 0x42a)) {
+                v.on_the_road += (gap(at, his) > 45) as i32;
+                left = left.min(gap(at, homes[v.target.clamp(0, 8) as usize]));
+            }
         } else {
             v.visitors += (visits(yours) && !ai::allied(m, owner, me)) as i32;
             guests[owner as usize] += (visits(his) && !ai::allied(m, owner, david)) as i32;
@@ -138,8 +165,11 @@ pub fn view(m: &shc_sim::mem::Mem, david: i32, me: i32) -> View {
     (v.you_burnt, v.he_burnt) = (m.i32(TORN_DOWN + me as u64 * 4), m.i32(TORN_DOWN + david as u64 * 4));
     let health = |p| match ai::build::lord_unit(m, p) { 0 => 0, u => (m.i32(units::u(u) + 0x3c8) as i64 * 100 / m.i32(units::u(u) + 0x3cc).max(1) as i64) as i32 };
     (v.his_health, v.your_health) = (health(david), health(me));
-    v.lords = (1..=8).filter(|&p| ai::build::lord_unit(m, p) != 0).count() as i32;
-    v.known = ai::scout::habits(m, david) != Default::default();
+    v.alive = (1..=8).filter(|&p| ai::build::lord_unit(m, p) != 0).map(|p| 1 << p).sum();
+    v.lords = v.alive.count_ones() as i32;
+    if v.target > 0 && left < i32::MAX { v.road = 100 - (left * 100 / gap(his, homes[v.target.clamp(0, 8) as usize]).max(1)).clamp(0, 100); }
+    let habits = ai::scout::habits(m, david);
+    (v.known, v.last) = (habits != Default::default(), habits.last);
     v
 }
 
@@ -153,6 +183,10 @@ const OCCASIONS: &[Occasion] = &[
     ("neighbour", 100_000, &["David: So close, Kleiner. I can smell your bread from here.", "David: We are neighbours. Keep your goats off my land."],
         &["David: Neighbours and friends. We share the watch, Freund."]),
     ("again", 100_000, &["David: You again, Kleiner. I remember how you fight.", "David: We have met before. I made a few notes."],
+        &["David: Side by side this time, Freund. Good."]),
+    ("rematch", 100_000, &["David: You again, Kleiner. The last one was yours. I made a few notes.", "David: You won the last time. I have not slept well since."],
+        &["David: Side by side this time, Freund. Good."]),
+    ("back", 100_000, &["David: You again? I still have your banner from the last time.", "David: Back for more, Kleiner? I like persistence."],
         &["David: Side by side this time, Freund. Good."]),
     ("archers", 400, &["David: Arrows against good steel? Bold.", "David: All bows and no shields. We shall see."], &[]),
     ("steel", 400, &["David: So much armour. My crossbowmen are delighted.", "David: Expensive men. I will try not to dent them."], &[]),
@@ -354,6 +388,8 @@ struct War {
     spoken: Vec<(&'static str, Instant, usize)>,
     waiting: Vec<(&'static str, Instant)>,
     lines: usize,
+    /// the whole match
+    diary: Vec<Note>,
 }
 
 impl War {
@@ -364,7 +400,7 @@ impl War {
         let mut seen = vec![];
         let mut on = |tag, yes: bool| if yes { seen.push(tag) };
         let first = old.tick < 250 && now.tick >= 250;
-        on(if now.known { "again" } else if now.distance < 110 { "neighbour" } else { "hello" }, first);
+        on(if now.last == 1 { "rematch" } else if now.last == 2 { "back" } else if now.known { "again" } else if now.distance < 110 { "neighbour" } else { "hello" }, first);
         on("recruits", now.army >= 10 && old.army < 10);
         on("engines", now.engines > 0 && old.engines == 0);
         on("unguarded", now.tick > 3500 && now.army < 6 && now.tick / 750 != old.tick / 750);
@@ -392,10 +428,12 @@ impl War {
         on("riders", grown && now.riders > 400);
         // an attack is over when almost nobody of it is left at the gate; it was beaten if it had been a real one
         let [yours, his] = &mut self.siege;
+        let mut notes = vec![];
         for (most, count, tag) in [(yours, now.at_his_gate, "beaten"), (his, now.at_your_gate, "repelled")] {
             *most = (*most).max(count);
             if *most >= 8 && count * 6 <= *most {
                 on(tag, true);
+                notes.push((tag, *most, [0; 7]));
                 *most = 0;
             } else if count == 0 { *most = 0; }
         }
@@ -406,6 +444,29 @@ impl War {
         }
         if clock.duration_since(*since) >= Duration::from_secs(30) { (*since, *base) = (clock, count); }
         self.waiting.extend(seen.into_iter().map(|tag| (tag, clock)));
+
+        // His diary. What stood a second ago and is gone was torn down, unless more is gone than the game has counted: then
+        // some of it was the owner's own doing, and he only knows how many.
+        for (tag, before, after, n) in [("raided", old.his, now.his, now.you_burnt - old.you_burnt), ("razed", old.yours, now.yours, now.he_burnt - old.he_burnt)] {
+            let mut gone: [i16; 7] = std::array::from_fn(|k| (before[k] - after[k]).max(0));
+            if gone.iter().sum::<i16>() as i32 > n { gone = [0, 0, 0, 0, 0, 0, n as i16]; }
+            if n > 0 { notes.push((tag, n, gone)); }
+        }
+        notes.extend((1..=8).filter(|q| old.alive >> q & 1 == 1 && now.alive >> q & 1 == 0).map(|q| ("fallen", q, [0; 7])));
+        for (tag, yes, n) in [("peace", old.truce == 0 && now.truce > 0, old.price.max(0)), ("broken", old.truce > 200 && now.truce == 0, 0), ("turned", turned(&old, now) && old.target == now.me, now.army),
+            ("wounded", now.his_health < old.his_health, now.his_health), ("struck", now.your_health < old.your_health, now.your_health)] {
+            if yes { notes.push((tag, n, [0; 7])); }
+        }
+        for (what, n, houses) in notes {
+            // one raid is one note, however long it takes
+            match self.diary.iter_mut().rev().find(|d| d.what == what && now.tick - d.tick < 2400).filter(|_| what != "fallen") {
+                Some(d) => {
+                    d.n = if matches!(what, "raided" | "razed") { d.n + n } else { n };
+                    for (all, more) in d.houses.iter_mut().zip(houses) { *all += more; }
+                }
+                None => self.diary.push(Note { tick: now.tick, what, n, houses }),
+            }
+        }
     }
 
     /// The next thing worth saying: the most urgent that is fresh and not worn out.
@@ -446,6 +507,7 @@ pub(crate) struct Banter {
 impl Banter {
     /// He has just answered in the chat: his next remark can wait.
     pub fn spoke(&mut self, now: Instant) { self.last = Some(now); }
+    pub fn diary(&self) -> &[Note] { &self.war.diary }
 
     pub fn taunted(&mut self, now: Instant) {
         self.pending = None;
@@ -657,8 +719,8 @@ fn he_speaks_about_what_happens_and_does_not_repeat_himself() {
     said.dedup();
     assert_eq!(said.len(), 3);
     // his greeting depends on how close you live and whether he knows you
-    for (distance, known, tag) in [(200, false, "hello"), (80, false, "neighbour"), (80, true, "again")] {
-        let (mut war, v) = (War::default(), View { distance, known, tick: 240, ..quiet });
+    for (distance, known, last, tag) in [(200, false, 0, "hello"), (80, false, 0, "neighbour"), (80, true, 0, "again"), (80, true, 1, "rematch"), (200, true, 2, "back")] {
+        let (mut war, v) = (War::default(), View { distance, known, last, tick: 240, ..quiet });
         war.watch(&v, start, false);
         war.watch(&View { tick: 260, ..v }, at(1), false);
         assert_eq!(war.next(at(1), false).unwrap().0, tag);
@@ -669,6 +731,30 @@ fn he_speaks_about_what_happens_and_does_not_repeat_himself() {
             assert!(line.starts_with("David: ") && line.len() <= 76 && !line.contains("  "), "{line}");
         }
     }
+}
+
+#[test]
+fn his_diary_knows_what_happened() {
+    let start = Instant::now();
+    let quiet = View { army: 40, his_health: 100, your_health: 100, lords: 3, alive: 0b1110, his: [9, 20, 6, 4, 1, 0, 12], yours: [6, 9, 5, 2, 0, 1, 9], price: 250, me: 1, ..Default::default() };
+    let mut war = War::default();
+    let mut look = |t: u64, v: View| war.watch(&View { tick: 1000 + t as i32 * 40, ..v }, start + Duration::from_secs(t), false);
+    look(0, quiet);
+    // you burn two of his farms and a hut within a minute, while he builds a house; then he takes a bakery, and you pull down a farm yourself
+    look(20, View { his: [8, 20, 6, 4, 1, 0, 12], you_burnt: 1, ..quiet });
+    look(40, View { his: [7, 19, 7, 4, 1, 0, 12], you_burnt: 3, ..quiet });
+    let quiet = View { his: [7, 19, 7, 4, 1, 0, 12], you_burnt: 3, ..quiet };
+    look(45, quiet);
+    look(90, View { yours: [5, 9, 5, 1, 0, 1, 9], he_burnt: 1, ..quiet });
+    let quiet = View { yours: [5, 9, 5, 1, 0, 1, 9], he_burnt: 1, ..quiet };
+    look(120, View { at_his_gate: 30, ..quiet });
+    look(150, View { at_his_gate: 2, ..quiet });
+    look(180, View { truce: 12_000, ..quiet });
+    look(200, quiet);
+    look(230, View { alive: 0b0110, lords: 2, ..quiet });
+    let told: Vec<_> = war.diary.iter().map(|n| (n.tick, n.what, n.n, n.houses)).collect();
+    let none = [0; 7];
+    assert_eq!(told, [(1800, "raided", 3, [2, 1, 0, 0, 0, 0, 0]), (4600, "razed", 1, [0, 0, 0, 0, 0, 0, 1]), (7000, "beaten", 30, none), (8200, "peace", 250, none), (9000, "broken", 0, none), (10_200, "fallen", 3, none)]);
 }
 
 #[test]

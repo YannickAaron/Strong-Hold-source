@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
 // 7: custom lords; 8: Extended rules; 9: competitive games and custom maps; 10: T + 1 gate (MIN_DELAY 2).
-const VERSION: u32 = 16; // 16: Lord David listens in the chat (chore 0x71, order 20) and speaks there himself.
+const VERSION: u32 = 17; // 16: Lord David listens in the chat (chore 0x71, order 20) and speaks there himself. 17: his castle, his temper.
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
 /// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.
@@ -3150,6 +3150,13 @@ mod tests {
         assert!(n.error.is_none(), "player {me}: {:?}", n.error);
         let checked = n.hashes_checked;
         let sums = shc_sim::mp::sync_check(l.mem()).unwrap();
+        // each of them keeps the match with David on his own computer, and nobody's name is in it
+        if ticks >= 4_800 && crate::custom_lords::in_game(3).is_some_and(|c| c.name == crate::lindschied::NAME) {
+            crate::skirmish::set_test_profile(std::env::temp_dir().join(format!("shc-lan-kept-{me}-{}", std::process::id())));
+            crate::matches::keep(&mut l, true);
+            crate::matches::tests::same_match(&crate::matches::list().pop().expect("kept"), &l, &["Wilhelmine"]);
+            let _ = std::fs::remove_dir_all(crate::skirmish::saves_dir().parent().unwrap());
+        }
         if custom && ticks >= 1600 && shc_sim::ai::strategy::revision(l.mem_ref(), 3) >= 2 {
             let plan = shc_sim::ai::scout::plan(l.mem_ref(), 3);
             eprintln!("peer {me}: custom lord plan {plan}, {checked} checks");
@@ -3255,28 +3262,29 @@ mod tests {
     fn check_lord_lan(strategy: bool) {
         if !crate::skirmish::maps_dir().join("Crater Lake.map").exists() { return; }
         use crate::{custom_lords::BASE, lord_share};
-        let ticks: i32 = std::env::var("SHC_MP_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000);
+        let ticks: i32 = std::env::var("SHC_MP_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(if strategy { 4_900 } else { 2_000 });
+        let (name, guest) = (if strategy { crate::lindschied::NAME } else { "Test Lord" }, "Wilhelmine Tatz");
         // a player folder with "Test Lord": Frederick's config, flat field names, his castles by fallback
         let dir = std::env::temp_dir().join(format!("shc-lan-lord-{strategy}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("CustomLords/Test Lord")).unwrap();
+        std::fs::create_dir_all(dir.join("CustomLords").join(name)).unwrap();
         let row: Vec<&str> = include_str!("../../re/data/ai_lords.tsv").lines().find(|l| l.starts_with("10\t")).unwrap().split('\t').skip(1).collect();
         let names = include_str!("../../re/data/aic_fields.tsv").lines().skip(1).map(|l| l.split('\t').nth(3).unwrap());
         let body: Vec<String> = names.zip(&row).take(280).map(|(n, v)| format!("\"{n}\":{v}")).collect();
         let text = if strategy {
             include_str!("../../re/lindschied/Lord David von Lindschied.lordjson").to_owned()
         } else { format!("{{\"lord\":{{{}}}}}", body.join(",")) };
-        std::fs::write(dir.join("CustomLords/Test Lord/Test Lord.lordjson"), text).unwrap();
+        std::fs::write(dir.join("CustomLords").join(name).join(format!("{name}.lordjson")), text).unwrap();
         crate::skirmish::set_test_profile(dir.clone());
         assert_eq!(crate::custom_lords::rescan(), 1);
         let mut host = Net::test_host();
         let addr = SocketAddr::from(([127, 0, 0, 1], host.port()));
-        let join = std::thread::spawn(move || Net::join(addr, "Gast").expect("join"));
+        let join = std::thread::spawn(move || Net::join(addr, guest).expect("join"));
         let t0 = Instant::now();
         while host.lobby.humans.len() < 2 && t0.elapsed() < Duration::from_secs(5) { host.poll(); std::thread::sleep(Duration::from_millis(2)); }
         let mut client = join.join().unwrap();
         let (ais, customs) = lord_share::to_wire(&[(BASE, 0)]);
-        assert_eq!((ais.clone(), customs.len(), customs[0].0.as_str()), (vec![(BASE, 0)], 1, "Test Lord"));
+        assert_eq!((ais.clone(), customs.len(), customs[0].0.as_str()), (vec![(BASE, 0)], 1, name));
         // a lord nobody has, next to Test Lord: the client reports it, the lobby marks it
         let wait = |host: &mut Net, client: &mut Net, want: Vec<String>| {
             let t = Instant::now();
@@ -3300,7 +3308,7 @@ mod tests {
         let m = game(&lobby, 1, seed).expect("custom lord game");
         if strategy { assert_eq!(shc_sim::ai::strategy::revision(&m, 3), 4); }
         assert_eq!((m.i32(0x188571c34 + 3 * 4), m.i32(shc_sim::ai::F + (3 + 0x1d) * 0x5e4)), (3 + 0x1d, 9), "the AI is the custom lord, Frederick's config");
-        assert_eq!(crate::custom_lords::in_game(3).map(|c| c.name), Some("Test Lord".into()));
+        assert_eq!(crate::custom_lords::in_game(3).map(|c| c.name), Some(name.into()));
         let done = Arc::new(std::sync::Barrier::new(2));
         let d2 = done.clone();
         let (da, db) = (dir.clone(), dir.clone()); // the player folder is per thread in tests

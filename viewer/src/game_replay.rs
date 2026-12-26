@@ -211,6 +211,8 @@ pub struct Recorder {
     steps: u64, // stepping ticks recorded (autosave)
     /// King of the Hill at the start (Live sets it before the first tap call; None inside = conquest), koth.rs
     pub hill: Option<Option<crate::koth::Hill>>,
+    /// The file this match is kept in, once it is (matches.rs).
+    pub kept: Option<std::path::PathBuf>,
 }
 
 /// The start snapshot: a copy of the memory (~60 ms) compressed on a worker (~200 ms), joined when a replay is made.
@@ -287,15 +289,21 @@ impl Recorder {
 
     /// Everything recorded so far, as a file (`Replay::write`).
     pub fn replay(&mut self, m: &Mem) -> Option<Replay> {
+        let (rep, frames) = self.cut(m)?;
+        rep.with(&frames)
+    }
+
+    /// The same with the frames still packed, for `Replay::with` on another thread: a copy of a few MB at most.
+    pub fn cut(&mut self, m: &Mem) -> Option<(Replay, Vec<u8>)> {
         if let Some(Start::Pending(_)) = self.start {
             let Some(Start::Pending(h)) = self.start.take() else { unreachable!() };
             self.start = Some(Start::Done(Arc::new(h.join().ok()?)));
         }
         let Some(Start::Done(start)) = &self.start else { return None };
-        Some(Replay {
-            start: start.clone(), frames: Arc::new(decode(&self.buf)?), start_tick: self.start_tick,
+        Some((Replay {
+            start: start.clone(), frames: Arc::default(), start_tick: self.start_tick,
             map: map_name(m), play_ms: self.play_ms, preview: vec![], hill: self.hill.clone().flatten(), about: String::new(),
-        })
+        }, self.buf.clone()))
     }
 }
 
@@ -321,6 +329,8 @@ pub struct Replay {
 }
 
 impl Replay {
+    /// With the frames of `Recorder::cut`.
+    pub fn with(self, frames: &[u8]) -> Option<Self> { Some(Replay { frames: Arc::new(decode(frames)?), ..self }) }
     pub fn ticks(&self) -> usize { self.frames.iter().filter(|f| f.steps()).count() }
 
     /// `SHCREPLAY1\n`, then u32-length blobs: info (`key=value` lines), preview, start (lz4), frames (lz4).
