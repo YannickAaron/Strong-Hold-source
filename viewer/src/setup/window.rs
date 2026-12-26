@@ -3,6 +3,7 @@
 //! loop (winit isn't running yet); buttons queue their tag like macos.rs' menu. Look: dark leather, gold Copperplate,
 //! Baskerville, crimson buttons; once a copy of the game is on the Mac, its own loading-screen art fills the back.
 use super::{steam, Dirs};
+use crate::lang::{tr, trf};
 use objc2::{declare_class, msg_send_id, mutability, rc::Retained, runtime::AnyObject, sel, ClassType, DeclaredClass};
 use objc2_app_kit::*;
 use objc2_foundation::*;
@@ -81,6 +82,7 @@ struct Ui {
 }
 
 fn label(mtm: MainThreadMarker, view: &NSView, text: &str, f: Retained<NSFont>, color: &NSColor, frame: NSRect, wrap: bool) -> Retained<NSTextField> {
+    let text = tr(text);
     let l = unsafe { if wrap { NSTextField::wrappingLabelWithString(&ns(text), mtm) } else { NSTextField::labelWithString(&ns(text), mtm) } };
     unsafe {
         l.setFont(Some(&f));
@@ -102,7 +104,7 @@ impl Ui {
         };
         unsafe {
             win.setReleasedWhenClosed(false);
-            win.setTitle(&ns(title));
+            win.setTitle(&ns(tr(title)));
             win.setBackgroundColor(Some(&rgb(0.12, 0.085, 0.055)));
             if let Some(a) = NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) { win.setAppearance(Some(&a)); }
         }
@@ -140,7 +142,7 @@ impl Ui {
         let status = label(mtm, &view, "", font("Baskerville", 15.0), &dim, at(42.0, 260.0, 596.0, 44.0), true);
         let note = label(mtm, &view, "", font("Baskerville-Italic", 13.0), &dim, at(42.0, 456.0, 596.0, 36.0), true);
         let buttons = TITLES.iter().enumerate().map(|(i, t)| {
-            let b = unsafe { NSButton::buttonWithTitle_target_action(&ns(t), Some(target as &AnyObject), Some(sel!(shcSetup:)), mtm) };
+            let b = unsafe { NSButton::buttonWithTitle_target_action(&ns(tr(t)), Some(target as &AnyObject), Some(sel!(shcSetup:)), mtm) };
             unsafe {
                 b.setTag(i as isize);
                 b.setFont(Some(&font("Baskerville-SemiBold", 15.0)));
@@ -174,7 +176,7 @@ impl Ui {
         }
     }
 
-    fn text(l: &NSTextField, s: &str) { unsafe { l.setStringValue(&ns(s)); } }
+    fn text(l: &NSTextField, s: &str) { unsafe { l.setStringValue(&ns(tr(s))); } }
 
     /// Which parts are visible: checklist, QR, fields (bit 0 user, 1 password, 2 code), progress.
     fn show(&self, checks: bool, qr: bool, fields: u8, bar: bool) {
@@ -235,14 +237,14 @@ fn qr_bmp(rows: &[Vec<bool>]) -> Vec<u8> {
 fn menu(mtm: MainThreadMarker, app: &NSApplication, target: &'static Target) {
     let bar = NSMenu::new(mtm);
     let add = |title: &str, items: &[(&str, objc2::runtime::Sel, &str)]| {
-        let m = unsafe { NSMenu::initWithTitle(mtm.alloc(), &ns(title)) };
-        for (t, a, k) in items { m.addItem(&*unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns(t), Some(*a), &ns(k)) }); }
+        let m = unsafe { NSMenu::initWithTitle(mtm.alloc(), &ns(tr(title))) };
+        for (t, a, k) in items { m.addItem(&*unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns(tr(t)), Some(*a), &ns(k)) }); }
         let top = NSMenuItem::new(mtm);
         top.setSubmenu(Some(&m));
         bar.addItem(&top);
     };
     add("", &[]);
-    let quit = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns("Quit Strong Hold"), Some(sel!(shcSetup:)), &ns("q")) };
+    let quit = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &ns(tr("Quit Strong Hold")), Some(sel!(shcSetup:)), &ns("q")) };
     unsafe { quit.setTarget(Some(target as &AnyObject)); quit.setTag(QUIT as isize); }
     unsafe { bar.itemAtIndex(0).and_then(|i| i.submenu()) }.unwrap().addItem(&quit);
     add("Edit", &[("Cut", sel!(cut:), "x"), ("Copy", sel!(copy:), "c"), ("Paste", sel!(paste:), "v"), ("Select All", sel!(selectAll:), "a")]);
@@ -255,6 +257,9 @@ struct Checks { free: Option<u64>, online: Option<bool> }
 /// files": sign in, fetch only those into the earlier download, back to the game (true) also on Cancel / close; the
 /// export of the new videos runs in the game (mod.rs more()).
 pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
+    // Setup runs before the viewer loads its texts and restarts the process when done.
+    let locale = update.and_then(|u| u.locale);
+    if let Some(code) = locale { crate::lang::set(code); }
     let mtm = MainThreadMarker::new().expect("setup runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
@@ -264,17 +269,29 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
     unsafe { app.finishLaunching(); }
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
-    let ui = Ui::new(mtm, target, if update.is_some() { ("Strong Hold: New Game Files", "Definitive Edition, on your Mac. New game files.") }
+    let pack_title = locale.map(|code| trf("Language pack · {}", &[&crate::lang::name(code)]));
+    let ui = Ui::new(mtm, target, if let Some(title) = pack_title.as_deref() { ("Strong Hold: Language Pack", title) }
+        else if update.is_some() { ("Strong Hold: New Game Files", "Definitive Edition, on your Mac. New game files.") }
         else if crate::ipa::template().is_some() { ("Strong Hold iPhone Builder: Setup", "Definitive Edition, for your iPhone. First the game files.") }
         else { ("Strong Hold: First-Time Setup", "Definitive Edition, on your Mac. First-time setup.") });
     let gold = rgb(0.86, 0.71, 0.38);
     let red = rgb(0.90, 0.38, 0.30);
-    let dl_dir = crate::paths::downloaded();
+    let pack = locale.map(super::pack_dir);
+    let dl_dir = pack.as_ref().map(|p| p.with_extension("partial")).unwrap_or_else(crate::paths::downloaded);
+    let language_depot = locale.and_then(steam::language_depot);
+    let deps = language_depot.as_ref().map_or(&steam::DEPOTS[..], std::slice::from_ref);
+    let parts = deps.len();
     let _ = std::fs::create_dir_all(crate::paths::app_data());
     let mut filelist = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("Resources/steam_files.txt"))).filter(|p| p.exists())
         .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/steam_files.txt")));
     // update: only the missing files; a new pinned build refreshes all (DepotDownloader skips what's unchanged)
-    if let Some(u) = update.filter(|u| !u.new_build) {
+    if locale.is_some() {
+        filelist = dl_dir.with_extension("txt");
+        if let Err(e) = std::fs::create_dir_all(filelist.parent().unwrap()).and_then(|_| std::fs::write(&filelist, super::LANGUAGE_FILES)) {
+            eprintln!("setup: cannot prepare language download: {e}");
+            return false;
+        }
+    } else if let Some(u) = update.filter(|u| !u.new_build) {
         let f = crate::paths::app_data().join("steam_update_files.txt");
         if std::fs::write(&f, super::filelist(&u.files)).is_ok() { filelist = f; }
     }
@@ -322,7 +339,7 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
             st
         };
         let start_dl = |login: steam::Login, pinned: bool| -> Result<steam::Download, String> {
-            steam::Download::start(&dl_dir, &filelist, login, pinned, crate::lang::steam(&crate::lang::locale())).map_err(|e| format!("Couldn't start Valve's DepotDownloader ({}): {e}", steam::tool().display()))
+            steam::Download::start(&dl_dir, &filelist, login, pinned, deps).map_err(|e| trf("Couldn't start DepotDownloader ({}): {}", &[&steam::tool().display(), &e]))
         };
 
         if let Some(&b) = auto.last() { if !dirty && unsafe { !ui.buttons[b].isHidden() } { auto.pop(); CLICKS.lock().unwrap().push(b as isize); } }
@@ -340,7 +357,7 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
                     let user = unsafe { ui.fields[0].stringValue() }.to_string();
                     let pass = unsafe { ui.fields[1].stringValue() }.to_string();
                     unsafe { ui.fields[1].setStringValue(&ns("")); }
-                    if user.trim().is_empty() || pass.is_empty() { Ui::text(&ui.status, "Enter your Steam user name and password."); continue; }
+                    if user.trim().is_empty() || pass.is_empty() { error = "Enter your Steam user name and password.".into(); continue; }
                     match start_dl(steam::Login::Password(user.trim().to_string()), pinned) {
                         Ok(x) => { dl = Some(x); password = Some(pass); stage = Stage::SignIn(SignIn::Starting); }
                         Err(e) => { error = e; stage = Stage::Failed; }
@@ -389,7 +406,7 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
                 steam::Ev::Qr(rows) => { Ui::image(&ui.qr, &qr_bmp(&rows)); stage = Stage::SignIn(SignIn::Qr); }
                 steam::Ev::Password => if let (Some(x), Some(p)) = (&mut dl, password.take()) { x.answer(&p); },
                 steam::Ev::TwoFactor | steam::Ev::EmailCode => { stage = Stage::SignIn(SignIn::Code); ui.win.makeFirstResponder(Some(&ui.fields[2])); }
-                steam::Ev::WrongCode => { Ui::text(&ui.status, "That code didn't work. Enter the current one."); stage = Stage::SignIn(SignIn::Code); }
+                steam::Ev::WrongCode => { error = "That code didn't work. Enter the current one.".into(); stage = Stage::SignIn(SignIn::Code); }
                 steam::Ev::ApproveOnPhone => stage = Stage::SignIn(SignIn::Approve),
                 steam::Ev::LoggedIn => { stage = Stage::Download; depot = (1, 0.0); }
                 steam::Ev::Progress(n, f) => { stage = Stage::Download; depot = (n, f); }
@@ -397,7 +414,19 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
                     let ok = dl.as_mut().is_some_and(|x| x.wait_ok());
                     dl = None;
                     match r {
-                        Ok(()) if ok && update.is_some() => { super::mark_build(pinned); ui.win.orderOut(None); return true; }
+                        Ok(()) if ok && update.is_some() => {
+                            if let (Some(code), Some(dest)) = (locale, &pack) {
+                                if let Err(e) = super::install_pack(&dl_dir, dest, code) {
+                                    error = e;
+                                    stage = Stage::Failed;
+                                    continue;
+                                }
+                            } else {
+                                super::mark_build(pinned);
+                            }
+                            ui.win.orderOut(None);
+                            return true;
+                        }
                         Ok(()) if ok && super::is_game(&dl_dir) => { super::mark_build(pinned); found = Some(dl_dir.clone()); extract = Some(start_extract(dl_dir.clone())); stage = Stage::Extract; }
                         Err(steam::Fail::ManifestGone) if pinned => {
                             // the supported build is gone from Steam: try the current one (the export checks the DLL)
@@ -407,6 +436,7 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
                             if let Ok(x) = start_dl(steam::Login::Qr, false) { dl = Some(x); stage = Stage::SignIn(SignIn::Starting); }
                         }
                         Ok(()) => { error = "The download finished, but the game's files are incomplete. Try again.".into(); stage = Stage::Failed; }
+                        Err(steam::Fail::DiskFull) if locale.is_some() => { error = "Not enough disk space for the language pack.".into(); stage = Stage::Failed; }
                         Err(f) => { error = f.message(); stage = Stage::Failed; }
                     }
                 }
@@ -432,32 +462,44 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
         }
         if stage == Stage::Download {
             unsafe { ui.bar.setDoubleValue(depot.1 as f64); }
-            let what = if update.is_some() { "the new game files" } else { "your game" };
-            Ui::text(&ui.status, &format!("Downloading {what} from Steam (part {} of 2)…  {:.0} %", depot.0.min(2), depot.1 * 100.0));
+            let percent = format!("{:.0} %", depot.1 * 100.0);
+            if locale.is_some() {
+                Ui::text(&ui.status, &percent);
+            } else {
+                let what = if update.is_some() { "the new game files" } else { "your game" };
+                Ui::text(&ui.status, &format!("Downloading {what} from Steam (part {} of {parts})…  {percent}", depot.0.min(parts)));
+            }
         }
 
         if !dirty { continue; }
         dirty = false;
         let mark = |l: &NSTextField, ok: Option<bool>, text: &str| {
-            Ui::text(l, &format!("{}  {text}", match ok { Some(true) => "✓", Some(false) => "✗", None => "•" }));
+            Ui::text(l, &format!("{}  {}", match ok { Some(true) => "✓", Some(false) => "✗", None => "•" }, tr(text)));
             unsafe { l.setTextColor(Some(if ok == Some(false) { &red } else { &gold })); }
         };
         match stage {
             Stage::Check if update.is_some() => {
                 let need = update.map_or(0, |u| u.bytes) + 1_000_000_000; // + the new videos' export
                 let space_ok = checks.free.map(|f| f >= need);
-                Ui::text(&ui.body, &if update.is_some_and(|u| u.new_build) {
+                Ui::text(&ui.body, &if locale.is_some() {
+                    "Download this language pack from Steam. Your existing game files will be kept.".to_string()
+                } else if update.is_some_and(|u| u.new_build) {
                     "This version of Strong Hold uses a newer version of the game. Setup updates your downloaded copy from Steam with your account; only what changed is downloaded.".to_string()
                 } else {
                     format!("This version of Strong Hold uses more of the game's files: videos and pictures, {mb} MB. Setup downloads only those from Steam with your account, then the game goes on.")
                 });
-                mark(&ui.checks[0], Some(true), "Your downloaded copy of the game");
-                mark(&ui.checks[1], space_ok, &format!("Free disk space: {:.1} GB (needs about {:.1} GB)", checks.free.unwrap_or(0) as f64 / 1e9, need as f64 / 1e9));
+                mark(&ui.checks[0], Some(true), if locale.is_some() { "Game files found" } else { "Your downloaded copy of the game" });
+                let gb = |bytes: u64| {
+                    let value = format!("{:.1}", bytes as f64 / 1e9);
+                    if matches!(locale, Some("plPL" | "deDE")) { value.replace('.', ",") } else { value }
+                };
+                mark(&ui.checks[1], space_ok, &trf("Free disk space: {} GB (needs about {} GB)", &[&gb(checks.free.unwrap_or(0)), &gb(need)]));
                 mark(&ui.checks[2], checks.online, match checks.online { None => "Internet connection: checking…", Some(true) => "Internet connection", Some(false) => "No connection to Steam: check your internet" });
                 Ui::text(&ui.checks[3], "");
                 let ok = space_ok != Some(false) && checks.online == Some(true);
                 ui.buttons(if ok { &[DOWNLOAD, CANCEL] } else { &[RECHECK, CANCEL] });
-                Ui::text(&ui.note, "Cancel plays on without them: the game works as before, and the main menu offers them again.");
+                Ui::text(&ui.note, if locale.is_some() { "Cancel to return to the game. You can try again in Player Settings." }
+                    else { "Cancel plays on without them: the game works as before, and the main menu offers them again." });
                 ui.show(true, false, 0, false);
             }
             Stage::Check => {
@@ -489,14 +531,17 @@ pub fn run(d: &Dirs, update: Option<&super::Update>) -> bool {
                     SignIn::Code => ("Steam Guard: enter the code from your Steam app or the email Steam sent you.", 0b100, &[SEND_CODE, CANCEL]),
                     SignIn::Approve => ("Steam Guard: open the Steam app on your phone and approve this sign-in.", 0, &[CANCEL]),
                 };
-                Ui::text(&ui.body, &if error.is_empty() { body.to_string() } else { format!("{error} {body}") });
+                // The progress status is hidden during sign-in. Show validation errors with the prompt.
+                if error.is_empty() { Ui::text(&ui.body, body); }
+                else { Ui::text(&ui.body, &format!("{} {}", tr(&error), tr(body))); }
                 error.clear();
                 ui.show(false, m == SignIn::Qr, fields, false);
                 ui.buttons(buttons);
-                Ui::text(&ui.note, "Your sign-in goes to Steam through Valve's DepotDownloader. The password is handed over once and never saved.");
+                Ui::text(&ui.note, "DepotDownloader signs you in to Steam. Your password is used once and never saved.");
             }
             Stage::Download => {
                 Ui::text(&ui.body, &match update {
+                    Some(_) if locale.is_some() => "Downloading language files from Steam…".into(),
                     Some(u) if !u.new_build => format!("Signed in. Downloading the new game files ({mb} MB). If this stops, Try Again continues where it left off."),
                     Some(_) => "Signed in. Updating your copy of the game. If this stops, Try Again continues where it left off.".into(),
                     None => "Signed in. Downloading the game's files (about 5.7 GB). You can keep using your Mac; if this stops, Try Again continues where it left off.".into(),

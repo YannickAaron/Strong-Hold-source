@@ -802,7 +802,7 @@
 2325826 Stronghold Crusader Definitive Edition_Data/Assets/GUI/Video/front_end_background_low.webm
 13584150 Stronghold Crusader Definitive Edition_Data/Assets/GUI/Video/intro-low.webm
 3693056 Stronghold Crusader Definitive Edition_Data/Managed/Assembly-CSharp.dll
-1396729 Stronghold Crusader Definitive Edition_Data/Plugins/x86_64/CrusaderDE.dll
+3451392 Stronghold Crusader Definitive Edition_Data/Plugins/x86_64/CrusaderDE.dll
 152440 Stronghold Crusader Definitive Edition_Data/StreamingAssets/EnglishSpeech/AI/ab_add_player_01.wav
 576660 Stronghold Crusader Definitive Edition_Data/StreamingAssets/EnglishSpeech/AI/ab_ally_death_01.wav
 353816 Stronghold Crusader Definitive Edition_Data/StreamingAssets/EnglishSpeech/AI/ab_anger_01.wav

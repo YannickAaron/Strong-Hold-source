@@ -413,8 +413,11 @@ impl Menu {
             let p = self.r(x, y, w, 26.0);
             if Self::inside(p, cursor) && !self.lst.popup_open() { Ui::fill(out, p, [0.44, 0.04, 0.01, 1.0]); }
             let active = self.lst.sort == sort;
-            let at = if sort == 0 { 87.0 } else { x + w / 2.0 - if active { 5.0 } else { 0.0 } };
-            self.label(ui, out, label, at, y + 13.0, 14.0, if sort == 0 { 0.0 } else { 0.5 }, if active { GOLD } else { CREAM });
+            // Leave room for the sort arrow even with longer translated headings.
+            let room = w - if active { 16.0 } else { 0.0 };
+            let at = if sort == 0 { 87.0 } else { x + room / 2.0 };
+            let size = 14.0 * (room / ui.tw(label, 14.0)).min(1.0);
+            self.label(ui, out, label, at, y + 13.0, size, if sort == 0 { 0.0 } else { 0.5 }, if active { GOLD } else { CREAM });
             if active { self.map_arrow(out, x + w - 9.0, y + 13.0, self.lst.asc, GOLD); }
             self.hits.push((p, Act::Lobby(A::Sort(sort))));
         }
@@ -439,7 +442,8 @@ impl Menu {
             self.img_button(ui, out, ["UI-Buttons L009", "UI-Buttons L010", "UI-Buttons L009"], 55.0 + width, y, 32.0, 32.0, Some(Act::Lobby(A::ClearSearch)), cursor);
         }
         let n = self.files.len();
-        let range = if n <= grid.rows { format!("{n} {}", crate::lang::tr(if n == 1 { "Map" } else { "Maps" })) }
+        let range = if n == 1 { crate::lang::trf("{} Map", &[&n]) }
+            else if n <= grid.rows { crate::lang::trf("{} Maps", &[&n]) }
             else { format!("{}–{} / {n}", self.scroll + 1, self.scroll + grid.rows) };
         self.label(ui, out, &range, count_x, count_y, 15.0, 0.5, ink);
         if solo.is_none() {
@@ -654,7 +658,11 @@ fn map_search_accepts_translated_characters() {
     m.map_search_text("HÜGEL \nSüd-");
     let path = std::path::Path::new("Süd-Tor am Hügel.map");
     assert!(matching_name(None, path, &m.lst.filter.to_lowercase()).is_some());
-    m.map_search_text(&"ä".repeat(32));
+    m.lst.filter.clear();
+    m.map_search_text("ŁĄKA WZGÓRZ");
+    let path = std::path::Path::new("Zielona łąka wśród wzgórz.map");
+    assert!(matching_name(None, path, &m.lst.filter.to_lowercase()).is_some());
+    m.map_search_text(&"ą".repeat(32));
     assert_eq!(m.lst.filter.chars().count(), 32);
     m.lobby_key("Backspace");
     assert_eq!(m.lst.filter.chars().count(), 31);
@@ -783,7 +791,9 @@ fn lobby_list_and_options() {
     act(&mut m, Act::Lobby(A::ModePick(crate::koth::TARGETS[2])));
     assert!(m.lst.mode && matches!(&m.screen, Screen::Lobby(l) if l.hill == 600), "King of the Hill, Long");
     assert!(m.back().is_none() && !m.lst.mode && matches!(m.screen, Screen::Lobby(_)), "Esc closes the picker first");
-    assert_eq!(crate::koth::mode_name(600), "King of the Hill · Long");
+    let mode = crate::lang::tr("King of the Hill");
+    let length = crate::lang::tr("Long");
+    assert_eq!(crate::koth::mode_name(600), format!("{mode} · {length}"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

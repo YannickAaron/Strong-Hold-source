@@ -54,6 +54,24 @@ pub fn greeting(name: &str, month: i64, day: i64, thursday: bool, custom: bool) 
     "general_startgame.wav".into()
 }
 
+/// The last folder wins for matching recordings. Keep English for missing lines.
+#[cfg(any(feature = "live", test))]
+fn speech_folders(dir: &std::path::Path, local: Option<&std::path::Path>, english: bool) -> Vec<std::path::PathBuf> {
+    let mut folders = vec![dir.join("speech")];
+    if let Some(path) = local.filter(|_| !english) { folders.push(path.to_owned()); }
+    folders
+}
+
+#[test]
+fn speech_language_fallback() {
+    use std::path::Path;
+    let (cache, pl) = (Path::new("cache"), Path::new("plPL/Speech"));
+    let en = cache.join("speech");
+    assert_eq!(speech_folders(cache, None, false), [en.clone()]);
+    assert_eq!(speech_folders(cache, Some(pl), false), [en.clone(), pl.to_owned()]);
+    assert_eq!(speech_folders(cache, Some(pl), true), [en]);
+}
+
 #[cfg(feature = "live")]
 mod imp {
     use shc_sim::sound::{drain, Sound};
@@ -317,13 +335,8 @@ mod imp {
         std::env::var_os("SHC_AUDIO").map(std::path::PathBuf::from) // the .app's bundled copy
             .unwrap_or_else(|| crate::paths::cache("shc-audio"))
     }
-    /// Speech folders for the language in use: the export's English, then in German the German depot's own
-    /// (MyAudioManager.PlaySpeech: Assets/GUI/Speech unless Settings_EnglishSpeech or UsesEnglishSpeechFolder), which
-    /// lacks a few lines (the extra days' greetings, some scribe lines): those stay English.
     fn speech_dirs(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-        let own = crate::paths::game().join(shc_extract::GAME_DATA).join("Assets/GUI/Speech");
-        let local = crate::lang::german() && !crate::menu::opt("EnglishSpeech", false) && own.is_dir();
-        std::iter::once(dir.join("speech")).chain(local.then_some(own)).collect()
+        super::speech_folders(dir, crate::lang::voice_folder(), crate::menu::opt("EnglishSpeech", false))
     }
     /// Options changed the language or English Speech: the speech files again.
     pub fn speech_lang() { with(|st| st.a.set_speech(&speech_dirs(&dir()))) }
@@ -337,7 +350,7 @@ mod imp {
         }
         // shc_audio panics without an output device
         let mut st = std::panic::catch_unwind(|| St { a: shc_audio::Audio::new(&dir), speech_ch: 1, music: 0, greet: None, story: None, later: None }).map_err(|_| eprintln!("audio: no output device")).ok();
-        if let Some(st) = st.as_mut().filter(|_| crate::lang::german()) { st.a.set_speech(&speech_dirs(&dir)); }
+        if let Some(st) = st.as_mut().filter(|_| crate::lang::voice_folder().is_some()) { st.a.set_speech(&speech_dirs(&dir)); }
         ON.store(st.is_some(), Relaxed);
         st
     }

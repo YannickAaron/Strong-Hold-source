@@ -230,7 +230,7 @@ impl Menu {
         let y = 720.0;
         let pending = crate::lord_share::PENDING.lock().unwrap().clone();
         if let Some((_, names)) = pending {
-            let b = self.para(ui, out, &format!("{} already installed. Replace?", names.join(", ")), x, y, 540.0, 20.0, GOLD);
+            let b = self.para(ui, out, &crate::lang::trf("{} already installed. Replace?", &[&names.join(", ")]), x, y, 540.0, 20.0, GOLD);
             self.button(ui, out, "Yes, replace", x, b + 10.0, 260.0, 48.0, Act::Extras(A::Replace(true)), cursor);
             self.button(ui, out, "No", x + 280.0, b + 10.0, 260.0, 48.0, Act::Extras(A::Replace(false)), cursor);
         } else {
@@ -305,11 +305,11 @@ impl Menu {
         // deep red (between trail_menu's #A2362C and lord_info's, linear); cream / gold washed out on it
         const INK: [f32; 4] = [0.0, 0.0, 0.0, 0.85];
         const RED: [f32; 4] = [0.18, 0.012, 0.01, 1.0];
-        self.label(ui, out, &format!("{n} of {} unlocked \u{b7} kept in the player folder, not on Steam", snap.len()), 960.0, 222.0, 18.0, 0.5, INK);
+        self.label(ui, out, &crate::lang::trf("{} of {} unlocked · kept in the player folder, not on Steam", &[&n, &snap.len()]), 960.0, 222.0, 18.0, 0.5, INK);
         for (k, (a, (done, v))) in crate::achievements::LIST.iter().zip(snap).enumerate() {
             let (x, y) = (360.0 + 630.0 * (k / 20) as f32, 262.0 + 32.0 * (k % 20) as f32);
             self.label(ui, out, a.title, x, y - 7.0, 17.0, 0.0, if done { RED } else { INK });
-            let text = if a.max > 0 && !done { format!("{} ({} / {})", a.text, v.min(a.max), a.max) } else { a.text.to_string() };
+            let text = if a.max > 0 && !done { format!("{} ({} / {})", crate::lang::tr(a.text), v.min(a.max), a.max) } else { a.text.to_string() };
             self.label(ui, out, &text, x, y + 9.0, 14.0, 0.0, INK);
         }
         self.button(ui, out, "Back", 840.0, 910.0, 240.0, 56.0, Act::Extras(A::Ach(false)), cursor);
