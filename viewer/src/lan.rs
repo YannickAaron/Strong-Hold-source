@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
 // 7: custom lords; 8: Extended rules; 9: competitive games and custom maps; 10: T + 1 gate (MIN_DELAY 2).
-const VERSION: u32 = 20; // 16: Lord David listens in the chat (chore 0x71, order 20) and speaks there himself. 17: his castle, his temper. 18: co-op mission restart on the existing connections. 19: David over the water. 20: deflated state pages.
+const VERSION: u32 = 21; // 16: Lord David listens in the chat (chore 0x71, order 20) and speaks there himself. 17: his castle, his temper. 18: co-op mission restart on the existing connections. 19: David over the water. 20: deflated state pages. 21: his siege.
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
 /// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.

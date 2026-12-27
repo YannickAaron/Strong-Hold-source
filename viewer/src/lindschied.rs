@@ -10,7 +10,7 @@ pub(crate) const V16_CHECKSUM: u64 = 17084045399404188445;
 pub(crate) const V17_CHECKSUM: u64 = 7665664517318106139;
 pub(crate) const V20_CHECKSUM: u64 = 14971416520348099156;
 pub(crate) const V21_CHECKSUM: u64 = 14912183795598955306;
-pub(crate) const V23_CHECKSUM: u64 = 2063844772567824223; // and 2.4 to 2.6
+pub(crate) const V23_CHECKSUM: u64 = 2063844772567824223; // and 2.4 to 2.7
 
 /// i32 per player: buildings he destroyed (the statistics after a match).
 #[cfg(feature = "live")]

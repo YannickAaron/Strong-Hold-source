@@ -3903,7 +3903,7 @@ dependencies = [
 
 [[package]]
 name = "shc-viewer"
-version = "0.25.18"
+version = "0.25.19"
 dependencies = [
  "block2 0.5.1",
  "bytemuck",
