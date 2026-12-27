@@ -3895,6 +3895,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "shc-interiors"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "image",
+]
+
+[[package]]
 name = "shc-sim"
 version = "0.1.0"
 dependencies = [
@@ -3903,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "shc-viewer"
-version = "0.25.19"
+version = "0.25.20"
 dependencies = [
  "block2 0.5.1",
  "bytemuck",
@@ -3923,6 +3931,7 @@ dependencies = [
  "shc-audio",
  "shc-extract",
  "shc-formats",
+ "shc-interiors",
  "shc-sim",
  "texture2ddecoder",
  "tokio",

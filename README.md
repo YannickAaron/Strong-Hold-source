@@ -5,13 +5,14 @@ Crusader: Definitive Edition, **except the simulation** (`sim/`). It's here so y
 Mac before you trust the DMG: every line that uses the network, your Steam sign-in, your disk or other programs is in
 this repository.
 
-Snapshot v0.25.19 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
+Snapshot v0.25.20 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
 
 ## What's here
 
 | Folder | What |
 |---|---|
 | `viewer/` | The app: window, Metal renderer, menus, HUD, first-start setup (`src/setup/`), Steam download (`src/setup/steam.rs`), update check and in-app update (`src/update.rs`), custom lords' import and download (`src/lord_share.rs`), LAN multiplayer (`src/lan.rs`), file locations (`src/paths.rs`), `bundle.sh` (builds the .app and DMG) |
+| `mods/interiors/` | The mod Building Interiors: turns Lionbanner's release zip, downloaded from his GitHub page when you click Get on the Mods page (`viewer/src/rooms.rs`), into pictures the app can draw. None of his files are in here |
 | `extract/` | Reads the game's Unity files, sounds and videos from your own copy and converts them once |
 | `formats/` | Map and save file formats, PKWARE DCL decompressor |
 | `audio/` | Sound playback |

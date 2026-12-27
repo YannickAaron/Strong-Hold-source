@@ -40,6 +40,7 @@ mod setup; // first run: the user's own copy of the game (Steam download), expor
 mod military;
 mod online; // playing over the internet by invite code (online.rs)
 mod replay;
+mod rooms; // the mod Building Interiors: the viewer's side of the package mods/interiors (rooms.rs)
 mod skirmish;
 mod ux;
 mod update; // "new version available" notice (update.rs)
@@ -543,6 +544,7 @@ struct App {
     rp: Option<game_replay::Controls>, // a playing replay's bar (game_replay.rs)
     ux: ux::Ux,               // Mac UX: trackpad, menu bar, frame pacing, pause in background, F1 sheet (ux.rs)
     stats: stats::Panel,      // F3 / end-screen stats graphs (stats.rs)
+    rooms: rooms::Hook,       // the mod Building Interiors (rooms.rs)
     loading: loader::Loading, // a game start whose sim setup runs on a worker thread (loader.rs)
     fps: Option<(Instant, u32, i32, [String; 2])>, // ToggleFrameRate on: since, frames, sim tick then, the text (fps_text)
     editor: Option<menu::editor::Hud>, // the map editor runs (menu/editor.rs): its panel instead of the HUD
@@ -574,7 +576,7 @@ struct Play {
     tick_mark: Option<(Instant, i32, f32)>,
     now: Instant, // this frame's clock for the slides (`frame_clock`): every rebuild_objs of a frame draws them at it
     frame_s: f32, // the frames' average interval in s (`frame_clock`)
-    misses: HashMap<i16, u32>, // GM file -> records without a sprite
+    misses: std::sync::Mutex<HashMap<i16, u32>>, // GM file -> records without a sprite
     title: (bool, u32, i64), // (playing, rate bits, tick if paused) the window title last showed
     live: Option<live::Thread>, // --live: records come from the Rust sim thread, `huds` holds just the latest
     banter: lindschied::Banter,
@@ -606,7 +608,7 @@ impl App {
         let now = Instant::now();
         let names: Vec<String> = named.iter().map(|(n, _)| n.clone()).collect();
         Self { #[cfg(target_os = "ios")] touches: Default::default(), atlases, sprites: named.into_iter().map(|(_, s)| s).collect(), cells, hero, gfx: None, scene: None, scene_rows: vec![], sheet: false,
-            cam: Cam { zoom: 1.0, use_bld: true, zoom_pos: 3.0, ..Default::default() }, start: now, last: now, frame_times: vec![], frames: 0, play: None, ui: None, focus: None, drag_from: None, menu: None, last_lobby: None, campaign: None, scenario: None, trail: None, solo: None, tutorial: None, screen_image: None, names, end: Default::default(), intro: None, menu_loop: video::MenuLoop::new(), cursors: None, mods: Default::default(), keys: keys::Keys::load(), #[cfg(feature = "live")] rp: None, ux: Default::default(), stats: Default::default(), loading: Default::default(), fps: None, editor: None }
+            cam: Cam { zoom: 1.0, use_bld: true, zoom_pos: 3.0, ..Default::default() }, start: now, last: now, frame_times: vec![], frames: 0, play: None, ui: None, focus: None, drag_from: None, menu: None, last_lobby: None, campaign: None, scenario: None, trail: None, solo: None, tutorial: None, screen_image: None, names, end: Default::default(), intro: None, menu_loop: video::MenuLoop::new(), cursors: None, mods: Default::default(), keys: keys::Keys::load(), #[cfg(feature = "live")] rp: None, ux: Default::default(), stats: Default::default(), rooms: Default::default(), loading: Default::default(), fps: None, editor: None }
     }
 
     fn new() -> Self {
@@ -1028,7 +1030,7 @@ impl App {
         self.stats = Default::default();
         let rate = rate.unwrap_or_else(|| skirmish::Settings::load().game_speed());
         let mut p = Play { ticks, huds, at: 0, world: replay::World::new(), gm: replay::Gm::new(names), slot: vec![], dirty: vec![],
-            objs: vec![], obj_rows: vec![], battle_done: false, playing, rate, ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: HashMap::new(), title: (false, 0, -1), live: None, banter: Default::default(), talk: 0,
+            objs: vec![], obj_rows: vec![], battle_done: false, playing, rate, ff: false, acc: 0.0, tick_s: 0.0, tick_mark: None, now: Instant::now(), frame_s: 1.0 / 60.0, misses: Default::default(), title: (false, 0, -1), live: None, banter: Default::default(), talk: 0,
             #[cfg(feature = "live")]
             chat: Default::default() };
         let mut dirty = vec![];
@@ -1041,52 +1043,17 @@ impl App {
         for (s, &i) in order.iter().enumerate() { p.slot[i] = s as u32; }
         p.at = 1;
         while p.at <= start.min(p.ticks.len() - 1) { p.world.apply(&p.ticks[p.at], &mut dirty); p.at += 1; }
-        let scene = order.iter().flat_map(|&i| self.tile_tris(&mut p, i)).collect();
+        let tiles = self.tiles(&p);
+        let scene = order.iter().flat_map(|&i| tiles.tris(i)).collect();
         self.scene_rows = order.iter().flat_map(|&i| [replay::row(i); 4]).collect();
         self.play = Some(p);
         self.rebuild_objs();
         self.scene = Some(scene);
     }
 
-    /// Exactly 4 tris for game tile `i`: cliff side, then tile (unused ones degenerate).
-    /// The cursor pick's heights for tile record `r` (GameMap.cs tile update): testHeight ×32 = k5, or k17 on a
-    /// construction site (k15 != 0, k17 != 10000); building height px = k18·2, else what a tall tile sprite stands
-    /// above its 32 px diamond. ponytail: the game measures the construction-site image there; this the drawn one
-    fn pick_heights(&self, p: &Play, r: &replay::Rec) -> (i16, i16) {
-        let test = if r[15] != 0 && r[17] != 10000 { r[17] } else { r[5] };
-        let sprite = if r[3] != 0 && r[3] != 38 { p.gm.tile(r[3], r[4], r[6]).0 } else { None };
-        let bld = if r[18] != 0 { r[18].saturating_mul(2) } else { sprite.map_or(0, |s| (self.sprites[s].h as i16 - 32).max(0)) };
-        (test, bld)
-    }
-
-    fn tile_tris(&self, p: &mut Play, i: usize) -> [Tri; 4] {
-        // ponytail: NaN verts are culled by the rasterizer and skipped by the bbox fit (f32::min ignores NaN)
-        let nan = Vert { pos: [f32::NAN; 2], uv: [0.0; 2], color: [0.0; 4], team: [0.0; 4] };
-        let mut out = vec![(6, [nan; 3]); 4]; // 6 = AllTileSprites, the one atlas all tile sets live in
-        let r = p.world.tiles[i];
-        let (file, image, h) = (r[3], r[4], r[5]);
-        // GM 38 = debug-logic tiles; image 321 sets tileImage = null in C# (nothing drawn, likely water drawn elsewhere)
-        if file != 0 && file != 38 {
-            let (sprite, light) = p.gm.tile(file, image, r[6]);
-            let c = replay::shade(light, r[7]);
-            let color = [c[0], c[1], c[2], 1.0]; // Unity colours are sRGB: sprite.wgsl decodes vertex colours
-            match sprite {
-                Some(s) => {
-                    let [x, y] = replay::cell_px((i % replay::N) as i16, (i / replay::N) as i16);
-                    let pos = [x, y - h as f32 * 2.0]; // Unity: tile transform y += k5/32 units
-                    let mut t = vec![];
-                    self.push_c(&mut t, s, pos, 1.0, color, [0.0; 4]);
-                    for (o, t) in out[2..].iter_mut().zip(t) { *o = t; }
-                    if let Some(c) = p.gm.chevron(&p.world, i) {
-                        let mut t = vec![];
-                        self.push_c(&mut t, c, pos, 1.0, color, [0.0; 4]);
-                        for (o, t) in out.iter_mut().zip(t) { *o = t; }
-                    }
-                }
-                None => *p.misses.entry(file).or_default() += 1,
-            }
-        }
-        [out[0], out[1], out[2], out[3]]
+    /// The map's tiles as they are now, for `Tiles::tris` and `Tiles::heights`.
+    fn tiles<'a>(&'a self, p: &'a Play) -> Tiles<'a> {
+        Tiles { sprites: &self.sprites, atlases: &self.atlases, gm: &p.gm, world: &p.world, rooms: self.rooms.loaded(), misses: &p.misses }
     }
 
     fn rebuild_objs(&mut self) {
@@ -1214,7 +1181,7 @@ impl App {
             let own = if r[0] == 2 { p.gm.lord(file, r[4], r[7]) } else { None }; // a custom lord's own sprite
             // past half its step (`next`), interpChimp shows the body's in-between frame (altFrame1Set), not while a
             // siege engine turns (then the turn's frame)
-            match own.or_else(|| p.gm.body_x(file, turn.unwrap_or(r[4]), next.is_some() && turn.is_none()).map(|s| p.gm.own(s, r[7]))) { Some(s) => objs.push((key, s, pos, color, team, 1.0)), None => *p.misses.entry(file).or_default() += 1 }
+            match own.or_else(|| p.gm.body_x(file, turn.unwrap_or(r[4]), next.is_some() && turn.is_none()).map(|s| p.gm.own(s, r[7]))) { Some(s) => objs.push((key, s, pos, color, team, 1.0)), None => *p.misses.get_mut().unwrap().entry(file).or_default() += 1 }
             // addUpdateFly, gameObjectType 40..47 (the floating numbers over buildings: keep gold, popularity, market):
             // children of the scroll, in Unity units of 64 px: the icon GM 202 frame k17 at x -0.75 (scale 1 for the
             // faces 128..130, 0.5 for the gold 171, else 0.4; sortingOrder +1) and the number k18 + k19·10⁴ in black
@@ -1283,6 +1250,10 @@ impl App {
                 objs.push(((row, 41, 0, 0), s, [x, y - r[5] as f32 * 2.0 - lift], [1.0; 4], p.gm.team(76, owner as i16, &p.world.colours), scale));
             }
         }
+        objs.retain(|o| !self.rooms.hides(&self.names, &self.sprites, o.1, o.2, o.0.0)); // the mod Building Interiors (rooms.rs)
+        let mut rooms = self.rooms_draw(&p.gm);
+        rooms.sort_by_key(|r| (r.0, r.1));
+        let mut rooms = rooms.into_iter().peekable();
         objs.sort_by_key(|o| o.0);
         p.objs.clear();
         p.obj_rows.clear();
@@ -1293,6 +1264,10 @@ impl App {
                 p.objs.push(tri);
                 p.obj_rows.push(row);
             }
+            while let Some((row, _, tris)) = rooms.next_if(|r| (r.0, r.1) <= (key.0, key.1)) {
+                p.objs.extend(tris);
+                p.obj_rows.resize(p.objs.len(), row);
+            }
             let first = p.objs.len();
             self.push_c(&mut p.objs, s, pos, k, color, team);
             if let Some(b) = battle.filter(|_| key.1 == 42) {
@@ -1301,6 +1276,7 @@ impl App {
             p.obj_rows.resize(p.objs.len(), key.0);
         }
         for (row, tri) in stones { p.objs.push(tri); p.obj_rows.push(row); }
+        for (row, _, tris) in rooms { p.objs.extend(tris); p.obj_rows.resize(p.objs.len(), row); }
         p.world.drawn.extend(drawn);
         p.world.drawn_at = Some(p.now);
         self.play = Some(p);
@@ -1438,26 +1414,35 @@ impl App {
             p.at += 1;
             applied = true;
         }
-        if !applied { p.dirty = dirty; return; }
-        dirty.sort_unstable();
-        dirty.dedup();
+        if !std::mem::take(&mut self.rooms.redraw) && !applied { p.dirty = dirty; return; }
+        let all = dirty.len() >= replay::N * replay::N; // the map turned
+        if all { dirty.clear(); dirty.extend(0..replay::N * replay::N); } else { dirty.sort_unstable(); dirty.dedup(); }
         let mut p = self.play.take().unwrap();
-        if self.cam.heights.is_empty() {
-            (self.cam.heights, self.cam.bld) = p.world.tiles.iter().map(|r| self.pick_heights(&p, r)).unzip();
+        if all || self.cam.heights.is_empty() {
+            let (tiles, mut h) = (self.tiles(&p), vec![(0, 0); replay::N * replay::N]);
+            in_parts(&mut h, |at, part| for (h, r) in part.iter_mut().zip(&tiles.world.tiles[at..]) { *h = tiles.heights(r) });
+            (self.cam.heights, self.cam.bld) = h.into_iter().unzip();
+        } else {
+            for &i in &dirty { if let Some(r) = p.world.tiles.get(i) { (self.cam.heights[i], self.cam.bld[i]) = self.tiles(&p).heights(r); } }
         }
         if self.cam.map.is_none_or(|m| m.rot != p.world.rot) { self.cam.map = MapBox::of(&p.world); } // camera limits
-        for &i in &dirty { if let Some(r) = p.world.tiles.get(i) { (self.cam.heights[i], self.cam.bld[i]) = self.pick_heights(&p, r); } }
         if let Some(g) = &self.gfx {
             let buf = &g.static_buf.as_ref().unwrap().0;
             // one write per run of consecutive slots: per-tile writes (a staging buffer each) stall on busy ticks
             let mut slots: Vec<(u32, usize)> = dirty.iter().filter(|&&i| p.slot[i] != u32::MAX).map(|&i| (p.slot[i], i)).collect();
-            slots.sort_unstable();
+            if all { let mut by_slot = vec![(0, 0); slots.len()]; for s in slots { by_slot[s.0 as usize] = s; } slots = by_slot } else { slots.sort_unstable(); }
+            let tiles = self.tiles(&p);
             let mut k = 0;
             while k < slots.len() {
                 let mut e = k + 1;
                 while e < slots.len() && slots[e].0 == slots[e - 1].0 + 1 { e += 1; }
-                let tris: Vec<[Vert; 3]> = slots[k..e].iter().flat_map(|&(_, i)| self.tile_tris(&mut p, i).map(|t| t.1)).collect();
-                g.queue.write_buffer(buf, slots[k].0 as u64 * 4 * std::mem::size_of::<[Vert; 3]>() as u64, bytemuck::cast_slice(&tris));
+                // straight into the graphics card's upload memory
+                let bytes = std::mem::size_of::<[Vert; 12]>() as u64;
+                if let Some(mut out) = g.queue.write_buffer_with(buf, slots[k].0 as u64 * bytes, wgpu::BufferSize::new((e - k) as u64 * bytes).unwrap()) {
+                    in_parts(bytemuck::cast_slice_mut::<u8, [Vert; 12]>(&mut out), |at, part| for (o, &(_, i)) in part.iter_mut().zip(&slots[k + at..e]) {
+                        *o = bytemuck::cast(tiles.tris(i).map(|t| t.1));
+                    });
+                }
                 k = e;
             }
             // only on play / pause / rate change and paused steps: macOS set_title blocks the main thread 2-190 ms
@@ -1873,12 +1858,7 @@ impl App {
 
     /// `push` with a vertex colour (multiplied in) and team colour (applied through the atlas mask).
     fn push_c(&self, out: &mut Vec<Tri>, idx: usize, pos: [f32; 2], k: f32, color: [f32; 4], team: [f32; 4]) {
-        let s = &self.sprites[idx];
-        let a = &self.atlases[s.atlas as usize];
-        let (ox, oy) = (s.x + s.px * s.w, s.y + s.py * s.h); // pivot in atlas px
-        // Unity texture rows start at the image bottom, so atlas y maps straight to v (no flip).
-        let v = |m: &[f32; 2]| Vert { pos: [pos[0] + m[0] * k, pos[1] - m[1] * k], uv: [(ox + m[0]) / a.w as f32, (oy + m[1]) / a.h as f32], color, team };
-        out.extend(s.mesh.chunks_exact(3).map(|t| (s.atlas, [v(&t[0]), v(&t[1]), v(&t[2])])));
+        sprite_tris(&self.sprites, &self.atlases, out, idx, pos, k, color, team)
     }
 
     fn build_tris(&self, t: f32) -> Vec<Tri> {
@@ -1894,6 +1874,84 @@ impl App {
         out.sort_by_key(|(a, _)| *a);
         out
     }
+}
+
+/// The map's tiles and what their pictures are made of: only read, so a turn of the map can make its 300,000 on all cores.
+struct Tiles<'a> { sprites: &'a [Sprite], atlases: &'a [Atlas], gm: &'a replay::Gm, world: &'a replay::World, rooms: Option<&'a shc_interiors::Rooms>, misses: &'a std::sync::Mutex<HashMap<i16, u32>> }
+
+impl Tiles<'_> {
+    /// The cursor pick's heights for tile record `r` (GameMap.cs tile update): testHeight ×32 = k5, or k17 on a
+    /// construction site (k15 != 0, k17 != 10000); building height px = k18·2, else what a tall tile sprite stands
+    /// above its 32 px diamond. ponytail: the game measures the construction-site image there; this the drawn one
+    fn heights(&self, r: &replay::Rec) -> (i16, i16) {
+        let test = if r[15] != 0 && r[17] != 10000 { r[17] } else { r[5] };
+        let sprite = if r[3] != 0 && r[3] != 38 { self.gm.tile(r[3], r[4], r[6]).0 } else { None };
+        let bld = if r[18] != 0 { r[18].saturating_mul(2) } else { sprite.map_or(0, |s| (self.sprites[s].h as i16 - 32).max(0)) };
+        (test, bld)
+    }
+
+    /// Exactly 4 tris for game tile `i`: cliff side, then tile (unused ones degenerate).
+    fn tris(&self, i: usize) -> [Tri; 4] {
+        // ponytail: NaN verts are culled by the rasterizer and skipped by the bbox fit (f32::min ignores NaN)
+        let nan = Vert { pos: [f32::NAN; 2], uv: [0.0; 2], color: [0.0; 4], team: [0.0; 4] };
+        let mut out = vec![(6, [nan; 3]); 4]; // 6 = AllTileSprites, the one atlas all tile sets live in
+        let r = self.world.tiles[i];
+        let (file, image, h) = (r[3], r[4], r[5]);
+        // GM 38 = debug-logic tiles; image 321 sets tileImage = null in C# (nothing drawn, likely water drawn elsewhere)
+        if file != 0 && file != 38 {
+            let (sprite, light) = self.gm.tile(file, image, r[6]);
+            let c = replay::shade(light, r[7]);
+            let (alpha, ground) = self.rooms.and_then(|r| rooms::tile(r, self.world, self.gm, i)).unwrap_or((1.0, None)); // an open building's (rooms.rs)
+            let color = [c[0], c[1], c[2], alpha]; // Unity colours are sRGB: sprite.wgsl decodes vertex colours
+            match sprite {
+                Some(s) => {
+                    let [x, y] = replay::cell_px((i % replay::N) as i16, (i / replay::N) as i16);
+                    let pos = [x, y - h as f32 * 2.0]; // Unity: tile transform y += k5/32 units
+                    let mut t = vec![];
+                    if alpha > 0.0 { sprite_tris(self.sprites, self.atlases, &mut t, s, pos, 1.0, color, [0.0; 4]); } // 0 = a flat colour (sprite.wgsl)
+                    for (o, t) in out[2..].iter_mut().zip(t) { *o = t; }
+                    if let Some(c) = self.gm.chevron(self.world, i).or(ground) {
+                        let mut t = vec![];
+                        sprite_tris(self.sprites, self.atlases, &mut t, c, pos, 1.0, [color[0], color[1], color[2], 1.0], [0.0; 4]);
+                        for (o, t) in out.iter_mut().zip(t) { *o = t; }
+                    }
+                }
+                None => *self.misses.lock().unwrap().entry(file).or_default() += 1,
+            }
+        }
+        [out[0], out[1], out[2], out[3]]
+    }
+}
+
+/// Fills `out` part by part on all cores: `f` gets a part and the index it starts at. A small job stays on this thread.
+fn in_parts<T: Send>(out: &mut [T], f: impl Fn(usize, &mut [T]) + Sync) {
+    if out.len() < 10_000 { return f(0, out); }
+    let size = out.len().div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get()));
+    std::thread::scope(|s| for (k, part) in out.chunks_mut(size).enumerate() {
+        let f = &f;
+        s.spawn(move || f(k * size, part));
+    });
+}
+
+/// Every place is filled once, by the right index, whether on one thread or on all.
+#[test]
+fn parts_cover_everything() {
+    for n in [0, 1, 9_999, 10_000, 317_604] {
+        let mut v = vec![0; n];
+        in_parts(&mut v, |at, part| for (k, x) in part.iter_mut().enumerate() { *x += at + k + 1 });
+        assert!(v.iter().enumerate().all(|(k, &x)| x == k + 1), "{n}");
+    }
+}
+
+/// Sprite `idx` with its pivot at `pos` (y down), scaled by `k`, in a vertex colour (multiplied in) and a team colour (applied
+/// through the atlas mask).
+fn sprite_tris(sprites: &[Sprite], atlases: &[Atlas], out: &mut Vec<Tri>, idx: usize, pos: [f32; 2], k: f32, color: [f32; 4], team: [f32; 4]) {
+    let s = &sprites[idx];
+    let a = &atlases[s.atlas as usize];
+    let (ox, oy) = (s.x + s.px * s.w, s.y + s.py * s.h); // pivot in atlas px
+    // Unity texture rows start at the image bottom, so atlas y maps straight to v (no flip).
+    let v = |m: &[f32; 2]| Vert { pos: [pos[0] + m[0] * k, pos[1] - m[1] * k], uv: [(ox + m[0]) / a.w as f32, (oy + m[1]) / a.h as f32], color, team };
+    out.extend(s.mesh.chunks_exact(3).map(|t| (s.atlas, [v(&t[0]), v(&t[1]), v(&t[2])])));
 }
 
 /// The camera without an own keep (campaign mission 1, Free Build): the engine's view tile (view object +0x7c / +0x80,
@@ -2172,6 +2230,7 @@ impl App {
             // a custom lord's .zip dropped on the window: imported (lord_share.rs); the menu's Extras screen shows the result
             WindowEvent::DroppedFile(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("map")) => map_share::import(&p),
             WindowEvent::DroppedFile(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) => {
+                if rooms::import(&p) { return; }
                 lord_share::import_ui(&p, false);
                 eprintln!("lord import {}: {:?}", p.display(), lord_share::MESSAGE.lock().unwrap());
             }
@@ -2373,7 +2432,11 @@ impl App {
                     println!("frame {}: time avg {avg:.2} ms, max {max:.2} ms", self.frames);
                     self.frame_times.clear();
                 }
-                if self.play.is_some() && self.frames > 0 { self.tick_replay(self.frame_times.last().copied().unwrap_or(0.0) / 1000.0, 0); }
+                if self.play.is_some() && self.frames > 0 {
+                    let dt = self.frame_times.last().copied().unwrap_or(0.0) / 1000.0;
+                    self.rooms_frame(dt);
+                    self.tick_replay(dt, 0);
+                }
                 // units sliding between tiles (record 0x34) move every frame, not just every tick (unless a tick just did)
                 let moving = |p: &Play| !p.world.next.is_empty() || p.world.turns.values().any(|t| t.secs > 0.0 && p.now.saturating_duration_since(t.at).as_secs_f32() < t.secs);
                 let animate = self.end.summary() && self.play.as_ref().is_some_and(|p| !p.battle_done && p.huds.get(p.at - 1).is_some_and(|h| h.battle.is_some()));
@@ -2643,7 +2706,7 @@ impl App {
                 });
                 if shot.is_some() && self.frames >= to {
                     if let Some(p) = &self.play {
-                        println!("shot at tick {}, rotation {}, {} objects, sprite misses by GM file: {:?}", p.at - 1, p.world.rot, p.world.objs.len(), p.misses);
+                        println!("shot at tick {}, rotation {}, {} objects, sprite misses by GM file: {:?}", p.at - 1, p.world.rot, p.world.objs.len(), p.misses.lock().unwrap());
                         println!("hud {:?}", p.huds.get(p.at - 1));
                         // unit tiles (West frame), for picking SHC_FOCUS
                         let units: Vec<(i16, i16)> = p.world.objs.iter().filter(|((t, _), _)| *t == 2).map(|(_, r)| (r[1], r[2])).collect();

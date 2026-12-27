@@ -85,6 +85,7 @@ impl Menu {
             .map(|name| skirmish::maps_dir().join(name)).unwrap_or_default();
         let mut l = Lobby::new(path);
         l.ais.clear(); // a LAN game starts with just the humans
+        if map.is_none() { l = l.with_mods(); } // the host's; a client gets them from him
         self.open_lobby(l);
     }
 
@@ -143,7 +144,7 @@ impl Menu {
             Act::LoadList => Some(None),
             Act::TeamsOpen | Act::TeamsClose => None, // a client looks, the host seats
             // Browsing is local. Only the host can pick a map or change the game rules.
-            Act::Lobby(lobby::A::ModeOpen | lobby::A::ModeClose | lobby::A::Search | lobby::A::ClearSearch
+            Act::Lobby(lobby::A::ModsOpen | lobby::A::ModsClose | lobby::A::Search | lobby::A::ClearSearch
                 | lobby::A::Sort(_) | lobby::A::Filter(_) | lobby::A::Choose(..) | lobby::A::Fits | lobby::A::Reset
                 | lobby::A::Scroll(_) | lobby::A::Thumb) => None,
             _ if !net.is_host() => Some(None),
@@ -447,6 +448,9 @@ impl Menu {
 #[test]
 fn lan_lobby_menus() {
     if !["Crater Lake.map", "A Layered Approach.map"].iter().all(|map| skirmish::maps_dir().join(map).exists()) { return; }
+    let dir = std::env::temp_dir().join(format!("shc-lan-menus-{}", std::process::id())); // the host's mods are saved there
+    std::fs::create_dir_all(&dir).unwrap();
+    skirmish::set_test_profile(&dir);
     let mut host = Menu::main();
     host.mp_click(A::Host);
     let Some(net) = host.mp.net.as_ref() else { panic!("host: {:?}", host.error) };
@@ -460,9 +464,9 @@ fn lan_lobby_menus() {
     let mut client = join.join().unwrap();
     assert!(client.mp.net.is_some(), "client: {:?}", client.error);
     if let Screen::Lobby(l) = &mut host.screen { l.ais.push((4, 0)); } // the host adds Saladin
-    // the host picks King of the Hill, Long in the mode picker
+    // the host picks King of the Hill, Long on the Mods page
     let act = |m: &mut Menu, a: Act| { m.hits = vec![([0.0, 0.0, 1.0, 1.0], a)]; m.click([0.5, 0.5]) };
-    act(&mut host, Act::Lobby(lobby::A::ModeOpen));
+    act(&mut host, Act::Lobby(lobby::A::ModsOpen));
     act(&mut host, Act::Lobby(lobby::A::ModePick(crate::koth::TARGETS[2])));
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(6) {
@@ -475,11 +479,11 @@ fn lan_lobby_menus() {
     let Screen::Lobby(cl) = &client.screen else { panic!("client left the lobby") };
     assert_eq!(cl.ais, vec![(4, 0)], "client mirrors the host's AI");
     assert_eq!(cl.hill, 600, "and its mode");
-    // a client opens the picker to read the rules, but can't pick
-    act(&mut client, Act::Lobby(lobby::A::ModeOpen));
+    // a client opens the page to read the rules, but can't pick
+    act(&mut client, Act::Lobby(lobby::A::ModsOpen));
     act(&mut client, Act::Lobby(lobby::A::ModePick(0)));
-    assert!(client.lst.mode && matches!(&client.screen, Screen::Lobby(l) if l.hill == 600), "client: read-only picker");
-    assert!(client.back().is_none() && !client.lst.mode, "Esc closes it");
+    assert!(client.lst.mods && matches!(&client.screen, Screen::Lobby(l) if l.hill == 600), "client: read-only page");
+    assert!(client.back().is_none() && !client.lst.mods, "Esc closes it");
     assert_eq!(client.mp_humans(), 2);
     // Two humans on a three-keep map: drag the host to the empty keep, then the guest to the first.
     let map = host.files.iter().position(|p| p.ends_with("A Layered Approach.map")).unwrap();
@@ -608,6 +612,9 @@ fn lan_team_leaver() {
 #[test]
 fn lan_lobby_follows_host() {
     if !skirmish::maps_dir().join("Crater Lake.map").exists() { return; }
+    let dir = std::env::temp_dir().join(format!("shc-lan-browse-{}", std::process::id())); // the host's mods are saved there
+    std::fs::create_dir_all(&dir).unwrap();
+    skirmish::set_test_profile(&dir);
     let act = |m: &mut Menu, a: Act| { m.hits = vec![([0.0, 0.0, 1.0, 1.0], a)]; m.click([0.5, 0.5]) };
     let mut host = Menu::main();
     host.mp = Mp { net: Some(lan::Net::test_host()), ..Default::default() };
@@ -651,6 +658,10 @@ fn lan_lobby_follows_host() {
     assert!(same(&client), "only the host can select a map");
     let sel = client.files.iter().position(|f| *f == h.map);
     assert!(sel.is_some_and(|i| (client.scroll..client.scroll + LIST_ROWS).contains(&i)), "its list shows the map: row {sel:?}, scroll {}", client.scroll);
+    let mut next = Menu::main();
+    next.mp = Mp { net: Some(lan::Net::test_host()), ..Default::default() };
+    next.mp_open_lobby(None);
+    assert!(matches!(&next.screen, Screen::Lobby(l) if (l.hill, l.extended, l.competitive) == (h.hill, false, true)), "the next game he hosts starts with his mods");
 }
 
 /// The address field: typed keys (as keys.rs names them) become "127.0.0.1:port", Return joins that host's lobby.

@@ -1,0 +1,10 @@
+[package]
+name = "shc-interiors"
+version = "0.1.0"
+edition = "2021"
+publish = false # ours: about.toml skips it (no licence scan of target/)
+
+# Knows nothing of the viewer or the sim: they talk to it through `World` (src/rooms.rs).
+[dependencies]
+flate2 = "1.1"
+image = { version = "0.25", default-features = false, features = ["png"] }

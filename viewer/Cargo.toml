@@ -1,6 +1,6 @@
 [package]
 name = "shc-viewer"
-version = "0.25.19"
+version = "0.25.20"
 edition = "2021"
 default-run = "shc-viewer"
 publish = false # ours: about.toml skips it (no licence scan of target/)
@@ -19,6 +19,8 @@ fontdue = "0.9"
 shc-sim = { path = "../sim", optional = true }
 shc-audio = { path = "../audio", optional = true }
 shc-extract = { path = "../extract" }
+# the mod Building Interiors, a package of its own (rooms.rs is all the viewer has of it)
+shc-interiors = { path = "../mods/interiors" }
 # lord_share.rs: a lord zip's deflate entries. In the lock already (png pulls it in): nothing new to download.
 flate2 = "1.1"
 # help.rs: the help pages' pictures. The same crate and features shc-extract already builds: nothing new to download.

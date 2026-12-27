@@ -309,7 +309,9 @@ impl World {
 /// GM file id -> sprite index lookup + team palette, from gm.tsv (re/scripts/gen_gm_table.py).
 /// `lords`: per player, the custom lord whose own map sprite its lord wears (custom_lords::sprite_of, at game start).
 /// `own`: (player, DE sprite) -> that custom lord's frame of the same name (`<slug>/anim_flags-40`): his flags, his troops.
-pub struct Gm { files: HashMap<i16, Vec<(String, bool, i32)>>, names: HashMap<String, usize>, palettes: HashMap<i16, Vec<[f32; 3]>>, lords: [Option<String>; 9], own: HashMap<(usize, usize), usize> }
+pub struct Gm { files: HashMap<i16, Vec<(String, bool, i32)>>, names: HashMap<String, usize>, palettes: HashMap<i16, Vec<[f32; 3]>>, lords: [Option<String>; 9], own: HashMap<(usize, usize), usize>,
+    /// The map tiles' files: file -> image -> sprite (u32::MAX: none), what `get_x` finds. A turn of the map asks for a million.
+    tiles: Vec<Vec<u32>> }
 
 impl Gm {
     pub fn new(names: &[String]) -> Self {
@@ -331,7 +333,19 @@ impl Gm {
         for (p, slug) in lords.iter().enumerate().filter_map(|(p, s)| Some((p, format!("{}/", s.as_ref()?)))) {
             own.extend(names.iter().filter_map(|(n, &i)| Some(((p, *names.get(n.strip_prefix(&slug)?)?), i))));
         }
-        Self { files, names, palettes, lords, own }
+        // the highest number of each tile set
+        let mut last: HashMap<&str, i32> = HashMap::new();
+        for (set, n) in names.keys().filter(|n| n.starts_with("tile_")).filter_map(|n| { let (s, n) = n.rsplit_once(' ')?; Some((s, n.parse().ok()?)) }) {
+            let l = last.entry(set).or_insert(n);
+            *l = n.max(*l);
+        }
+        let sizes: Vec<(i16, i32)> = files.iter().filter(|(_, sets)| sets.iter().all(|e| last.contains_key(&e.0[..]) && !e.1))
+            .map(|(&f, sets)| (f, sets.iter().map(|e| e.2 + last[&e.0[..]] + 1).max().unwrap_or(0))).collect();
+        let mut gm = Self { files, names, palettes, lords, own, tiles: vec![] };
+        let mut tiles = vec![vec![]; sizes.iter().map(|s| s.0 as usize + 1).max().unwrap_or(0)];
+        for (f, n) in sizes { tiles[f as usize] = (0..n).map(|i| gm.get_x(f, i, false).map_or(u32::MAX, |s| s as u32)).collect(); }
+        gm.tiles = tiles;
+        gm
     }
 
     /// A Sassanid Stable's tile piece: gm 1045, images 569..604 (the stables' numbering).
@@ -365,8 +379,16 @@ impl Gm {
     /// name its custom lord brings (custom_lords::add_sprites).
     pub fn own(&self, s: usize, colour: i16) -> usize { self.own.get(&((colour & 0x3fff) as usize, s)).copied().unwrap_or(s) }
 
+    /// The sprite of this name.
+    pub fn named(&self, name: &str) -> Option<usize> { self.names.get(name).copied() }
+
     /// `gmSprites[file][image]`: the entry with the largest ID_Offset <= image wins (sea_new vs sea_shore).
-    fn get(&self, file: i16, image: i32) -> Option<usize> { self.get_x(file, image, false) }
+    fn get(&self, file: i16, image: i32) -> Option<usize> {
+        match self.tiles.get(file as usize) {
+            Some(t) if !t.is_empty() => t.get(image as usize).filter(|&&s| s != u32::MAX).map(|&s| s as usize),
+            _ => self.get_x(file, image, false),
+        }
+    }
 
     /// `alt`: GetGMSprite(.., altFrame: true), DE's in-between frame "<name>-<n>x" of a dash-named file; the plain
     /// frame where it has none.
@@ -530,6 +552,18 @@ fn apply_incremental() {
 /// The bundled Sassanid art (loader::BUNDLED) without any export: every body_knight frame number the sim draws
 /// (moves, the odd-slot block 720..975, idle, fight, deaths) resolves through gm 1044, and the stable's 36 tile pieces
 /// (tile_buildings2 images 569..604) through gm 1045, each inside the atlas.
+/// The tiles' table finds what the names say, for every file and image the engine could send.
+#[test]
+fn tile_table() {
+    if !crate::cache_dir().join("sprites.tsv").is_file() { return; } // needs the export
+    let names: Vec<String> = crate::load_tables().1.into_iter().map(|(n, _)| n).collect();
+    let gm = Gm::new(&names);
+    assert!(gm.tiles.iter().filter(|t| !t.is_empty()).count() > 15, "the tile sets are in it");
+    for &f in gm.files.keys() {
+        for i in (-3..12_000).chain([i16::MAX as i32]) { assert_eq!(gm.get(f, i), gm.get_x(f, i, false), "file {f} image {i}"); }
+    }
+}
+
 #[test]
 fn sassanid_frames_resolve() {
     let mut t = (vec![], vec![]);

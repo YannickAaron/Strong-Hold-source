@@ -169,9 +169,9 @@ pub fn import_ui(file: &Path, replace: bool) {
     *MESSAGE.lock().unwrap() = Some(msg);
 }
 
-/// macOS: the file picker for a lord's .zip.
+/// macOS: the file picker for a .zip (`what`: the line above it).
 #[cfg(target_os = "macos")]
-pub fn pick_zip() -> Option<PathBuf> {
+pub fn pick_zip(what: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SHC_PICK") { return Some(p.into()); } // scripted runs: the file the picker would return
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
     let mtm = objc2_foundation::MainThreadMarker::new()?;
@@ -180,13 +180,13 @@ pub fn pick_zip() -> Option<PathBuf> {
         p.setCanChooseFiles(true);
         p.setCanChooseDirectories(false);
         p.setAllowsMultipleSelection(false);
-        p.setMessage(Some(&objc2_foundation::NSString::from_str("Choose a custom lord's .zip")));
+        p.setMessage(Some(&objc2_foundation::NSString::from_str(what)));
     }
     if unsafe { p.runModal() } != NSModalResponseOK { return None; }
     unsafe { p.URL() }.and_then(|u| unsafe { u.path() }).map(|s| PathBuf::from(s.to_string()))
 }
 #[cfg(not(target_os = "macos"))]
-pub fn pick_zip() -> Option<PathBuf> { None }
+pub fn pick_zip(_: &str) -> Option<PathBuf> { None }
 
 // ---- online lords
 

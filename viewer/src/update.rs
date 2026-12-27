@@ -343,9 +343,10 @@ pub fn sha256(f: &std::path::Path) -> Option<String> {
 }
 
 /// Opens the releases page in the browser.
-pub fn open_page() {
+pub fn open_page() { open_url(PAGE) }
+pub fn open_url(url: &str) {
     let cmd = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
-    let _ = std::process::Command::new(cmd).arg(PAGE).spawn();
+    let _ = std::process::Command::new(cmd).arg(url).spawn();
 }
 
 #[test]

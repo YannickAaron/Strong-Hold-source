@@ -235,10 +235,11 @@ pub fn opt(key: &str, default: bool) -> bool { cfg().get_or_insert_with(skirmish
 pub fn opt_num(key: &str, default: f32) -> f32 { cfg().get_or_insert_with(skirmish::Settings::load).num(key, default) }
 /// Sets a True / False option outside the options screen (the chat panel's mute boxes) and saves settings.cfg.
 pub fn set_opt(key: &str, on: bool) -> std::io::Result<()> {
-    let mut c = cfg();
-    let cfg = c.get_or_insert_with(skirmish::Settings::load);
-    cfg.set(key, if on { "True" } else { "False" });
-    cfg.save()
+    let mut new = skirmish::Settings::load(); // not the cached copy: trails, campaigns and the lobby save past it
+    new.set(key, if on { "True" } else { "False" });
+    new.save()?;
+    *cfg() = Some(new);
+    Ok(())
 }
 /// An Options value as saved ("NativeWindowSize" = "1600x900", ...).
 pub fn opt_text(key: &str) -> Option<String> { cfg().get_or_insert_with(skirmish::Settings::load).get(key).map(str::to_string) }
@@ -452,7 +453,7 @@ impl Menu {
 
     /// Escape: back one screen. None = close the menu (in-game) / nothing (main menu).
     pub fn back(&mut self) -> Option<Go> {
-        if matches!(self.screen, Screen::Lobby(_) | Screen::Solo(_)) && self.lobby_back() { return None; } // the search box, the Advanced popup, the mode picker
+        if matches!(self.screen, Screen::Lobby(_) | Screen::Solo(_)) && self.lobby_back() { return None; } // the search box, the Advanced popup, the Mods page
         match self.screen {
             Screen::Pause if self.confirm.is_some() => { self.confirm = None; None } // Esc = No: back to Game Options
             Screen::Pause => Some(Go::Resume),
@@ -473,6 +474,7 @@ impl Menu {
             Screen::Options(_) => self.close_options(),
             Screen::Help(_) => self.help_close(),
             Screen::Lord(_) => { self.lord_close(); None }
+            Screen::Extras(extras::State { mods: Some(_), .. }) => self.extras_click(extras::A::Mods(false)),
             Screen::Editor(t) if t.loading() => { self.ed_back(); None } // the map list back to the setup (editor.rs)
             Screen::Load | Screen::Save if self.confirm.is_some() => { self.confirm = None; None } // Esc = No
             _ => { *self = self.home(); None }
@@ -694,7 +696,7 @@ impl Menu {
             (_, Act::LoadList) => self.open_load(),
             (_, Act::Trail(a)) => return self.trail_click(a),
             (_, Act::Help(a)) => return self.help_click(a),
-            (_, Act::Skirmish) => self.open_lobby(Lobby::from_settings(PathBuf::new())), // lobby.rs
+            (_, Act::Skirmish) => self.open_lobby(Lobby::from_settings(PathBuf::new()).with_mods()), // lobby.rs
             (Screen::Load, Act::Pick(i)) => {
                 if !crate::saves::is_replay(&self.files[i]) {
                     crate::audio::speech(1, "General_Loading.wav");
@@ -1052,7 +1054,7 @@ impl Menu {
             else { *self = Menu { screen: Screen::Extras(Default::default()), ..Self::main() }; }
         }
         // FRONT_Multiplayer is a 1366×768 grid in its own Viewbox; everything else 1920×1080
-        let (dw, dh) = match self.screen { Screen::Lobby(_) | Screen::Solo(_) => (1366.0, 768.0), Screen::Briefing(..) => (1365.0, 768.0), _ => (1920.0, 1080.0) };
+        let (dw, dh) = match self.screen { Screen::Lobby(_) if self.lst.mods => (1920.0, 1080.0), Screen::Lobby(_) | Screen::Solo(_) => (1366.0, 768.0), Screen::Briefing(..) => (1365.0, 768.0), _ => (1920.0, 1080.0) };
         self.s = (w / dw).min(h / dh);
         self.o = [(w - dw * self.s) / 2.0, (h - dh * self.s) / 2.0];
         // HUD_Options: its 800×600 grid at (320, 60) ×1.6 over the front end (Viewbox 836k, k = 1.6 at UIScale 1), at
@@ -1142,7 +1144,7 @@ impl Menu {
                 self.credits_screen(ui, out, &c, w, h, cursor);
             }
             Screen::Lobby(l) => {
-                self.lobby(ui, out, &l, cursor);
+                if self.lst.mods { self.mods_page(ui, out, &l, Act::Lobby(lobby::A::ModsClose), cursor) } else { self.lobby(ui, out, &l, cursor) } // extras.rs
                 self.screen = Screen::Lobby(l);
             }
             Screen::Help(mut hp) => {
@@ -2243,7 +2245,6 @@ impl Menu {
         if self.add_ai { self.add_ai_popup(ui, out, cursor); } // over the bottom row (z-order), it covers Back
         if self.teams_open { self.teams_popup(ui, out, l, cursor); }
         if self.lst.adv { self.lobby_advanced(ui, out, l, cursor); } // lobby.rs
-        if self.lst.mode { self.lobby_modes(ui, out, l, cursor); } // lobby.rs
     }
 
     /// The lobby keeps its selected map even when filtered out. Sandbox selects the first matching map instead.

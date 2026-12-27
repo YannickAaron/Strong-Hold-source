@@ -88,7 +88,7 @@ impl Atlases {
 }
 
 /// A sprite bind group as init_gfx makes them: screen uniform, atlas, sampler, team-colour mask.
-fn group(d: &wgpu::Device, bgl: &wgpu::BindGroupLayout, screen: &wgpu::Buffer, sampler: &wgpu::Sampler, tex: &wgpu::TextureView, mask: &wgpu::TextureView) -> wgpu::BindGroup {
+pub fn group(d: &wgpu::Device, bgl: &wgpu::BindGroupLayout, screen: &wgpu::Buffer, sampler: &wgpu::Sampler, tex: &wgpu::TextureView, mask: &wgpu::TextureView) -> wgpu::BindGroup {
     d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None, layout: bgl,
         entries: &[

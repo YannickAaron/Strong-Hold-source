@@ -154,7 +154,7 @@ impl App {
         if let Some(p) = &self.play {
             input_log!("game tick={:?} rate={} playing={} fast={} frame_ms={:.2} tick_ms={:.2} rotation={} sprites={} misses={} units={} tool={:?}",
                 p.live.as_ref().map(|l| l.tick), p.rate, p.playing, p.ff, p.frame_s*1000., p.tick_s*1000., p.world.rot,
-                p.world.objs.len(), p.misses.values().map(|&n| u64::from(n)).sum::<u64>(), p.world.drawn.len(), self.ui.as_ref().and_then(|u| u.selected_mapper()));
+                p.world.objs.len(), p.misses.lock().unwrap().values().map(|&n| u64::from(n)).sum::<u64>(), p.world.drawn.len(), self.ui.as_ref().and_then(|u| u.selected_mapper()));
             if let Some(h) = p.huds.last() {
                 input_log!("hud mode={}/{} structure={}/{} year={} month={} population={}/{} popularity={} gold={} resources={:?} workers={} vacancies={} tax={} ration={} end={}",
                     h.app_mode, h.app_sub_mode, h.in_structure, h.in_structure_type, h.year, h.month, h.population, h.housing_cap,

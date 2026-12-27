@@ -392,6 +392,8 @@ pub const ADV: [(usize, Option<&str>, usize); 14] = [
     (0x1f, Some("TEXT_NEW_CTEXT_412"), 7), (0x22, Some("TEXT_NEW_CTEXT_435"), 10), (0x23, Some("TEXT_NEW_CTEXT_450"), 11),
     (0x24, Some("TEXT_NEW_CTEXT_452"), 12),
 ];
+/// settings.cfg: the lobby's mods, "hill,extended,competitive" (`Lobby::with_mods`).
+const MODS: &str = "NativeMods";
 /// The defaults (initMultiplayerGame): everything off, enemy HP 100 %.
 pub const ADV_DEFAULT: [i32; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0];
 
@@ -408,6 +410,32 @@ impl Lobby {
         let mut l = Lobby { colour: cfg.num("PlayerColour", 0.0) as i32, ..Self::new(map) };
         if let Some(p) = cfg.get("SkirmishPresets") { l.set_presets(p); }
         l
+    }
+    /// The mods (ours) as the player last picked them (`remember_mods`), for a lobby opened from the menu. A trail's
+    /// Customize, Play Again and a LAN client don't ask: theirs come with the mission, the last game, the host.
+    pub fn with_mods(mut self) -> Self {
+        let cfg = Settings::load();
+        let mut v = cfg.get(MODS).unwrap_or("").split(',').map(|t| t.trim().parse::<i32>().unwrap_or(0));
+        let mut next = || v.next().unwrap_or(0);
+        self.hill = Some(next()).filter(|h| crate::koth::TARGETS.contains(h)).unwrap_or(0);
+        (self.extended, self.competitive) = (next() == 1, next() == 1);
+        self
+    }
+    pub fn remember_mods(&self) -> std::io::Result<()> {
+        let mut cfg = Settings::load();
+        cfg.set(MODS, format!("{},{},{}", self.hill, self.extended as i32, self.competitive as i32));
+        cfg.save()
+    }
+    /// The Mods button's text: the first mod that is on and how many more there are.
+    pub fn mods_label(&self) -> String {
+        use crate::lang::{tr, trf};
+        let on: Vec<String> = [(self.hill > 0).then(|| crate::koth::mode_name(self.hill)), self.extended.then(|| tr("Sassanid Knight").into()),
+            self.competitive.then(|| tr("Competitive Start").into())].into_iter().flatten().collect();
+        match on.as_slice() {
+            [] => tr("Mods: none").into(),
+            [one] => trf("Mods: {}", &[one]),
+            [first, more @ ..] => trf("Mods: {}", &[&format!("{first} +{}", more.len())]),
+        }
     }
     /// MultiplayerSetupData.ToStringCustomSkirmish (version -4).
     pub fn presets(&self) -> String {

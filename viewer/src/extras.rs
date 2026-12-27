@@ -3,13 +3,16 @@
 //! (Get / Update), and importing a lord's .zip (lord_share.rs; a .zip dropped on the window lands here too). Imported lords simply join the skirmish's Add-AI faces. Load Game's dark panel and
 //! text buttons. A switch over the right column shows the published maps instead (map_share.rs; a dropped .map lands
 //! in the player folder's Maps). The Achievements button shows the local achievements (achievements.rs) on the whole
-//! panel. A child module of menu.rs.
+//! panel, the Mods button the switches for our own rules (`mods_page`; the lobby opens the same page). A child module of
+//! menu.rs.
 use super::*;
 use crate::lindschied::{self, Availability, DIALOGUE, KEEP, LEARN};
 
 #[derive(Default)]
 pub(super) struct State {
     pub page: usize,
+    /// The Mods page is up: a lobby that only carries the switches (Lobby::with_mods).
+    pub mods: Option<Box<Lobby>>,
     // Clicks must still refer to the displayed lord if the online list arrives between frames.
     names: Vec<String>,
     model: lindschied::ModelCheck,
@@ -21,7 +24,7 @@ pub(super) struct State {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum A { Open, Folder, Check, Notes, Import, Replace(bool), Lord(usize), LordsPage(usize), David(&'static str), CheckModel,
     #[cfg(all(feature = "live", target_os = "macos"))] Share,
-    Maps(bool), Map(u8), MapsFolder, Ach(bool),
+    Maps(bool), Map(u8), MapsFolder, Ach(bool), Mods(bool), Rooms(u8),
     #[cfg(target_os = "macos")] Report }
 
 /// The achievements list is up instead of the columns.
@@ -83,8 +86,16 @@ impl Menu {
             #[cfg(target_os = "macos")]
             A::Report => crate::macos::report(),
             A::Ach(on) => ACH.store(on, std::sync::atomic::Ordering::Relaxed),
+            A::Mods(on) => if let Screen::Extras(state) = &mut self.screen { state.mods = on.then(|| Box::new(Lobby::new(PathBuf::new()).with_mods())); },
+            // the mod Building Interiors: on / off, get it, import the zip, its author's website (rooms.rs)
+            A::Rooms(0) => if let Err(e) = crate::rooms::toggle() { self.error = Some(format!("settings.cfg: {e}")); },
+            A::Rooms(1) => crate::rooms::get(),
+            A::Rooms(3) => crate::update::open_url(crate::rooms::website().0),
+            A::Rooms(_) => if let Some(f) = crate::lord_share::pick_zip("Choose the .zip of Crusader Building Interiors") {
+                if !crate::rooms::import(&f) { self.error = Some("This is not Lionbanner's Building Interiors.".into()); }
+            },
             A::Notes => { self.open_options(); if let Screen::Options(op) = &mut self.screen { op.page = 5; } }
-            A::Import => if let Some(f) = crate::lord_share::pick_zip() { crate::lord_share::import_ui(&f, false) },
+            A::Import => if let Some(f) = crate::lord_share::pick_zip("Choose a custom lord's .zip") { crate::lord_share::import_ui(&f, false) },
             A::Lord(k) => if let Screen::Extras(state) = &self.screen {
                 if let Some(name) = state.names.get(k) { crate::lord_share::get(name); }
             },
@@ -125,6 +136,7 @@ impl Menu {
     }
 
     pub(super) fn extras_screen(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, cursor: [f32; 2], state: &mut State) {
+        if let Some(l) = &state.mods { return self.mods_page(ui, out, l, Act::Extras(A::Mods(false)), cursor); }
         self.panel(ui, out, 300.0, 110.0, 1320.0, 880.0);
         if ACH.load(std::sync::atomic::Ordering::Relaxed) { return self.extras_achievements(ui, out, cursor); }
         self.text(ui, out, "Extras", 960.0, 185.0, 56.0, 0.5, GOLD);
@@ -155,6 +167,7 @@ impl Menu {
         }
         self.button(ui, out, "Open player folder", x, y + 8.0, 300.0, 48.0, Act::Extras(A::Folder), cursor);
         self.button(ui, out, "Achievements", x + 320.0, y + 8.0, 220.0, 48.0, Act::Extras(A::Ach(true)), cursor);
+        self.button(ui, out, "Mods", x, y + 68.0, 540.0, 48.0, Act::Extras(A::Mods(true)), cursor);
 
         // ---- updates
         self.text(ui, out, "Updates", x, 610.0, 34.0, 0.0, GOLD);
@@ -315,6 +328,68 @@ impl Menu {
         self.button(ui, out, "Back", 840.0, 910.0, 240.0, 56.0, Act::Extras(A::Ach(false)), cursor);
     }
 
+    /// The mods: what we added to the game's rules, one row per mod with its picture, name, what it does and its switch
+    /// (King of the Hill: its three lengths too). From Extras or over a lobby (`close` leads back there). In a LAN lobby
+    /// they are the host's to change and travel with it; a client reads them.
+    pub(super) fn mods_page(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, l: &Lobby, close: Act, cursor: [f32; 2]) {
+        use {crate::koth::{HOW, LENGTHS, NAME, PICTURE, TARGETS}, lobby::A as L};
+        const TOP: f32 = 262.0;
+        let edit = self.mp.net.as_ref().is_none_or(|n| n.is_host());
+        let tick = |on: bool| if on { "UI-Buttons S100" } else { "UI-Buttons S043" };
+        self.panel(ui, out, 300.0, 110.0, 1320.0, 880.0);
+        self.text(ui, out, "Mods", 960.0, 185.0, 56.0, 0.5, GOLD);
+        self.label(ui, out, "Additions to the game. With all of them off, it follows the original's rules.", 960.0, 224.0, 22.0, 0.5, CREAM);
+        let hill = if l.hill > 0 { 0 } else { TARGETS[1] };
+        let rows = [
+            (NAME, HOW, PICTURE, l.hill > 0, L::ModePick(hill), 172.0),
+            ("Sassanid Knight", "Adds the Sassanid Stable, which trains Sassanid Knights. After riding 6 tiles their first blow strikes twice as hard.", "UI-Buildings M007", l.extended, L::Extended, 116.0),
+            ("Competitive Start", "Every human player starts with 100 wood, 100 bread and no gold. The game runs at speed 50.", "SkirmishSetup 029", l.competitive, L::Competitive, 116.0),
+        ];
+        let mut y = TOP;
+        for (name, how, pic, on, a, h) in rows {
+            self.mod_row(ui, out, [y, h], (name, how, CREAM), pic, Some(on), edit.then_some(Act::Lobby(a)), cursor);
+            y += h;
+        }
+        // Building Interiors (rooms.rs): only a look, so everybody's own choice, a LAN client's too
+        // (a mouse is needed, and a way to get it: not on the iPhone)
+        let (text, fine, get) = crate::rooms::row();
+        let there = crate::rooms::installed();
+        if !cfg!(target_os = "ios") {
+            self.mod_row(ui, out, [y, 116.0], ("Building Interiors", &text, if fine { CREAM } else { BAD }), "UI-Buildings M001", there.then(crate::rooms::on), there.then_some(Act::Extras(A::Rooms(0))), cursor);
+            // its author's website, beside the name: over the row's own click
+            let (link, x) = (crate::rooms::website().1, 505.0 + ui.tw("Building Interiors", 28.0) + 28.0);
+            let w = ui.tw(link, 18.0);
+            let p = self.r(x - 6.0, y + 14.0, w + 12.0, 30.0);
+            let ink = if Self::inside(p, cursor) { GOLD } else { CREAM };
+            self.label(ui, out, link, x, y + 30.0, 18.0, 0.0, ink);
+            Ui::fill(out, self.r(x, y + 40.0, w, 1.5), ink);
+            self.hits.push((p, Act::Extras(A::Rooms(3))));
+            if let Some(get) = get {
+                self.button(ui, out, get, 1200.0, y + 10.0, 130.0, 40.0, Act::Extras(A::Rooms(1)), cursor);
+                self.button(ui, out, "Import .zip", 1345.0, y + 10.0, 200.0, 40.0, Act::Extras(A::Rooms(2)), cursor);
+            }
+        }
+        for (k, (&t, length)) in TARGETS.iter().zip(LENGTHS).enumerate() {
+            let (x, y) = (505.0 + 315.0 * k as f32, TOP + 112.0);
+            let text = crate::lang::trf("{}: {} points", &[&crate::lang::tr(length), &t]);
+            self.button(ui, out, &text, x, y, 300.0, 44.0, if edit { Act::Lobby(L::ModePick(t)) } else { Act::Nop }, cursor);
+            ui.img_fit(out, tick(l.hill == t), self.r(x + 256.0, y + 3.0, 38.0, 38.0), [1.0; 4]);
+        }
+        if !edit { self.label(ui, out, "The host picks the mods.", 960.0, 830.0, 24.0, 0.5, GOLD); }
+        self.button(ui, out, "Back", 840.0, 910.0, 240.0, 56.0, close, cursor);
+    }
+
+    /// One mod on `mods_page`, at (y, height): name, what it does (its colour), picture, its switch, the click.
+    fn mod_row(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, [y, h]: [f32; 2], (name, how, ink): (&str, &str, [f32; 4]), pic: &str, on: Option<bool>, a: Option<Act>, cursor: [f32; 2]) {
+        let p = self.r(350.0, y, 1220.0, h - 8.0);
+        if on == Some(true) { Ui::fill(out, p, [0.035, 0.013, 0.002, 0.80]); } else if a.is_some() && Self::inside(p, cursor) { Ui::fill(out, p, [0.035, 0.013, 0.002, 0.35]); }
+        if let Some(a) = a { self.hits.push((p, a)); }
+        ui.img_fit(out, pic, self.r(380.0, y + 12.0, 84.0, 84.0), [1.0; 4]);
+        self.label(ui, out, name, 505.0, y + 28.0, 28.0, 0.0, GOLD);
+        self.para(ui, out, how, 505.0, y + 48.0, 930.0, 21.0, ink);
+        if let Some(on) = on { ui.img_fit(out, if on { "UI-Buttons S100" } else { "UI-Buttons S043" }, self.r(1490.0, y + 31.0, 46.0, 46.0), [1.0; 4]); }
+    }
+
     /// The right column's maps: the published ones with Get / Update (map_share.rs), the maps folder, the last result.
     fn extras_maps(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, x: f32, cursor: [f32; 2]) {
         let rows = crate::map_share::online();
@@ -381,7 +456,7 @@ fn extras_screen_opens() {
     let p = m.hits.iter().find(|h| h.1 == Act::Extras(A::Open)).expect("the Extras shield").0;
     assert!(m.click([(p[0] + p[2]) / 2.0, (p[1] + p[3]) / 2.0]).is_none() && matches!(m.screen, Screen::Extras(_)));
     m.draw(&mut u, 1920.0, 1080.0, [0.0; 2]);
-    for a in [A::Check, A::Import, A::Folder, A::Notes, A::Ach(true)] { assert!(m.hits.iter().any(|h| h.1 == Act::Extras(a)), "{a:?}"); }
+    for a in [A::Check, A::Import, A::Folder, A::Notes, A::Ach(true), A::Mods(true)] { assert!(m.hits.iter().any(|h| h.1 == Act::Extras(a)), "{a:?}"); }
     // the achievements list and back
     assert!(m.extras_click(A::Ach(true)).is_none());
     m.draw(&mut u, 1920.0, 1080.0, [0.0; 2]);
@@ -394,6 +469,19 @@ fn extras_screen_opens() {
     assert!(text.len() > 1000, "the list drew");
     assert!(text.iter().all(|v| 0.2126 * v.color[0] + 0.7152 * v.color[1] + 0.0722 * v.color[2] < 0.4), "light text on the parchment");
     assert!(m.extras_click(A::Ach(false)).is_none());
+    // the Mods page: a switch is kept for the next lobby, Esc leads back to Extras
+    m.extras_click(A::Mods(true));
+    m.draw(&mut u, 1920.0, 1080.0, [0.0; 2]);
+    let r = m.hits.iter().find(|h| h.1 == Act::Lobby(lobby::A::Extended)).expect("the Sassanid Knight's row").0;
+    m.click([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]);
+    let l = Lobby::new(PathBuf::new()).with_mods();
+    assert_eq!((l.hill, l.extended, l.competitive), (0, true, false));
+    // Building Interiors isn't there yet: Get and Import, no switch; some other zip isn't it
+    for (k, shown) in [(0, false), (1, true), (2, true), (3, true)] { assert_eq!(m.hits.iter().any(|h| h.1 == Act::Extras(A::Rooms(k))), shown, "{k}"); }
+    let other = skirmish::profile_dir().join("other.zip");
+    std::fs::write(&other, crate::lord_share::zip(&[("readme.txt", b"hello")])).unwrap();
+    assert!(!crate::rooms::import(&other) && !crate::rooms::installed());
+    assert!(m.back().is_none() && matches!(&m.screen, Screen::Extras(s) if s.mods.is_none()), "Esc: Extras");
     m.draw(&mut u, 1920.0, 1080.0, [0.0; 2]);
     assert!(m.back().is_none() && matches!(m.screen, Screen::Main));
     crate::lord_share::SHOW.store(true, std::sync::atomic::Ordering::Relaxed);

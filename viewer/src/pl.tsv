@@ -244,20 +244,27 @@ Connection: poor	Słabe połączenie
 Input delay: {} ticks	Opóźnienie poleceń (w taktach): {}
 Rules	Zasady
 Competitive Start	Start turniejowy
-Mode: {}	Tryb: {}
-Extended: Sassanid Knight	Rozszerzenie: rycerz sasanidzki
-Game Mode	Tryb gry
-The host picks the mode.	Tryb wybiera gospodarz.
+Mods	Mody
+Mods: {}	Mody: {}
+Mods: none	Mody: brak
+Additions to the game. With all of them off, it follows the original's rules.	Dodatki do gry. Gdy wszystkie są wyłączone, obowiązują zasady oryginału.
+Building Interiors	Wnętrza budynków
+Rest the mouse on a building to look inside. By Lionbanner. Only you see it, it changes no rules.	Zatrzymaj mysz na budynku, by zajrzeć do środka. Autor: Lionbanner. Widzisz to tylko ty, zasady gry się nie zmieniają.
+Rest the mouse on a building to look inside. By Lionbanner: Get downloads it from his GitHub page (65 MB).	Zatrzymaj mysz na budynku, by zajrzeć do środka. Autor: Lionbanner. Przycisk Pobierz ściąga dodatek z jego strony na GitHubie (65 MB).
+Not installed: {}	Nie zainstalowano: {}
+Import .zip	Importuj .zip
+Downloading: {} %	Pobieranie: {} %
+The host picks the mods.	Mody wybiera gospodarz.
+Adds the Sassanid Stable, which trains Sassanid Knights. After riding 6 tiles their first blow strikes twice as hard.	Dodaje stajnię sasanidzką, w której szkolisz rycerzy sasanidzkich. Po przejechaniu 6 pól ich pierwszy cios jest dwa razy silniejszy.
+Every human player starts with 100 wood, 100 bread and no gold. The game runs at speed 50.	Każdy gracz zaczyna ze 100 sztukami drewna, 100 chleba i bez złota. Gra toczy się z prędkością 50.
+{}: {} points	{}: {} pkt
 Conquest	Podbój
-Last lord standing wins, together with his allies.	Wygrywa ostatni żyjący władca wraz z sojusznikami.
 King of the Hill	Król wzgórza
 Hold the hill with soldiers to score 1 point per second while no enemies are on it. If there is a fort, hold for 20 seconds to take it. The first side to the target wins.	Zajmij wzgórze wojskiem. Dopóki nie ma tam wrogów, zdobywasz 1 pkt na sekundę. Przejęcie fortu trwa 20 sekund. Wygrywa strona, która pierwsza zdobędzie wymaganą liczbę punktów.
 Short	Krótka
 Normal	Normalna
 Long	Długa
 {} points	{} pkt
-{}: {} points ({} min on the hill)	{}: {} pkt ({} min na wzgórzu)
-The first side to {} points wins: at least {} minutes alone on the hill.	Kto pierwszy zdobędzie {} pkt, wygrywa. Trzeba utrzymać wzgórze bez wrogów przez co najmniej {} min.
 Contested!	Walka o wzgórze!
 Taking fort	Przejmowanie fortu
 Fort guards: {}	Strażnicy fortu: {}

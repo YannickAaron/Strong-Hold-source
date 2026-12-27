@@ -35,20 +35,18 @@ pub const TAKE: i32 = 20;
 pub const TARGETS: [i32; 3] = [180, 300, 600];
 /// The lobby's names for them.
 pub const LENGTHS: [&str; 3] = ["Short", "Normal", "Long"];
-/// The lobby's game modes (lobby.rs picker): name, how you win, picture, the targets to pick from (`Lobby::hill`; none:
-/// conquest, 0). A new mode = a row here plus its rules code.
-pub const MODES: [(&str, &str, &str, &[i32]); 2] = [
-    ("Conquest", "Last lord standing wins, together with his allies.", "shield_gauntlet", &[]),
-    ("King of the Hill", "Hold the hill with soldiers to score 1 point per second while no enemies are on it. \
-        If there is a fort, hold for 20 seconds to take it. The first side to the target wins.", "shield_crown", &TARGETS),
-];
+/// The Mods page (extras.rs `mods_page`): name, how you win, picture.
+pub const NAME: &str = "King of the Hill";
+pub const HOW: &str = "Hold the hill with soldiers to score 1 point per second while no enemies are on it. \
+    If there is a fort, hold for 20 seconds to take it. The first side to the target wins.";
+pub const PICTURE: &str = "shield_crown";
 
 /// Game mode `hill`'s name: "Conquest", "King of the Hill · Normal".
 pub fn mode_name(hill: i32) -> String {
     match TARGETS.iter().position(|&t| t == hill) {
-        Some(k) => format!("{} · {}", crate::lang::tr(MODES[1].0), crate::lang::tr(LENGTHS[k])),
-        None if hill > 0 => format!("{} · {}", crate::lang::tr(MODES[1].0), crate::lang::trf("{} points", &[&hill])),
-        None => crate::lang::tr(MODES[0].0).to_string(),
+        Some(k) => format!("{} · {}", crate::lang::tr(NAME), crate::lang::tr(LENGTHS[k])),
+        None if hill > 0 => format!("{} · {}", crate::lang::tr(NAME), crate::lang::trf("{} points", &[&hill])),
+        None => crate::lang::tr("Conquest").to_string(),
     }
 }
 /// `Hill::holder` while only the hill's guards are on it.
@@ -904,7 +902,7 @@ pub fn bar(ui: &mut Ui, out: &mut Vec<HudTri>, b: &Board, me: i32, cursor: [f32;
     Ui::fill(out, r(bw - 25.0, 15.5, 10.0, 2.0), CREAM);
     if compact { Ui::fill(out, r(bw - 21.0, 11.5, 2.0, 10.0), CREAM); }
     else {
-        let crest = if b.flag() > 0 { crate::endgame::shield(b.flag()) } else { MODES[1].2 };
+        let crest = if b.flag() > 0 { crate::endgame::shield(b.flag()) } else { PICTURE };
         ui.img_fit(out, crest, r(9.0, 4.0, 26.0, 26.0), [1.0; 4]);
         ui.text(out, "King of the Hill", x0 + 39.0 * s, y0 + 22.0 * s, 17.0, 1.0, 0.0, 0.0, INK);
         ui.text(out, &crate::lang::trf("{} points", &[&hill.target]), x0 + (bw - 40.0) * s, y0 + 21.0 * s, 13.0, 1.0, 0.0, 1.0, INK);
@@ -916,8 +914,8 @@ pub fn bar(ui: &mut Ui, out: &mut Vec<HudTri>, b: &Board, me: i32, cursor: [f32;
     let (status, icon) = match king {
         Some(king) => (crate::lang::trf("King: {}", &[&king]), crate::endgame::shield(b.colour(hill.holder))),
         None if hill.holder == -1 => (crate::lang::tr("Contested!").to_string(), "shield_multiplayer"),
-        None if hill.holder == GUARDS => (crate::lang::trf("Fort guards: {}", &[&b.guards]), MODES[1].2),
-        None => (crate::lang::tr("Unclaimed").to_string(), MODES[1].2),
+        None if hill.holder == GUARDS => (crate::lang::trf("Fort guards: {}", &[&b.guards]), PICTURE),
+        None => (crate::lang::tr("Unclaimed").to_string(), PICTURE),
     };
     let status_y = if compact { 16.0 } else { 45.0 };
     let enemy = compact && mine > 0 && (1..=8).contains(&hill.holder) && hill.holder != mine;

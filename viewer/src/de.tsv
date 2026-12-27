@@ -252,20 +252,27 @@ Input delay: {} ticks	Eingabeverzögerung: {} Ticks
 # skirmish lobby, game modes
 Rules	Regeln
 Competitive Start	Wettkampfstart
-Mode: {}	Modus: {}
-Extended: Sassanid Knight	Erweitert: Sassanidischer Ritter
-Game Mode	Spielmodus
-The host picks the mode.	Der Host wählt den Modus.
+Mods	Mods
+Mods: {}	Mods: {}
+Mods: none	Mods: keine
+Additions to the game. With all of them off, it follows the original's rules.	Ergänzungen zum Spiel. Sind alle aus, gelten die Regeln des Originals.
+Building Interiors	Einblick in Gebäude
+Rest the mouse on a building to look inside. By Lionbanner. Only you see it, it changes no rules.	Lasst die Maus auf einem Gebäude ruhen, um hineinzusehen. Von Lionbanner. Nur Ihr seht es, keine Regel ändert sich.
+Rest the mouse on a building to look inside. By Lionbanner: Get downloads it from his GitHub page (65 MB).	Lasst die Maus auf einem Gebäude ruhen, um hineinzusehen. Von Lionbanner: Holen lädt es von seiner GitHub-Seite (65 MB).
+Not installed: {}	Nicht installiert: {}
+Import .zip	.zip importieren
+Downloading: {} %	Wird geladen: {} %
+The host picks the mods.	Der Host wählt die Mods.
+Adds the Sassanid Stable, which trains Sassanid Knights. After riding 6 tiles their first blow strikes twice as hard.	Bringt den Sassanidischen Stall, der Sassanidische Ritter ausbildet. Nach 6 Feldern Ritt trifft ihr erster Hieb doppelt so hart.
+Every human player starts with 100 wood, 100 bread and no gold. The game runs at speed 50.	Jeder menschliche Spieler beginnt mit 100 Holz, 100 Brot und ohne Gold. Das Spiel läuft mit Geschwindigkeit 50.
+{}: {} points	{}: {} Punkte
 Conquest	Eroberung
-Last lord standing wins, together with his allies.	Der letzte verbliebene Lord gewinnt, zusammen mit seinen Verbündeten.
 King of the Hill	König des Hügels
 Hold the hill with soldiers to score 1 point per second while no enemies are on it. If there is a fort, hold for 20 seconds to take it. The first side to the target wins.	Haltet den Hügel mit Soldaten, um ohne Gegner dort 1 Punkt pro Sekunde zu erhalten. Gibt es ein Fort, nehmt Ihr es nach 20 Sekunden ein. Wer zuerst das Ziel erreicht, gewinnt.
 Short	Kurz
 Normal	Normal
 Long	Lang
 {} points	{} Punkte
-{}: {} points ({} min on the hill)	{}: {} Punkte ({} Min. auf dem Hügel)
-The first side to {} points wins: at least {} minutes alone on the hill.	Wer zuerst {} Punkte hat, gewinnt: mindestens {} Minuten allein auf dem Hügel.
 Contested!	Umkämpft!
 Taking fort	Fort erobern
 Fort guards: {}	Fortwachen: {}
