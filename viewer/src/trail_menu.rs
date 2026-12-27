@@ -623,6 +623,7 @@ impl Menu {
     /// connection ends it; client: the host's mission, its Start (→ `Go::Lan`, the game `lan::game` builds).
     pub(super) fn trail_poll(&mut self) -> Option<Go> {
         let Screen::Trail(T::Map(tr, n)) = self.screen else { return None };
+        self.mp_invite_poll();
         let net = self.mp.net.as_mut()?;
         net.poll();
         if let Some(e) = net.error.clone() {
@@ -813,6 +814,8 @@ impl Menu {
         }
         if rows.len() == 2 && host {
             self.glow(ui, out, "Swap keeps", 1540.0, 270.0, 300.0, None, Some(Act::Trail(A::Swap)), cursor);
+        } else if let Some(label) = self.mp_invite_label() {
+            self.glow(ui, out, label, 1540.0, 270.0, 300.0, None, Some(Act::Mp(super::mp_menu::A::Invite)), cursor);
         }
         if let Some(net) = &self.mp.net {
             // chat: the last lines, then the line being typed (click to type, Return sends)

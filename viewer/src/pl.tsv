@@ -208,12 +208,25 @@ Population 300	300 mieszkańców
 Reach a population of 300.	Zwiększ liczbę mieszkańców do 300.
 30 Dairy Farms	30 farm mlecznych
 Place 30 dairy farms.	Zbuduj 30 farm mlecznych.
-Multiplayer (LAN)	Gra wieloosobowa (LAN)
+Multiplayer	Gra wieloosobowa
+Paste invite code	Wklej kod zaproszenia
+Or join by address or invite code	Lub wpisz adres gry albo kod zaproszenia
+Invite friends	Zaproś znajomych
+Going online...	Łączenie z internetem…
+Code copied: send it	Kod skopiowany: wyślij go
+Connecting to your friend's game...	Łączenie z grą znajomego…
+Getting the match from the host. This can take a minute.	Pobieranie gry od gospodarza. Może to potrwać minutę.
+There is no invite code in the clipboard. Copy the one your friend sent you.	W schowku nie ma kodu zaproszenia. Skopiuj kod otrzymany od znajomego.
+That is not an invite code.	To nie jest kod zaproszenia.
+Can't reach the internet. Check your connection and try again.	Brak połączenia z internetem. Sprawdź połączenie i spróbuj ponownie.
+No game answers to this code. Ask your friend for a new one: a code ends with its game.	Żadna gra nie odpowiada na ten kod. Poproś znajomego o nowy: kod działa tylko tak długo, jak jego gra.
+The host is gone. Your match is saved as "{}": host a game, load it there and send a new code.	Gospodarz zniknął. Gra została zapisana jako „{}”: utwórz grę, wczytaj ją tam i wyślij nowy kod.
+online	online
+online, through a relay	online, przez serwer pośredniczący
 Host a game	Utwórz grę
 Games on your network	Gry w sieci lokalnej
 No games found yet. Ask the other player to host.	Nie znaleziono gier. Poproś drugiego gracza, aby utworzył grę.
 Searching the network...	Wyszukiwanie gier w sieci…
-Or join by address	Lub wpisz adres gry
 Join	Dołącz
 Host	Gospodarz
 Player	Gracz

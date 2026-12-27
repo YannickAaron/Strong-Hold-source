@@ -717,6 +717,12 @@ mod sim {
             n.rules = crate::koth::Hill::bytes(&self.hill); // the host's, for a hold's Go
             let ok = n.ready(&mut self.m);
             if let Some(b) = n.rules_in.take() { self.hill = crate::koth::Hill::from_bytes(&b); } // with the host's state
+            if let Some(path) = n.orphan.take() {
+                match crate::saves::Pending::reserve(path.clone()) {
+                    Ok(save) => self.save_snapshot(save, None),
+                    Err(e) => crate::saves::report(&path, Err(e), false),
+                }
+            }
             ok
         }
         pub fn in_mp(&self) -> bool { self.net.is_some() }

@@ -11,7 +11,7 @@
 //! - Adaptive input delay: exec = tick + delay, the delay from the measured round trips (≥ 2 ticks; 4 on a LAN). It
 //!   may shrink because a new chore never gets an exec tick below the last promise (`mp::set_timing_min`).
 //! - Hold + state transfer: the host stops everyone before a tick and sends the peers that need it the 4 KB pages of
-//!   its engine memory that differ from theirs (page hashes first, lz4). Used for: resync after a desync, a player
+//!   its engine memory that differ from theirs (page hashes first, deflated). Used for: resync after a desync, a player
 //!   rejoining, a spectator joining a running game, a saved game loaded into a LAN lobby, a new host after the host left.
 //! - Host migration: every client listens too; when the host is gone the lowest remaining player becomes the host, the
 //!   others reconnect to it, it removes the old host (DLL_KickMPPlayer) and resyncs everyone from its state.
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 pub const DISCOVERY_PORT: u16 = 47777;
 pub const GAME_PORT: u16 = 47778;
 // 7: custom lords; 8: Extended rules; 9: competitive games and custom maps; 10: T + 1 gate (MIN_DELAY 2).
-const VERSION: u32 = 19; // 16: Lord David listens in the chat (chore 0x71, order 20) and speaks there himself. 17: his castle, his temper. 18: co-op mission restart on the existing connections. 19: David over the water.
+const VERSION: u32 = 20; // 16: Lord David listens in the chat (chore 0x71, order 20) and speaks there himself. 17: his castle, his temper. 18: co-op mission restart on the existing connections. 19: David over the water. 20: deflated state pages.
 /// Input delay at the start, before any round trip is measured: the original's LAN floor (FUN_180027f00).
 pub const DELAY: i32 = 10;
 /// The fewest ticks from a command to its exec tick: the gate needs P ≥ T + 1 with P = tick + delay − 1.
@@ -43,6 +43,8 @@ pub const PAUSES: i32 = 3;
 pub const REJOIN_WAIT: Duration = Duration::from_secs(30);
 /// Host migration: how long clients try the old host, then the new one.
 const RECONNECT_OLD: Duration = Duration::from_secs(3);
+/// The same over the internet (a new connection takes seconds there), before the host gives the player up (REJOIN_WAIT).
+const RECONNECT_ONLINE: Duration = Duration::from_secs(20);
 const MIGRATE_WAIT: Duration = Duration::from_secs(10);
 /// A peer that takes no data this long is dropped (one stuck peer must not freeze the host's sim thread).
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -141,8 +143,8 @@ pub enum Msg {
     /// Host → all: stop before the RunTick at `at`; the peers in `state` send their page hashes and get pages.
     Hold { at: i32, why: String, state: Vec<i32> },
     PageHashes { from: i32, hashes: Vec<u64> },
-    /// Host → `to`: pages `idx` (4 KB each, lz4 of their concatenation); `last` ends the transfer.
-    Pages { to: i32, last: bool, idx: Vec<u32>, lz: Vec<u8> },
+    /// Host → `to`: pages `idx` (4 KB each, deflated together); `last` ends the transfer.
+    Pages { to: i32, last: bool, idx: Vec<u32>, z: Vec<u8> },
     Synced { from: i32 },
     /// Host → all: the hold at `at` is over; every player's promise, the players still in the game and the game mode's
     /// state outside the sim memory (`Lockstep::rules`).
@@ -259,7 +261,7 @@ impl Msg {
             Msg::Rtt { max_ms } => { w.u8(13).u32(*max_ms); }
             Msg::Hold { at, why, state } => { w.u8(14).i32(*at).str(why).i32(state.len() as i32); for &p in state { w.i32(p); } }
             Msg::PageHashes { from, hashes } => { w.u8(15).i32(*from).i32(hashes.len() as i32); for &h in hashes { w.u64(h); } }
-            Msg::Pages { to, last, idx, lz } => { w.u8(16).i32(*to).u8(*last as u8).i32(idx.len() as i32); for &i in idx { w.u32(i); } w.bytes(lz); }
+            Msg::Pages { to, last, idx, z } => { w.u8(16).i32(*to).u8(*last as u8).i32(idx.len() as i32); for &i in idx { w.u32(i); } w.bytes(z); }
             Msg::Synced { from } => { w.u8(17).i32(*from); }
             Msg::Go { at, through, active, rules } => {
                 w.u8(18).i32(*at).i32(through.len() as i32);
@@ -316,7 +318,7 @@ impl Msg {
             16 => {
                 let (to, last) = (r.i32()?, r.u8()? != 0);
                 let idx = (0..r.len()?).map(|_| r.u32()).collect::<Option<_>>()?;
-                Msg::Pages { to, last, idx, lz: r.bytes()? }
+                Msg::Pages { to, last, idx, z: r.bytes()? }
             }
             17 => Msg::Synced { from: r.i32()? },
             18 => {
@@ -432,7 +434,7 @@ fn discover_at(port: u16, wait: Duration) -> Vec<Found> {
 }
 
 /// A host's discovery answer (`Net::set_announce`) from `ip`; None = not ours / another VERSION.
-fn parse_found(text: &str, ip: std::net::IpAddr) -> Option<Found> {
+pub(crate) fn parse_found(text: &str, ip: std::net::IpAddr) -> Option<Found> {
     let f: Vec<&str> = text.split('\n').collect();
     if f.len() < 7 || f[0] != format!("SHC-LAN {VERSION}") { return None; }
     let (port, players) = (f[4].parse::<u16>().ok()?, f[3].parse().ok()?);
@@ -485,6 +487,13 @@ fn listen(port: u16) -> std::io::Result<TcpListener> {
     Ok(l)
 }
 
+/// A session's way to the internet (online.rs): the host's after Invite friends, a guest's who came by a code.
+#[derive(Default)]
+pub enum Online { #[default] Off, Going(mpsc::Receiver<Result<crate::online::Line, String>>), On(crate::online::Line), Failed(String) }
+
+/// The address of a guest from the internet, as the others get it: none of them can reach it.
+const NOWHERE: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0);
+
 /// The session: the host (accepts players and spectators, owns the lobby, relays) or a client (mirrors it). Kept for
 /// the whole game (the Lockstep owns it then).
 pub struct Net {
@@ -516,6 +525,7 @@ pub struct Net {
     /// Client, lobby: the customs table, local lord count and map last checked, and the missing list last sent.
     lords_checked: Option<(Vec<(String, u64)>, usize, String, u64)>,
     lords_reported: Option<Vec<String>>,
+    pub online: Online,
 }
 
 impl Drop for Net {
@@ -538,7 +548,7 @@ impl Net {
         let (announce, stop) = (Arc::new(Mutex::new(String::new())), Arc::new(AtomicBool::new(false)));
         responder(disc, announce.clone(), stop.clone());
         let n = Net { me: 1, host: true, lobby: Lobby::new(name), chat: vec![], started: None, state: false, save: None, error: None, listener: Some(l), pending: vec![],
-            peers: vec![], addrs: vec![], host_addr: None, host_id: 1, lost: vec![], removed: vec![], name: name.into(), announce, stop, port, sent_bytes: 0, lords_checked: None, lords_reported: None };
+            peers: vec![], addrs: vec![], host_addr: None, host_id: 1, lost: vec![], removed: vec![], name: name.into(), announce, stop, port, sent_bytes: 0, lords_checked: None, lords_reported: None, online: Online::Off };
         n.set_announce();
         Ok(n)
     }
@@ -576,12 +586,28 @@ impl Net {
         let lobby = lobby.unwrap_or_else(|| Lobby::new(""));
         Ok(Net { me, host: false, lobby, chat: vec![], started, state, save: None, error: None, listener: Some(own), pending: vec![], peers: vec![(0, c)], addrs,
             host_addr: Some(addr), host_id: 1, lost: vec![], removed: vec![], name: name.into(), announce: Default::default(), stop: Arc::new(AtomicBool::new(true)),
-            port: listen_port, sent_bytes: 0, lords_checked: None, lords_reported: None })
+            port: listen_port, sent_bytes: 0, lords_checked: None, lords_reported: None, online: Online::Off })
     }
 
     pub fn is_host(&self) -> bool { self.host }
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn port(&self) -> u16 { self.port }
+
+    /// Host: go online in the background (`poll` takes the result), unless that is under way or done.
+    pub fn invite(&mut self) {
+        if !self.host || matches!(self.online, Online::Going(_) | Online::On(_)) { return; }
+        let ((tx, rx), port, announce) = (mpsc::channel(), self.port, self.announce.clone());
+        std::thread::spawn(move || { let _ = tx.send(crate::online::host(port, announce)); });
+        self.online = Online::Going(rx);
+    }
+
+    /// Peer `p`'s connection goes over the internet: Some(through a relay server); None = the local network.
+    fn relayed(&self, p: i32) -> Option<bool> {
+        let Online::On(line) = &self.online else { return None };
+        if !self.host { return Some(line.relayed(0).unwrap_or(false)); }
+        let port = self.peers.iter().find(|(q, _)| *q == p)?.1.w.peer_addr().ok()?.port();
+        line.carries(port).then(|| line.relayed(port).unwrap_or(false))
+    }
 
     fn set_announce(&self) {
         let l = &self.lobby;
@@ -689,6 +715,13 @@ impl Net {
     /// rejoining players, lobby / chat / start messages, peers leaving. Game messages are returned.
     pub fn poll(&mut self) -> Vec<Msg> {
         let mut out = vec![];
+        if let Online::Going(rx) = &self.online {
+            match rx.try_recv() {
+                Ok(Ok(line)) => self.online = Online::On(line),
+                Ok(Err(why)) => self.online = Online::Failed(why),
+                Err(_) => {}
+            }
+        }
         if self.host {
             if let Some(l) = &self.listener {
                 while let Ok((s, _)) = l.accept() {
@@ -709,7 +742,8 @@ impl Net {
                 continue;
             };
             let mut c = self.pending.remove(i).1;
-            let ip = c.w.peer_addr().map(|a| a.ip()).unwrap_or([127, 0, 0, 1].into());
+            let from = c.w.peer_addr().unwrap_or(SocketAddr::from(([127, 0, 0, 1], 0)));
+            let addr = if matches!(&self.online, Online::On(l) if l.carries(from.port())) { NOWHERE } else { SocketAddr::new(from.ip(), listen_port) };
             let refuse = |c: &mut Conn, why: &str| { c.send(&Msg::Refused(why.into())); };
             if v != VERSION { refuse(&mut c, "Different game version."); continue; }
             let taken = |p: i32, peers: &[(i32, Conn)]| peers.iter().any(|(q, _)| *q == p);
@@ -758,7 +792,7 @@ impl Net {
                 self.send_to(id, &m);
             }
             self.addrs.retain(|(p, _)| *p != id);
-            self.addrs.push((id, SocketAddr::new(ip, listen_port)));
+            self.addrs.push((id, addr));
             self.send_peers();
             self.set_announce();
         }
@@ -973,15 +1007,19 @@ fn start_mem(s: &shc_sim::setup::Setup, file: &[u8], seed: i32) -> shc_sim::mem:
     m
 }
 
-/// The human players of a saved game, in player order: those with a keep and no AI lord (section 1100,
-/// 0x188571c34[p] = lord + 1). (The loader resets the human-slot table to single player, so it can't tell.)
+/// The human players of a saved game: those with a keep and no AI lord (section 1100, 0x188571c34[p] = lord + 1), in
+/// player order after the one who saved it (hosting it gives the same castle back). (The loader resets the human-slot
+/// table to single player, so it can't tell.)
 #[cfg(feature = "live")]
 pub fn save_humans(file: &[u8]) -> Result<Vec<i32>, String> {
     use shc_sim::buildings as b;
     let mut m = shc_sim::mem::Mem::default();
     shc_sim::world::load_save(&mut m, file).map_err(|e| format!("{e:?}"))?;
     let keep = |p: i32| (1..b::SLOTS).any(|i| b::state(&m, i) != 0 && b::owner(&m, i) == p && (0x28..=0x2c).contains(&b::kind(&m, i)));
-    Ok((1..9).filter(|&p| m.i32(0x188571c34 + p as u64 * 4) == 0 && keep(p)).collect())
+    let mut humans: Vec<i32> = (1..9).filter(|&p| m.i32(0x188571c34 + p as u64 * 4) == 0 && keep(p)).collect();
+    let mine = m.i32(0x1888e0d60);
+    humans.sort_by_key(|&p| p != mine); // stable
+    Ok(humans)
 }
 
 /// A saved game (.sav, the platform-independent native format) as a LAN game, loaded the way the original loads an MP
@@ -1046,7 +1084,8 @@ fn page_hashes(m: &shc_sim::mem::Mem) -> Vec<u64> {
     }).collect()
 }
 
-/// The pages `idx` as messages to `to`: lz4 of up to 1024 pages each, the last one flagged.
+/// The pages `idx` as messages to `to`: up to 1024 pages each, the last one flagged. Deflate: half of what lz4 makes of
+/// them, for 0.1 s of a game that stands still (over a relay server the rest takes 20 s).
 #[cfg(feature = "live")]
 fn page_messages(m: &shc_sim::mem::Mem, to: i32, idx: &[u32]) -> Vec<Msg> {
     let chunks: Vec<&[u32]> = if idx.is_empty() { vec![&[]] } else { idx.chunks(1024).collect() };
@@ -1054,7 +1093,9 @@ fn page_messages(m: &shc_sim::mem::Mem, to: i32, idx: &[u32]) -> Vec<Msg> {
     chunks.into_iter().enumerate().map(|(k, c)| {
         let mut raw = Vec::with_capacity(c.len() * PAGE);
         for &i in c { raw.extend_from_slice(m.slice(shc_sim::mem::BASE + i as u64 * PAGE as u64, PAGE)); }
-        Msg::Pages { to, last: k + 1 == n, idx: c.to_vec(), lz: lz4_flex::compress_prepend_size(&raw) }
+        let mut z = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::default());
+        let _ = z.write_all(&raw); // into a Vec: can't fail
+        Msg::Pages { to, last: k + 1 == n, idx: c.to_vec(), z: z.finish().unwrap_or_default() }
     }).collect()
 }
 
@@ -1063,8 +1104,9 @@ fn page_messages(m: &shc_sim::mem::Mem, to: i32, idx: &[u32]) -> Vec<Msg> {
 fn apply_pages(m: &mut shc_sim::mem::Mem, chunks: &[(Vec<u32>, Vec<u8>)], keep_own: bool) -> Result<usize, String> {
     let saved: Vec<Vec<u8>> = if keep_own { OWN.iter().map(|&(a, b)| m.slice(a, (b - a) as usize).to_vec()).collect() } else { vec![] };
     let mut n = 0;
-    for (idx, lz) in chunks {
-        let raw = lz4_flex::decompress_size_prepended(lz).map_err(|e| format!("pages: {e}"))?;
+    for (idx, z) in chunks {
+        let mut raw = Vec::with_capacity(idx.len() * PAGE);
+        flate2::read::DeflateDecoder::new(&z[..]).take((idx.len() * PAGE + 1) as u64).read_to_end(&mut raw).map_err(|e| format!("pages: {e}"))?;
         if raw.len() != idx.len() * PAGE { return Err("pages: bad size".into()); }
         for (k, &i) in idx.iter().enumerate() {
             m.slice_mut(shc_sim::mem::BASE + i as u64 * PAGE as u64, PAGE).copy_from_slice(&raw[k * PAGE..(k + 1) * PAGE]);
@@ -1130,6 +1172,8 @@ pub struct Status {
     pub rtt_ms: f32,
     /// Round trips (ms) to the peers we ping: a client's only peer is the host, the host's are all the others.
     pub pings: Vec<(i32, f32)>,
+    /// The peers of `pings` that come over the internet: (player, through a relay server).
+    pub relayed: Vec<(i32, bool)>,
     /// The players' colours (`replay::colours`, from the engine after each tick; 0 = the default).
     pub colours: [u8; 9],
 }
@@ -1198,6 +1242,8 @@ pub struct Lockstep {
     pub rules: Vec<u8>,
     /// Client: the host's `rules` from the last Go, for Live to take.
     pub rules_in: Option<Vec<u8>>,
+    /// Internet guest whose host is gone for good: Live saves the match here.
+    pub orphan: Option<std::path::PathBuf>,
 }
 
 #[cfg(feature = "live")]
@@ -1215,7 +1261,7 @@ impl Lockstep {
             through, active, inbox: vec![], kicks: vec![], own: Default::default(), theirs: Default::default(), last: tick, error: None,
             hashes_checked: 0, resyncs: 0, log: vec![], status, epoch: Instant::now(), rtt: Default::default(), max_rtt: 0.0,
             pinged: Instant::now(), adapted: Instant::now(), hold: None, lost: Default::default(), migrate: None, retried: Instant::now(),
-            dead_host: None, paused_by: 0, restart: false, pauses: Default::default(), speed, rules: vec![], rules_in: None };
+            dead_host: None, paused_by: 0, restart: false, pauses: Default::default(), speed, rules: vec![], rules_in: None, orphan: None };
         // the host of a loaded game / with spectators: they get its state at the first tick
         if ls.net.is_host() {
             let state: Vec<i32> = ls.net.peers.iter().map(|(p, _)| *p).filter(|&p| ls.net.lobby.loaded || p >= SPECTATOR).collect();
@@ -1238,6 +1284,7 @@ impl Lockstep {
             if t0.elapsed() > wait { return Err("the host did not send the game".into()); }
             ls.poll();
             if let Some(e) = &ls.error { return Err(e.clone()); }
+            if ls.migrate.is_some() { return Err("The host left the game.".into()); }
             ls.hold_client(&mut m, false);
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1368,13 +1415,13 @@ impl Lockstep {
                 Msg::PageHashes { from, hashes } if self.net.is_host() => {
                     if let Some(h) = &mut self.hold { h.pending.push((from, hashes)) }
                 }
-                Msg::Pages { to, last, idx, lz } if to == self.me => {
+                Msg::Pages { to, last, idx, z } if to == self.me => {
                     if let Some(h) = &mut self.hold {
                         if h.chunks.is_empty() {
                             // everything that came before the host's state is in it
                             self.inbox.clear();
                         }
-                        h.chunks.push((idx, lz));
+                        h.chunks.push((idx, z));
                         h.done |= last;
                     }
                 }
@@ -1493,6 +1540,7 @@ impl Lockstep {
         if std::env::var_os("SHC_LAN_DEBUG").is_some() { eprintln!("lan {}: rtt {:?} max {} tick_ms {tick_ms} target {target} delay {}", self.me, self.rtt, self.max_rtt, self.delay); }
         let mut s = self.status.lock().unwrap();
         (s.delay, s.rtt_ms, s.pings) = (self.delay, path * 2.0, self.rtt.iter().map(|(&p, &r)| (p, r)).collect());
+        s.relayed = self.rtt.keys().filter_map(|&p| Some((p, self.net.relayed(p)?))).collect();
     }
 
     /// Before the RunTick at `tick` (see the module doc); runs holds and host migration. Takes the engine memory
@@ -1563,11 +1611,11 @@ impl Lockstep {
                 let idx: Vec<u32> = (0..mine.len()).filter(|&i| theirs.get(i) != Some(&mine[i])).map(|i| i as u32).collect();
                 let secs = sections_of(&idx);
                 let msgs = page_messages(m, from, &idx);
-                let bytes: usize = msgs.iter().map(|x| if let Msg::Pages { lz, .. } = x { lz.len() } else { 0 }).sum();
+                let bytes: usize = msgs.iter().map(|x| if let Msg::Pages { z, .. } = x { z.len() } else { 0 }).sum();
                 for x in msgs { self.net.send_to(from, &x); }
                 let h = self.hold.as_mut().unwrap();
                 h.pages_sent += idx.len();
-                self.log(format!("state to {from}: {} pages ({} KB lz4), save sections {:?}", idx.len(), bytes / 1024, &secs[..secs.len().min(24)]));
+                self.log(format!("state to {from}: {} pages ({} KB packed), save sections {:?}", idx.len(), bytes / 1024, &secs[..secs.len().min(24)]));
             }
         }
         let h = self.hold.as_ref().unwrap();
@@ -1642,7 +1690,9 @@ impl Lockstep {
     fn migrate_step(&mut self, m: &mut shc_sim::mem::Mem, tick: i32) -> bool {
         let Some((since, old)) = self.migrate else { return false };
         let addr_of = |net: &Net, p: i32| net.addrs.iter().find(|(q, _)| *q == p).map(|(_, a)| *a);
-        if since.elapsed() < RECONNECT_OLD {
+        let online = if let Online::On(line) = &self.net.online { Some(line.over()) } else { None };
+        let patience = match online { None => RECONNECT_OLD, Some(false) => RECONNECT_ONLINE, Some(true) => Duration::ZERO };
+        if since.elapsed() < patience {
             if let Some(a) = self.net.host_addr {
                 let due = self.retried.elapsed() > Duration::from_millis(400);
                 if due { self.retried = Instant::now(); }
@@ -1654,7 +1704,18 @@ impl Lockstep {
             }
             return true;
         }
-        let new = self.active.iter().copied().filter(|&p| p != old).min();
+        if online.is_some() {
+            // guests of an internet game can't reach each other: each keeps the match, one of them hosts it again
+            self.migrate = None;
+            let path = crate::saves::online_path(&self.net.lobby.map);
+            let name = path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+            self.error = Some(if self.spectator { "The host left the game.".into() } else {
+                self.orphan = Some(path);
+                crate::lang::trf("The host is gone. Your match is saved as \"{}\": host a game, load it there and send a new code.", &[&name])
+            });
+            return true;
+        }
+        let new = self.active.iter().copied().filter(|&p| p != old && addr_of(&self.net, p).is_none_or(|a| a != NOWHERE)).min();
         let Some(new) = new else { self.error = Some("The host left the game.".into()); self.migrate = None; return true };
         if new == self.me {
             self.net.become_host();
@@ -2017,7 +2078,11 @@ pub(crate) fn overlay(u: &mut crate::hud::Ui, cursor: [f32; 2], david: i32) -> V
         u.text_sh(&mut out, &t, w / 2.0, r[3] - 6.0 * s, 14.0, 0.5, c);
         if cursor[0] >= r[0] && cursor[0] < r[2] && cursor[1] >= r[1] && cursor[1] < r[3] {
             let mut lines = vec![(word.to_string(), c)]; // (Ui::text translates it)
-            lines.extend(st.pings.iter().map(|&(p, ms)| (format!("{}: {} ms", name(p), ms.round()), ping_quality(ms).0)));
+            lines.extend(st.pings.iter().map(|&(p, ms)| {
+                let way = match st.relayed.iter().find(|r| r.0 == p) { None => "", Some((_, false)) => "online", Some((_, true)) => "online, through a relay" };
+                let way = if way.is_empty() { String::new() } else { format!(" ({})", crate::lang::tr(way)) };
+                (format!("{}: {} ms{way}", name(p), ms.round()), ping_quality(ms).0)
+            }));
             lines.push((crate::lang::trf("Input delay: {} ticks", &[&st.delay]), CREAM));
             let lw = lines.iter().map(|l| u.text(&mut vec![], &l.0, 0.0, 0.0, 14.0, 1.0, 0.0, 0.0, CREAM)).fold(0.0, f32::max);
             let b = [w / 2.0 - lw / 2.0 - 8.0 * s, r[3] + 4.0 * s, w / 2.0 + lw / 2.0 + 8.0 * s, r[3] + (8.0 + 20.0 * lines.len() as f32) * s];
@@ -2036,32 +2101,46 @@ fn ping_quality(ms: f32) -> ([f32; 4], &'static str) {
     else { ([1.0, 0.35, 0.3, 1.0], "Connection: poor") }
 }
 
+/// A match on its way from its host (`lan_start`), and its lobby.
+#[cfg(feature = "live")]
+type Getting = (mpsc::Receiver<Result<(Lockstep, shc_sim::mem::Mem), String>>, Lobby);
+#[cfg(feature = "live")]
+static GETTING: Mutex<Option<Getting>> = Mutex::new(None);
+
 #[cfg(feature = "live")]
 impl crate::App {
     /// menu.rs Go::Lan: every player builds the same MP-1 game (`game`), or the host loads the saved game, or the peer
     /// gets the host's state (spectators, players of a loaded game); the Lockstep runs it at the lobby's speed.
     pub(crate) fn lan_start(&mut self, s: crate::menu::mp_menu::Started) {
         let crate::menu::mp_menu::Started { net, lobby, seed, delay } = s;
-        let (state, save) = (net.state, net.save.clone());
         let me = net.me;
-        let fresh = !state && save.is_none();
+        if net.state {
+            // the host's state: seconds, over a relay server a minute. In the background, the menu says so (`lan_tick`)
+            let wait = Duration::from_secs(if matches!(net.online, Online::On(_)) { 240 } else { 60 });
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || { let _ = tx.send(Lockstep::join(net, delay, wait)); });
+            *GETTING.lock().unwrap() = Some((rx, lobby));
+            self.menu.get_or_insert_with(crate::menu::Menu::main).mp_getting();
+            return;
+        }
+        let fresh = net.save.is_none();
         let mut saved_hill = None;
-        let r: Result<(shc_sim::mem::Mem, Option<Lockstep>), String> = if state {
-            Lockstep::join(net, delay, Duration::from_secs(60)).map(|(ls, m)| (m, Some(ls)))
-        } else if let Some(path) = save {
+        let r = if let Some(path) = net.save.clone() {
             crate::saves::load_with(&path, |bytes| load_game(bytes, &lobby, me)).map(|(m, saved)| {
                 saved_hill = Some(saved.hill);
                 let t = m.i32(shc_sim::core::TICK_COUNTER);
-                (m, Some(Lockstep::new(net, delay, t)))
+                (Lockstep::new(net, delay, t), m)
             })
         } else {
-            game(&lobby, me, seed).map(|m| {
-                let ls = Lockstep::new(net, delay, m.i32(shc_sim::core::TICK_COUNTER));
-                (m, Some(ls))
-            })
+            game(&lobby, me, seed).map(|m| (Lockstep::new(net, delay, m.i32(shc_sim::core::TICK_COUNTER)), m))
         };
+        self.lan_run(r, lobby, false, fresh, saved_hill);
+    }
+
+    /// The match is here (`state`: the host's), or the reason why not.
+    fn lan_run(&mut self, r: Result<(Lockstep, shc_sim::mem::Mem), String>, lobby: Lobby, state: bool, fresh: bool, saved_hill: Option<Option<crate::koth::Hill>>) {
         match r {
-            Ok((mut m, Some(mut ls))) => {
+            Ok((mut ls, mut m)) => {
                 self.menu = None;
                 // King of the Hill (koth.rs): every peer finds the same hill in the same start, the host of a loaded game
                 // has the save's score, a peer that got the host's state got it with the hold's Go (here already, so the
@@ -2081,7 +2160,6 @@ impl crate::App {
                 let trail = lobby.coop.map(|(t, k, _)| (20 + t, k, 1)); // win → progress, back to its map
                 self.start_live(l, crate::Session { trail, rate: Some(lobby.speed as f32), ..Default::default() });
             }
-            Ok((_, None)) => {}
             Err(e) => { let mut m = self.menu.take().unwrap_or_else(crate::menu::Menu::main); m.error = Some(e); self.menu = Some(m); }
         }
     }
@@ -2210,6 +2288,15 @@ impl crate::App {
     pub(crate) fn lan_tick(&mut self, el: &winit::event_loop::ActiveEventLoop) {
         if self.apply_lan_restart() { return; }
         if let Some(go) = self.menu.as_mut().and_then(|m| m.mp_poll()) { self.menu_go(go, el); }
+        let waits = self.menu.as_ref().is_some_and(|m| m.mp_gets());
+        let mut getting = GETTING.lock().unwrap();
+        if !waits { *getting = None; } // the player went Back
+        if let Some(Ok(r)) = getting.as_ref().map(|g| g.0.try_recv()) {
+            let (_, lobby) = getting.take().unwrap();
+            drop(getting);
+            if let Some(m) = &mut self.menu { m.mp_got(); }
+            self.lan_run(r, lobby, true, false, None);
+        } else { drop(getting); }
         let Some(st) = UI.lock().unwrap().clone() else { return };
         let Some(p) = &mut self.play else { *UI.lock().unwrap() = None; return };
         let s = { let mut s = st.lock().unwrap(); let c = s.clone(); s.rate = None; c };
@@ -2255,7 +2342,7 @@ mod tests {
             Msg::Turn { from: 2, through: 77, packets: vec![vec![1, 2, 3], vec![]] }, Msg::Hash { from: 1, tick: 40, sums: vec![1, u32::MAX] },
             Msg::Left { who: 2, at: 99 }, Msg::Chat { from: 1, text: "hallo ü".into() }, Msg::Ping { from: 1, t: 5 }, Msg::Pong { from: 2, to: 1, t: 5 },
             Msg::Rtt { max_ms: 3 }, Msg::Hold { at: 9, why: "x".into(), state: vec![2, 100] }, Msg::PageHashes { from: 2, hashes: vec![0, u64::MAX] },
-            Msg::Pages { to: 2, last: true, idx: vec![4, 9], lz: vec![1, 2] }, Msg::Synced { from: 2 },
+            Msg::Pages { to: 2, last: true, idx: vec![4, 9], z: vec![1, 2] }, Msg::Synced { from: 2 },
             Msg::Go { at: 9, through: vec![(1, 20)], active: vec![1, 2], rules: b"koth1,5".to_vec() }, Msg::Joined { who: 100, tick: 0, through: 0 }, Msg::Pause { from: 2, on: true }, Msg::Paused { by: 2, left: 1 },
             Msg::Speed { rate: 65 }, Msg::Have { from: 2, missing: vec!["Lord T".into()] }, Msg::Restart] {
             let e = m.encode();
@@ -2540,7 +2627,7 @@ mod tests {
         let t0 = Instant::now();
         while h.lobby.humans.len() < 2 && t0.elapsed() < Duration::from_secs(10) { h.poll(); std::thread::sleep(Duration::from_millis(2)); }
         assert_eq!(h.lobby.humans.len(), 2);
-        let big = Msg::Pages { to: 2, last: false, idx: vec![], lz: vec![0; 1 << 20] };
+        let big = Msg::Pages { to: 2, last: false, idx: vec![], z: vec![0; 1 << 20] };
         let t0 = Instant::now();
         while h.lobby.humans.len() > 1 && t0.elapsed() < WRITE_TIMEOUT * 4 { h.send_to(2, &big); h.poll(); }
         assert_eq!(h.lobby.humans.len(), 1, "the stuck peer is dropped");
@@ -2684,11 +2771,32 @@ mod tests {
 
         /// `start_with`, the clients connecting to `line(the host's address)`.
         pub fn start_over(n: usize, hash_every: i32, f: impl Fn(&mut Lobby), line: impl Fn(SocketAddr) -> SocketAddr) -> Vec<Live> {
-            let mut host = Net::test_host();
+            let host = Net::test_host();
             let addr = line(SocketAddr::from(([127, 0, 0, 1], host.port())));
+            start_by(host, n, hash_every, f, |_| (addr, Online::Off))
+        }
+
+        /// A host online and `n` guests who came by its code (`relay`: through the real relay servers).
+        pub fn start_online(n: usize, relay: bool) -> Vec<Live> {
+            let big = |l: &mut Lobby| if n > 3 { l.map = "Close Encounters.map".into(); l.ais.clear(); };
+            let mut host = Net::test_host();
+            host.online = Online::On(crate::online::testing::host(host.port, host.announce.clone(), relay));
+            start_by(host, n, if relay { HASH_EVERY } else { 10 }, big, |h| {
+                let (found, line) = online_line(h, relay);
+                assert_eq!((found.name.as_str(), found.running), ("Host", false));
+                (found.addr, Online::On(line))
+            })
+        }
+        pub fn online_line(host: &Net, relay: bool) -> (Found, crate::online::Line) {
+            let Online::On(line) = &host.online else { panic!("not online") };
+            crate::online::testing::find(line, relay).expect("found")
+        }
+
+        fn start_by(mut host: Net, n: usize, hash_every: i32, f: impl Fn(&mut Lobby), way: impl Fn(&Net) -> (SocketAddr, Online)) -> Vec<Live> {
             let mut clients = vec![];
             for k in 0..n {
-                let j = std::thread::spawn(move || Net::join(addr, &format!("Gast{k}")).expect("join"));
+                let (addr, online) = way(&host);
+                let j = std::thread::spawn(move || { let mut n = Net::join(addr, &format!("Gast{k}")).expect("join"); n.online = online; n });
                 let t0 = Instant::now();
                 while host.lobby.humans.len() < k + 2 && t0.elapsed() < Duration::from_secs(5) { host.poll(); std::thread::sleep(Duration::from_millis(2)); }
                 clients.push(j.join().unwrap());
@@ -3092,7 +3200,7 @@ mod tests {
         assert_eq!(sums(&mut host), sums(&mut c));
         assert!(log(&host).contains("comes back"));
         let kb: usize = log(&host).split("pages (").nth(1).and_then(|s| s.split(' ').next()?.parse().ok()).expect("state sent");
-        assert!(kb < 4096, "{kb} KB: only what changed since the start (all of it: 11 MB)");
+        assert!(kb < 1024, "{kb} KB: only what changed since the start (all of it: 11 MB with lz4)");
         // now it quits for good: removed after the wait, the host plays on
         drop(c);
         host.net.as_mut().unwrap().rejoin_wait = Duration::from_secs(1);
@@ -3371,6 +3479,125 @@ mod tests {
         assert!(ls[0].net.as_ref().unwrap().is_host(), "player 2 hosts");
         assert!(log(&ls[1]).contains("joined the new host"));
         assert_eq!(sums(&mut ls[0]), sums(&mut ls[1]));
+    }
+
+    /// By invite code: two players in sync, nobody gets the guest's address, both see that it goes over the internet.
+    /// Then the line breaks in the middle: the guest comes back by itself and has lost nothing.
+    #[cfg(feature = "live")]
+    #[test]
+    fn online_match_and_a_broken_line() {
+        if !maps() { return; }
+        let ls = start_online(1, false);
+        let t0 = ls[0].tick();
+        let hs: Vec<_> = ls.into_iter().map(|l| std::thread::spawn(move || run_paced(l, t0 + 120, 10))).collect();
+        let ls: Vec<Live> = hs.into_iter().map(|h| { let (l, e) = h.join().unwrap(); assert!(e.is_none(), "{e:?}"); l }).collect();
+        for (l, p) in ls.iter().zip([2, 1]) {
+            let n = l.net.as_ref().unwrap();
+            assert_eq!(n.net.addrs, [(2, NOWHERE)]);
+            assert_eq!(n.status.lock().unwrap().relayed, [(p, false)], "online, direct");
+        }
+        let Online::On(line) = &ls[1].net.as_ref().unwrap().net.online else { panic!() };
+        line.cut();
+        let mut ls = run_all(ls, t0 + 400);
+        println!("host: {}\nguest: {}", log(&ls[0]), log(&ls[1]));
+        assert!(log(&ls[1]).contains("back with the host"));
+        assert_eq!(sums(&mut ls[0]), sums(&mut ls[1]));
+    }
+
+    /// Eight players by one code.
+    #[cfg(feature = "live")]
+    #[test]
+    fn online_eight_players() {
+        if !maps() { return; }
+        let ls = start_online(7, false);
+        let t0 = ls[0].tick();
+        let mut ls = run_all(ls, t0 + 150);
+        let first = sums(&mut ls[0]);
+        for l in &mut ls[1..] { assert_eq!(first, sums(l)); }
+        assert_eq!(ls[0].net.as_ref().unwrap().net.addrs.iter().filter(|a| a.1 == NOWHERE).count(), 7);
+    }
+
+    /// The code of a running game: a player whose app quit gets back in, a stranger watches. Then the host quits: the
+    /// player has the match as a save, his own castle first; nobody waits for a new host.
+    #[cfg(feature = "live")]
+    #[test]
+    fn online_rejoin_watch_and_no_host() {
+        if !maps() { return; }
+        let dir = std::env::temp_dir().join(format!("shc-online-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Saves")).unwrap();
+        let ls = start_online(1, false);
+        let t0 = ls[0].tick();
+        let mut ls = run_all(ls, t0 + 60).into_iter();
+        let (host, guest) = (ls.next().unwrap(), ls.next().unwrap());
+        let code = { let Online::On(l) = &host.net.as_ref().unwrap().net.online else { panic!() }; crate::online::testing::find(l, false).unwrap() };
+        assert!(code.0.running && code.0.lost.is_empty());
+        let find = online_line(&host.net.as_ref().unwrap().net, false);
+        drop(guest); // its app quit
+        let h = std::thread::spawn(move || run(host, t0 + 300));
+        std::thread::sleep(Duration::from_millis(500));
+        let join = |(found, line): (Found, crate::online::Line), name: &str, how| {
+            let mut net = Net::join_as(found.addr, name, how, 0, 0).expect("in");
+            net.online = Online::On(line);
+            let (ls, m) = Lockstep::join(net, DELAY, Duration::from_secs(30)).expect("state");
+            let mut l = Live::from_mem(m);
+            (l.view, l.net) = (Some([0, 40, 0, 40]), Some(ls));
+            l
+        };
+        let guest = std::thread::spawn({ let g = join(find, "Gast0", Join::Rejoin(2)); move || run(g, t0 + 300) });
+        let watcher = join(code, "Fremder", Join::Spectate);
+        let (mut watcher, e) = run(watcher, t0 + 300);
+        assert!(e.is_none(), "{e:?}");
+        let (mut guest, e) = guest.join().unwrap();
+        assert!(e.is_none(), "{e:?}");
+        let (mut host, e) = h.join().unwrap();
+        assert!(e.is_none(), "{e:?}");
+        let s = sums(&mut host);
+        assert!(s == sums(&mut guest) && s == sums(&mut watcher));
+        crate::skirmish::set_test_profile(&dir);
+        drop(host);
+        let t = Instant::now();
+        let (guest, e) = run(guest, t0 + 900);
+        assert!(e.as_deref().is_some_and(|e| e.starts_with("The host is gone. Your match is saved as \"Crater Lake online-")), "{e:?}");
+        assert!(t.elapsed() < Duration::from_secs(8), "the host said goodbye: {:?}", t.elapsed());
+        assert!(guest.net.as_ref().unwrap().orphan.is_none(), "saved");
+        let (_, e) = run(watcher, t0 + 900);
+        assert_eq!(e.as_deref(), Some("The host left the game."));
+        let saves = || std::fs::read_dir(dir.join("Saves")).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "msv")).collect::<Vec<_>>();
+        while saves().is_empty() && t.elapsed() < Duration::from_secs(30) { std::thread::sleep(Duration::from_millis(50)); }
+        let v = saves();
+        assert_eq!(v.len(), 1, "only the player's: {v:?}");
+        crate::saves::wait(&v[0]);
+        assert_eq!(save_humans(&std::fs::read(&v[0]).unwrap()).unwrap(), [2, 1], "who saved it is first");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Needs the internet: a match and a spectator's join through iroh's relay servers only (no direct path).
+    #[cfg(feature = "live")]
+    #[test]
+    #[ignore]
+    fn online_by_relay() {
+        if !maps() { return; }
+        crate::skirmish::set_test_profile(std::env::temp_dir().join("shc-online-relay"));
+        let guests = std::env::var("GUESTS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let t = Instant::now();
+        let ls = start_online(guests, true);
+        println!("{guests} guests in the game after {:.1} s", t.elapsed().as_secs_f32());
+        let (t0, began) = (ls[0].tick(), Instant::now());
+        let hs: Vec<_> = ls.into_iter().map(|l| std::thread::spawn(move || run_paced(l, t0 + 800, 25))).collect(); // 20 s
+        let mut ls: Vec<Live> = hs.into_iter().map(|h| { let (l, e) = h.join().unwrap(); assert!(e.is_none(), "{e:?}"); l }).collect();
+        let n = |l: &Live| { let n = l.net.as_ref().unwrap(); let s = n.status.lock().unwrap(); (n.delay * 25, s.rtt_ms.round(), n.sent_bytes(), s.relayed.clone()) };
+        println!("20 s of game in {:.1} s; (order delay ms, round trip ms, bytes sent, relayed): {:?}", began.elapsed().as_secs_f32(), ls.iter().map(n).collect::<Vec<_>>());
+        let first = sums(&mut ls[0]);
+        for l in &mut ls[1..] { assert_eq!(first, sums(l)); }
+        let (found, line) = online_line(&ls[0].net.as_ref().unwrap().net, true);
+        let hs: Vec<_> = ls.into_iter().map(|l| std::thread::spawn(move || run_paced(l, t0 + 880, 25))).collect();
+        let t = Instant::now();
+        let mut net = Net::join_as(found.addr, "Zuschauer", Join::Spectate, 0, 0).expect("watch");
+        net.online = Online::On(line);
+        Lockstep::join(net, DELAY, Duration::from_secs(120)).expect("state");
+        println!("a spectator is in after {:.1} s", t.elapsed().as_secs_f32());
+        let all: Vec<_> = hs.into_iter().map(|h| h.join().unwrap()).collect(); // the host stays until the last is done
+        for (_, e) in &all { assert!(e.is_none(), "{e:?}"); }
     }
 
     /// One peer of `lockstep_two_peers`: builds near its keep, recruits Arab archers at its mercenary post, box-selects

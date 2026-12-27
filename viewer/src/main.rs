@@ -38,6 +38,7 @@ mod paths; // per-OS game / cache / data folders
 mod setup; // first run: the user's own copy of the game (Steam download), exported once (setup/)
 #[cfg(feature = "live")]
 mod military;
+mod online; // playing over the internet by invite code (online.rs)
 mod replay;
 mod skirmish;
 mod ux;
@@ -2058,6 +2059,8 @@ impl ApplicationHandler for App {
         #[cfg(target_os = "macos")]
         if input_log::active() { self.stop_input_log("exit"); }
         if let Some(sim) = self.play.as_mut().and_then(|p| p.live.take()) { sim.finish(); }
+        self.menu = None; // a lobby's connections too
+        online::finish();
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -2220,6 +2223,11 @@ impl App {
                 if !self.mods.super_key() && !self.mods.control_key() {
                     if let Key::Character(text) = &event.logical_key { self.menu.as_mut().unwrap().map_search_text(text); }
                 }
+            }
+            // Cmd+V on the multiplayer screen: an invite code
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() && !event.repeat && event.logical_key == Key::Character("v".into())
+                && (self.mods.super_key() || self.mods.control_key()) && self.menu.as_ref().is_some_and(|m| m.on_mp()) => {
+                if let Some(go) = self.menu.as_mut().unwrap().mp_paste() { self.menu_go(go, el) }
             }
             // Options > Hotkeys waiting for a key, text boxes and map navigation
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && self.menu.as_ref().is_some_and(|m| m.capturing() || m.browsing_maps())

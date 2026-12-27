@@ -13,7 +13,7 @@ pub enum T { Lan }
 
 /// LAN clicks (menu.rs `Act::Mp`).
 #[derive(Clone, Copy, PartialEq)]
-pub enum A { Open, Host, Join(usize), Type, JoinAddr }
+pub enum A { Open, Host, Join(usize), Type, JoinAddr, Paste, Invite }
 
 /// A started LAN game for main.rs (`Go::Lan`): the session, the lobby as started, the host's seed and the input delay
 /// (whether this peer gets the game state from the host / loads a save: `Net.state` / `Net.save`).
@@ -37,6 +37,12 @@ pub struct Mp {
     back: Option<(Lobby, Vec<PathBuf>, Vec<skirmish::MapInfo>, usize)>,
     /// The loaded save's human players (`lan::save_humans`).
     save_slots: Vec<i32>,
+    /// Looking for the game behind an invite code (online.rs).
+    finding: Option<std::sync::mpsc::Receiver<Result<(lan::Found, crate::online::Line), String>>>,
+    /// Host: the invite code is in the clipboard.
+    copied: bool,
+    /// The host sends the match (lan.rs `GETTING`).
+    getting: bool,
 }
 
 /// The player's name for the lobby: Options > Player Settings, else the Mac user.
@@ -158,29 +164,44 @@ impl Menu {
                 }
                 Err(e) => self.error = Some(format!("Can't host: {e}")),
             },
-            A::Join(i) => if let Some(f) = self.mp.found.get(i).cloned() {
-                // a running game: back in as the player whose name we have, else watch it
-                let me = player_name();
-                let join = match f.lost.iter().find(|(_, n)| *n == me) {
-                    Some(&(p, _)) => lan::Join::Rejoin(p),
-                    None if f.running => lan::Join::Spectate,
-                    None => lan::Join::Play,
-                };
-                return self.mp_join(f.addr, join, &f.name);
+            A::Join(i) => if let Some(f) = self.mp.found.get(i).cloned() { return self.mp_join_found(f, None); },
+            A::Paste => match crate::ux::clipboard().as_deref().and_then(crate::online::code_in) {
+                Some(code) => { self.mp.addr = code; return self.mp_click(A::JoinAddr); }
+                None => self.error = Some("There is no invite code in the clipboard. Copy the one your friend sent you.".into()),
             },
+            A::Invite => self.mp_invite(),
             A::Type => self.mp.typing = true,
+            A::JoinAddr if crate::online::code_in(&self.mp.addr).is_some() => {
+                let code = crate::online::code_in(&self.mp.addr).unwrap();
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || { let _ = tx.send(crate::online::find(&code)); });
+                (self.mp.finding, self.mp.typing) = (Some(rx), false);
+            }
             A::JoinAddr => match lan::parse_addr(&self.mp.addr) {
-                Some(a) => { let s = self.mp.addr.clone(); return self.mp_join(a, lan::Join::Play, &s); }
+                Some(a) => { let s = self.mp.addr.clone(); return self.mp_join(a, lan::Join::Play, &s, None); }
                 None => self.error = Some(format!("Not an address: {:?} (e.g. 192.168.1.20 or 192.168.1.20:47778)", self.mp.addr)),
             },
         }
         None
     }
 
+    /// Join a game found on the network or by its code: a running one as the player whose name we have, else to watch.
+    fn mp_join_found(&mut self, f: lan::Found, line: Option<crate::online::Line>) -> Option<Go> {
+        let me = player_name();
+        let join = match f.lost.iter().find(|(_, n)| *n == me) {
+            Some(&(p, _)) => lan::Join::Rejoin(p),
+            None if f.running => lan::Join::Spectate,
+            None => lan::Join::Play,
+        };
+        self.mp_join(f.addr, join, &f.name, line)
+    }
+
     /// Join the game at `addr`: a lobby opens (new player), or the running game starts at once (spectator / back in).
-    fn mp_join(&mut self, addr: std::net::SocketAddr, join: lan::Join, what: &str) -> Option<Go> {
+    /// `line`: what leads there over the internet.
+    fn mp_join(&mut self, addr: std::net::SocketAddr, join: lan::Join, what: &str, line: Option<crate::online::Line>) -> Option<Go> {
         match lan::Net::join_as(addr, &player_name(), join, 0, 0) {
-            Ok(net) => {
+            Ok(mut net) => {
+                if let Some(line) = line { net.online = lan::Online::On(line); }
                 if let Some((lobby, seed, delay)) = net.started.clone() {
                     return Some(Go::Lan(Box::new(Started { net, lobby, seed, delay })));
                 }
@@ -193,6 +214,49 @@ impl Menu {
             }
             Err(e) => self.error = Some(format!("Can't join {what}: {e}")),
         }
+        None
+    }
+
+    /// Invite friends: go online; once the code is there it is copied (`mp_invite_poll`), a click then copies it again.
+    fn mp_invite(&mut self) {
+        self.mp.copied = false;
+        if let Some(net) = &mut self.mp.net { net.invite(); }
+    }
+
+    /// The Invite button of both lobbies: its text; None = not the host, no button.
+    pub(super) fn mp_invite_label(&self) -> Option<&'static str> {
+        let net = self.mp.net.as_ref().filter(|n| n.is_host())?;
+        Some(match net.online {
+            lan::Online::Going(_) => "Going online...",
+            lan::Online::On(_) if self.mp.copied => "Code copied: send it",
+            _ => "Invite friends",
+        })
+    }
+
+    /// Host, every frame in a lobby: the new code into the clipboard, or why there is none.
+    pub(super) fn mp_invite_poll(&mut self) {
+        let Some(net) = &mut self.mp.net else { return };
+        match &net.online {
+            lan::Online::On(line) if net.is_host() && !self.mp.copied => { crate::ux::copy(&line.code()); self.mp.copied = true; }
+            lan::Online::Failed(why) => { self.error = Some(why.clone()); net.online = lan::Online::Off; }
+            _ => {}
+        }
+    }
+
+    /// The host is sending the match (lan.rs `lan_start`): this screen says so until it is here; Back gives up.
+    pub fn mp_getting(&mut self) { *self = Menu { screen: Screen::Mp(T::Lan), mp: Mp { getting: true, ..Default::default() }, ..Self::main() }; }
+    pub fn mp_gets(&self) -> bool { self.mp.getting && matches!(self.screen, Screen::Mp(T::Lan)) }
+    pub fn mp_got(&mut self) { self.mp.getting = false; }
+
+    pub fn on_mp(&self) -> bool { matches!(self.screen, Screen::Mp(T::Lan)) }
+
+    /// Cmd+V on the multiplayer screen: a code joins at once, other text goes into the address field.
+    pub fn mp_paste(&mut self) -> Option<Go> {
+        if self.mp.getting { return None; }
+        let text = crate::ux::clipboard()?;
+        if crate::online::code_in(&text).is_some() { return self.mp_click(A::Paste); }
+        self.mp.addr = text.trim().chars().filter(|c| c.is_ascii_alphanumeric() || ".:-".contains(*c)).take(64).collect();
+        self.mp.typing = true;
         None
     }
 
@@ -233,9 +297,9 @@ impl Menu {
     /// Back from the Load screen to the LAN lobby as it was.
     fn mp_back(&mut self) {
         if let Some((l, files, infos, scroll)) = self.mp.back.take() {
-            let net = self.mp.net.take();
+            let (net, copied) = (self.mp.net.take(), self.mp.copied);
             self.open(Screen::Lobby(l), files);
-            (self.mp.net, self.infos, self.scroll) = (net, infos, scroll);
+            (self.mp.net, self.mp.copied, self.infos, self.scroll) = (net, copied, infos, scroll);
         }
     }
 
@@ -278,9 +342,15 @@ impl Menu {
                 if let Ok(v) = rx.try_recv() { (self.mp.found, self.mp.scanned) = (v, true); }
                 if t0.elapsed() > Duration::from_secs(2) { self.mp_scan(); }
             }
-            return None;
+            let r = self.mp.finding.as_ref()?.try_recv().ok()?;
+            self.mp.finding = None;
+            return match r {
+                Ok((f, line)) => self.mp_join_found(f, Some(line)),
+                Err(e) => { self.error = Some(e); None }
+            };
         }
         self.mp.net.as_ref()?;
+        self.mp_invite_poll();
         // on every screen (the host picking a save, a lord's page): else a player joining meanwhile gets no answer
         self.mp_push();
         let net = self.mp.net.as_mut().unwrap();
@@ -329,8 +399,15 @@ impl Menu {
     /// The LAN screen (1920×1080 grid, like Load Game): Host, the games found, Back.
     pub(super) fn mp_draw(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, _t: T, cursor: [f32; 2]) {
         self.panel(ui, out, 460.0, 120.0, 1000.0, 860.0);
-        self.text(ui, out, "Multiplayer (LAN)", 960.0, 200.0, 56.0, 0.5, GOLD);
-        self.button(ui, out, "Host a game", 760.0, 250.0, 400.0, 64.0, Act::Mp(A::Host), cursor);
+        self.text(ui, out, "Multiplayer", 960.0, 200.0, 56.0, 0.5, GOLD);
+        if self.mp.getting || self.mp.finding.is_some() {
+            let s = if self.mp.getting { "Getting the match from the host. This can take a minute." } else { "Connecting to your friend's game..." };
+            self.text(ui, out, s, 960.0, 520.0, 34.0, 0.5, CREAM);
+            self.button(ui, out, "Back", 840.0, 890.0, 240.0, 60.0, Act::Back, cursor);
+            return;
+        }
+        self.button(ui, out, "Host a game", 490.0, 250.0, 460.0, 64.0, Act::Mp(A::Host), cursor);
+        self.button(ui, out, "Paste invite code", 970.0, 250.0, 460.0, 64.0, Act::Mp(A::Paste), cursor);
         self.text(ui, out, "Games on your network", 960.0, 380.0, 34.0, 0.5, GOLD);
         let found = self.mp.found.clone();
         if found.is_empty() {
@@ -350,13 +427,13 @@ impl Menu {
             self.button(ui, out, &label, 490.0, 420.0 + 72.0 * i as f32, 940.0, 60.0, Act::Mp(A::Join(i)), cursor);
         }
         // join by address (another network segment, or the broadcast is blocked)
-        self.text(ui, out, "Or join by address", 960.0, 790.0, 28.0, 0.5, GOLD);
+        self.text(ui, out, "Or join by address or invite code", 960.0, 790.0, 28.0, 0.5, GOLD);
         let blink = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() / 500) % 2 == 0;
         let caret = if self.mp.typing && blink { "|" } else { "" };
         let field = if self.mp.addr.is_empty() && !self.mp.typing { "click, type e.g. 192.168.1.20".to_string() } else { format!("{}{caret}", self.mp.addr) };
         let p = self.r(560.0, 810.0, 560.0, 56.0); // a text box, not a button
         widget(out, |o| Ui::text_field(o, p, self.mp.typing || Self::inside(p, cursor), self.s));
-        self.text(ui, out, &field, 840.0, 847.0, 26.0, 0.5, CREAM);
+        self.text(ui, out, &field, 840.0, 847.0, if field.len() > 40 { 16.0 } else { 26.0 }, 0.5, CREAM); // a code: 52 characters
         self.hits.push((p, Act::Mp(A::Type)));
         self.button(ui, out, "Join", 1140.0, 810.0, 220.0, 56.0, Act::Mp(A::JoinAddr), cursor);
         self.button(ui, out, "Back", 840.0, 890.0, 240.0, 60.0, Act::Back, cursor);

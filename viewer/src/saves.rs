@@ -41,6 +41,13 @@ fn clean(s: &str) -> String { s.chars().map(|c| if c.is_alphanumeric() || " -_".
 
 pub fn autosave_path() -> PathBuf { saves_dir().join(format!("Autosave-{}.sav", secs())) }
 
+/// An internet match kept because its host is gone (lan.rs).
+pub fn online_path(map: &str) -> PathBuf {
+    #[cfg(test)]
+    assert!(crate::skirmish::has_test_profile(), "a test whose host goes: set_test_profile, or it writes among the player's saves");
+    saves_dir().join(format!("{} online-{}.msv", clean(map.trim_end_matches(".map")), secs()))
+}
+
 /// Only prune after a successful save. Always keep the save just published, even if the clock moved back.
 fn rotate(saved: &Path) {
     let Some(dir) = saved.parent() else { return };

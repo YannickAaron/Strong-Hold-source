@@ -37,9 +37,9 @@ fi
 unzip -q -o "$DD_ZIP" DepotDownloader LICENSE -d "$APP/Contents/MacOS"
 mv "$APP/Contents/MacOS/LICENSE" "$APP/Contents/Resources/LICENSE-DepotDownloader.txt"
 cp steam_files.txt "$APP/Contents/Resources/"
-# licence notices of every crate linked in (about.toml, about.hbs) + libvpx (static, extract/build.rs)
+# licence notices of every crate linked in (about.toml, about.hbs) + libvpx (static, extract/build.rs) + what iroh took from Tailscale (cargo about sees only its MIT / Apache)
 cargo about -L error generate --locked about.hbs -o "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
-cat licenses/libvpx.txt >> "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+cat licenses/libvpx.txt licenses/iroh-tailscale.txt >> "$APP/Contents/Resources/THIRD-PARTY-NOTICES.txt"
 ICONSET="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$ICONSET"
 for px in 16 32 128 256 512; do
     sips -z $px $px icon/AppIcon.png --out "$ICONSET/icon_${px}x${px}.png" >/dev/null

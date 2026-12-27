@@ -5,7 +5,7 @@ Crusader: Definitive Edition, **except the simulation** (`sim/`). It's here so y
 Mac before you trust the DMG: every line that uses the network, your Steam sign-in, your disk or other programs is in
 this repository.
 
-Snapshot v0.25.17 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
+Snapshot v0.25.18 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
 
 ## What's here
 
@@ -45,7 +45,10 @@ Also not here: game files of any kind. The app gets those from your own copy of 
   --verify`), `viewer/src/lord_share.rs` (the published custom lords, from the release tagged `lords`; a lord's zip
   only when you click Get / Update, checked the same way), `viewer/src/map_share.rs` (the published maps, from the
   release tagged `maps`, the same way; in a LAN game the host sends a player its map), `viewer/src/setup/steam.rs`
-  (Steam, only when you download), `viewer/src/lan.rs` (local network, only in LAN games: UDP 47777, TCP 47778).
+  (Steam, only when you download), `viewer/src/lan.rs` (local network, only in LAN games: UDP 47777, TCP 47778),
+  `viewer/src/online.rs` (internet games: only after you click Invite friends or use an invite code. It uses
+  [iroh](https://github.com/n0-computer/iroh) 1.7, MIT / Apache-2.0: encrypted from end to end, directly between the
+  players or through iroh's public relay servers. The players see each other's IP address, iroh's servers see yours).
 - **Files:** `viewer/src/paths.rs`. The app writes to `~/Library/Application Support/Strong Hold` and
   `~/Library/Logs/Strong Hold.log`, and, when you click Update, replaces its own .app (`viewer/src/update.rs`: the
   new one goes next to it, Restart to update swaps them).

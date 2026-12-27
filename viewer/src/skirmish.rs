@@ -162,6 +162,8 @@ pub fn profile_dir() -> PathBuf {
 #[cfg(test)]
 pub fn set_test_profile(p: impl Into<PathBuf>) { TEST_PROFILE.set(Some(p.into())); crate::menu::reset_cfg() }
 #[cfg(test)]
+pub fn has_test_profile() -> bool { TEST_PROFILE.with_borrow(|p| p.is_some()) }
+#[cfg(test)]
 thread_local! { static TEST_PROFILE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) }; }
 
 /// Campaign progress like ConfigSettings / missions.cfg: `unlocked[c]` = highest unlocked mission of campaign c + 1

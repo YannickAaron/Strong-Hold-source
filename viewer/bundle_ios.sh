@@ -17,6 +17,9 @@ rm -rf "$APP"
 mkdir -p "$APP"
 cp target/$TARGET/release/shc-viewer "$APP/StrongHold" # not shc-viewer: that is the export folder beside it (paths::cache)
 cp steam_files.txt "$APP/"
+# the licences of what is linked in, as in the Mac app (bundle.sh)
+cargo about -L error generate --locked about.hbs -o "$APP/THIRD-PARTY-NOTICES.txt"
+cat licenses/libvpx.txt licenses/iroh-tailscale.txt >> "$APP/THIRD-PARTY-NOTICES.txt"
 # winit 0.30 starts without UIScene, which apps linked against the iOS 27 SDK must adopt or they won't launch: claim
 # the iOS 26 SDK (ponytail: drop once winit does scenes). Ad-hoc signed: the player's sideloader signs it for real.
 P=$([ $PLATFORM = iPhoneOS ] && echo 2 || echo 7)

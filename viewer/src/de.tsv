@@ -216,12 +216,25 @@ Reach a population of 300.	Erreicht eine Bevölkerung von 300.
 Place 30 dairy farms.	Baut 30 Milchbauernhöfe.
 # Multiplayer (LAN)
 All in one team have nobody to fight: add another lord first.	Alle in einem Team haben keinen Gegner: erst einen weiteren Lord hinzufügen.
-Multiplayer (LAN)	Mehrspieler (LAN)
+Multiplayer	Mehrspieler
+Paste invite code	Einladungscode einfügen
+Or join by address or invite code	Oder über Adresse oder Einladungscode beitreten
+Invite friends	Freunde einladen
+Going online...	Verbinde mit dem Internet...
+Code copied: send it	Code kopiert: jetzt senden
+Connecting to your friend's game...	Verbinde mit dem Spiel Eures Freundes...
+Getting the match from the host. This can take a minute.	Die Partie wird vom Host geladen. Das kann eine Minute dauern.
+There is no invite code in the clipboard. Copy the one your friend sent you.	In der Zwischenablage ist kein Einladungscode. Kopiert den, den Euch Euer Freund geschickt hat.
+That is not an invite code.	Das ist kein Einladungscode.
+Can't reach the internet. Check your connection and try again.	Keine Verbindung zum Internet. Prüft Eure Verbindung und versucht es erneut.
+No game answers to this code. Ask your friend for a new one: a code ends with its game.	Kein Spiel antwortet auf diesen Code. Bittet Euren Freund um einen neuen: Ein Code gilt nur, solange sein Spiel läuft.
+The host is gone. Your match is saved as "{}": host a game, load it there and send a new code.	Der Host ist weg. Eure Partie ist als "{}" gespeichert: Eröffnet ein Spiel, ladet sie dort und verschickt einen neuen Code.
+online	online
+online, through a relay	online, über einen Relay-Server
 Host a game	Spiel eröffnen
 Games on your network	Spiele in Eurem Netzwerk
 No games found yet. Ask the other player to host.	Noch keine Spiele gefunden. Bittet den anderen Spieler, ein Spiel zu eröffnen.
 Searching the network...	Durchsuche das Netzwerk...
-Or join by address	Oder über die Adresse beitreten
 Join	Beitreten
 Player	Spieler
 Host	Host

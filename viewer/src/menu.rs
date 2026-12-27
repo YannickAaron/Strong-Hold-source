@@ -2234,6 +2234,7 @@ impl Menu {
         let back = if self.add_ai { Act::AddAiClose } else if self.teams_open { Act::TeamsClose } else { Act::Back };
         self.img_button(ui, out, ["UI-Buttons B005", "UI-Buttons B006", "UI-Buttons B005"], 43.0, 700.0, 106.0, 47.0, Some(back), cursor);
         let ok = (!l.ais.is_empty() || nh > 1) && nh + l.ais.len() <= positions && self.mp_can_start();
+        if let Some(label) = self.mp_invite_label() { self.glow(ui, out, label, 330.0, 709.0, 280.0, None, Some(Act::Mp(mp_menu::A::Invite)), cursor); }
         if let Some(why) = self.mp_missing_lords() { self.para(ui, out, &why, 700.0, 655.0, 500.0, 15.0, [0.6, 0.1, 0.05, 1.0]); } // LAN: Start waits for everyone's custom lords
         self.img_button(ui, out, ["UI-Buttons B001", "UI-Buttons B002", "UI-Buttons B004"], 1216.0, 700.0, 107.0, 47.0, ok.then_some(Act::Start), cursor);
         self.img_button(ui, out, ["SkirmishMasters", "SkirmishMastersOver", "SkirmishMasters"], 870.0, 670.0, 96.0, 88.0, None, cursor);

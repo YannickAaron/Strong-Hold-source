@@ -1,6 +1,6 @@
 [package]
 name = "shc-viewer"
-version = "0.25.17"
+version = "0.25.18"
 edition = "2021"
 default-run = "shc-viewer"
 publish = false # ours: about.toml skips it (no licence scan of target/)
@@ -23,6 +23,11 @@ shc-extract = { path = "../extract" }
 flate2 = "1.1"
 # help.rs: the help pages' pictures. The same crate and features shc-extract already builds: nothing new to download.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# online.rs: invite codes. Without iroh's `portmapper`: the app changes nothing on the player's router. noq-proto is
+# iroh's own QUIC (for its BBR), tokio its runtime: both already pulled in by it.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+noq-proto = { version = "1.7", default-features = false }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
 
 [features]
 # `--live save.sav` (runs the Rust sim). Default on; `--no-default-features` builds the viewer without ../sim.
@@ -41,7 +46,12 @@ objc2 = "0.5.2"
 block2 = "0.5.1"
 objc2-foundation = { version = "0.2.2", features = ["NSString", "NSThread", "NSObject", "NSData", "NSURL", "NSDate", "NSRunLoop", "NSArray", "NSGeometry"] }
 objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSEvent", "NSCell", "NSAlert", "NSWindow", "NSButton", "NSControl", "NSView", "block2",
-    "NSTextField", "NSSecureTextField", "NSProgressIndicator", "NSImage", "NSImageView", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSFont", "NSColor", "NSWorkspace", "NSText", "NSAppearance", "NSGraphics", "NSRunningApplication", "NSActionCell", "NSTextFieldCell", "NSImageCell", "NSColorSpace", "NSLayoutConstraint", "NSBitmapImageRep", "NSImageRep"] }
+    "NSTextField", "NSSecureTextField", "NSProgressIndicator", "NSImage", "NSImageView", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSFont", "NSColor", "NSWorkspace", "NSText", "NSAppearance", "NSGraphics", "NSRunningApplication", "NSActionCell", "NSTextFieldCell", "NSImageCell", "NSColorSpace", "NSLayoutConstraint", "NSBitmapImageRep", "NSImageRep", "NSPasteboard"] }
+
+# ux.rs: the clipboard (invite codes). The versions winit already pulls in on iOS.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.5.2"
+objc2-foundation = { version = "0.2.2", features = ["NSString"] }
 
 # setup/mod.rs: free disk space (statvfs)
 [target.'cfg(unix)'.dependencies]

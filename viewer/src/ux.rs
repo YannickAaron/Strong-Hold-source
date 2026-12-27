@@ -578,3 +578,43 @@ fn focus_pause() {
     assert_eq!(u.focus_change(true, Some(false), true, true), None); // came back into a menu: stays paused
     assert!(!u.auto_paused);
 }
+
+// ---- the clipboard (invite codes, mp_menu.rs); a scripted run beside the user's work leaves theirs alone
+
+/// The text in the clipboard.
+pub fn clipboard() -> Option<String> {
+    if crate::headless() { return std::env::var("SHC_CLIPBOARD").ok(); }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+        NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString).map(|s| s.to_string())
+    }
+    #[cfg(target_os = "ios")]
+    unsafe {
+        use objc2::{class, msg_send, msg_send_id, rc::Retained, runtime::AnyObject};
+        let board: *mut AnyObject = msg_send![class!(UIPasteboard), generalPasteboard];
+        let text: Option<Retained<objc2_foundation::NSString>> = msg_send_id![board, string];
+        text.map(|s| s.to_string())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    None
+}
+
+pub fn copy(text: &str) {
+    if crate::headless() { return println!("copied: {text}"); }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        board.setString_forType(&objc2_foundation::NSString::from_str(text), NSPasteboardTypeString);
+    }
+    #[cfg(target_os = "ios")]
+    unsafe {
+        use objc2::{class, msg_send, runtime::AnyObject};
+        let board: *mut AnyObject = msg_send![class!(UIPasteboard), generalPasteboard];
+        let _: () = msg_send![board, setString: &*objc2_foundation::NSString::from_str(text)];
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    println!("invite code: {text}");
+}
