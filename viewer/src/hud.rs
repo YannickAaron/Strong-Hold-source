@@ -8,6 +8,7 @@ use crate::Vert;
 #[path = "tooltip.rs"] mod tooltip; // the build menu's rollover text / extended building tooltips
 #[path = "ost.rs"] mod ost; // OnScreenText: paused, speed, keep message, timers, starting goods, editor counts
 use std::collections::HashMap;
+pub(crate) use overlays::{ChatHit, ChatView};
 
 /// The fields of `PlayStateReturnData` (re/csharp/EngineInterface.cs:2036, 2824 bytes) the HUD shows, plus the
 /// selected-troop list the engine fills next to it.
@@ -1965,6 +1966,13 @@ impl Ui {
             match joined {
                 Some(j) if self.tw(&j, size) <= max => *lines.last_mut().unwrap() = j,
                 _ => lines.push(w.to_string()),
+            }
+            // "hahahaha…" without a space
+            while self.tw(lines.last().unwrap(), size) > max && lines.last().unwrap().chars().count() > 1 {
+                let (all, mut n) = (lines.pop().unwrap(), 1);
+                let cut = |n: usize| all.char_indices().nth(n).map_or(all.len(), |c| c.0);
+                while cut(n) < all.len() && self.tw(&all[..cut(n + 1)], size) <= max { n += 1; }
+                lines.extend([all[..cut(n)].to_string(), all[cut(n)..].to_string()]);
             }
         }
         lines

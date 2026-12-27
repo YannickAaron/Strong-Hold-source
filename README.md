@@ -5,7 +5,7 @@ Crusader: Definitive Edition, **except the simulation** (`sim/`). It's here so y
 Mac before you trust the DMG: every line that uses the network, your Steam sign-in, your disk or other programs is in
 this repository.
 
-Snapshot v0.25.16 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
+Snapshot v0.25.17 (one commit per release; tags match the [releases](https://github.com/YannickAaron/Strong-Hold/releases)).
 
 ## What's here
 
@@ -35,7 +35,7 @@ Also not here: game files of any kind. The app gets those from your own copy of 
   keeps your last 50 matches against him, solo and LAN, as replays and, on your click, makes a zip of the newest one and opens
   a draft post in the browser; it sends nothing. `viewer/src/david_chat.rs` is the talk with him,
   `viewer/src/lindschied.rs` his own remarks. Both use `viewer/david_dialogue.swift`, a helper around the Mac's
-  on-device model: it gets your message to David and a list of topics, or four labels about an event, and has no
+  on-device model: it gets your message to David, the last lines of the talk and what he knows about the match on the topic, or four labels about an event, and has no
   network access. `viewer/src/extras.rs` shows the three options under David in Custom lords. They default on.
 - **Steam sign-in:** `viewer/src/setup/steam.rs`. The app starts Valve's open-source
   [DepotDownloader](https://github.com/SteamRE/DepotDownloader) 3.4.0 (bundled, pinned by SHA-256 in `viewer/bundle.sh`).

@@ -171,14 +171,14 @@ fn older_save_keeps_davids_media_and_strategy() {
     custom_lords::rescan();
     let mut previous = custom_lords::find(NAME).unwrap();
     (previous.config[305], previous.config[153]) = (0, 3);
-    for (revision, name) in [(0, "2.1"), (1, "2.2-rank"), (2, "2.2-memory"), (3, "2.2-fund"), (3, "2.2-screen-13"), (4, "2.5")] {
+    for (revision, name) in [(0, "2.1"), (1, "2.2-rank"), (2, "2.2-memory"), (3, "2.2-fund"), (3, "2.2-screen-13"), (4, "2.6")] {
         let mut m = Mem::default();
         let mut config = previous.config.clone();
         config[305] = revision;
-        if name == "2.5" {
+        if name == "2.6" {
             // not the installed one, but a save of it once a later version is
             let mut later = custom_lords::find(NAME).unwrap();
-            assert_eq!((later.version.as_str(), later.config[305]), ("2.5", 4));
+            assert_eq!((later.version.as_str(), later.config[305]), ("2.6", 4));
             config[153] = 2;
             later.config[305] = 0;
             assert_eq!(crate::lord_share::checksum(&later), crate::lindschied::V23_CHECKSUM);
@@ -1488,6 +1488,8 @@ fn lindschied_defends_his_fields() {
     let david = BASE + custom_lords::names().iter().position(|n| n == NAME).unwrap();
     let lobby = crate::skirmish::Lobby { ais: vec![(david, 0)], seed: arg("PROBE_SEED", 1234), goods: 1, ..crate::skirmish::Lobby::new(map) };
     let mut l = crate::live::Live::from_mem(crate::skirmish::start(&lobby).unwrap());
+    #[cfg(feature = "rival")] // PROBE_SOLO=old: as in `lindschied_duel`
+    if std::env::var("PROBE_SOLO").as_deref() == Ok("old") { shc_sim::RIVALS.store(1 << 2, std::sync::atomic::Ordering::Relaxed); }
     headless(&mut l);
     let gap = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
     let at = |m: &Mem, i: i32| { let u = units::u(i); (m.i16(u + 0xc4) as i32, m.i16(u + 0xc6) as i32) };
@@ -1530,7 +1532,22 @@ fn lindschied_defends_his_fields() {
         if t < start + 10 { continue; } // a new man joins the world a tick later
         party.retain(|&(i, serial)| alive(m, i, serial));
         if !party.is_empty() && t - start < 4000 {
-            if (t - start) % 100 == 1 {
+            // slaves carry torches: each lights the nearest house that does not burn yet
+            if troop == 71 && (t - start) % 50 == 1 {
+                let mut taken = vec![];
+                for &(i, _) in &party {
+                    let (here, u) = (at(m, i), units::u(i));
+                    let burns = |m: &Mem, k: i32| m.i16(b::rec(k) + 0x2be) != 0;
+                    let site = |m: &Mem| units::bld(m, m.i32(u + 0x3a8).max(0)) as i32;
+                    if matches!(m.i16(u + 0x2c0), 0x65 | 0x6b) && site(m) > 0 && b::owner(m, site(m)) == 2 && !burns(m, site(m)) { taken.push(site(m)); continue; }
+                    let house = (1..b::SLOTS).filter(|&k| b::owner(m, k) == 2 && b::state(m, k) == 2 && !burns(m, k) && !taken.contains(&k) && shc_sim::projectiles::bclass(m, k as i16) == 1).min_by_key(|&k| gap(ext::building_xy(m, k), here));
+                    let Some(k) = house else { continue };
+                    taken.push(k);
+                    let ((x, y), door) = (ext::building_xy(m, k), (m.i16(b::rec(k) + 0x15a) as i32, m.i16(b::rec(k) + 0x15c) as i32));
+                    orders::hit_tile(m, i, shc_sim::terrain::row_off(m, door.1) + door.0, shc_sim::terrain::row_off(m, y) + x);
+                }
+            }
+            if troop != 71 && (t - start) % 100 == 1 {
                 let here = at(m, party[0].0);
                 if let Some(&(site, serial, _)) = sites(m).iter().min_by_key(|s| gap(s.2, here)) { orders::f11da80(m, group, 9, site, serial, 0); }
             }
@@ -1544,7 +1561,7 @@ fn lindschied_defends_his_fields() {
         eprintln!("RAIDED {start} lasted={} destroyed={lost} his_losses={men} buildings={}", t - start, left.len());
         for (sum, v) in total.iter_mut().zip([1, t - start, lost, men]) { *sum += v; }
     }
-    println!("FIELDS raids={} average_ticks={} destroyed={} his_losses={}", total[0], total[1] / total[0].max(1), total[2], total[3]);
+    println!("FIELDS raids={} average_ticks={} destroyed={} his_losses={} people={}", total[0], total[1] / total[0].max(1), total[2], total[3], l.mem_ref().i32(player(2) + 0x2180));
     custom_lords::set_in_game(2, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1744,6 +1761,28 @@ fn talk(dir: &std::path::Path, limit: i32) -> (Vec<String>, ai::scout::Habits) {
     (heard, habits)
 }
 
+/// Men for player `p` at his keep, one of `troops` after the other from the `nth` on, for all the gold in the purse. They join
+/// the squad `g` (0: a new one). The squad and how many came.
+fn recruits(m: &mut Mem, p: i32, g: i32, nth: usize, troops: &[i32], purse: &mut i32) -> (i32, usize) {
+    use shc_sim::{ai::groups, ext, units};
+    let home = ext::raid_home(m, p).unwrap_or_default();
+    let ground = |m: &Mem, x: i32, y: i32| m.i16(0x1850ea620 + units::tile(m, x, y) as u64 * 2);
+    let open = ground(m, home.0, home.1);
+    let g = if g > 0 { g } else { groups::new_group_top(m, p) };
+    let mut spots = (2..30).flat_map(|r| (-r..=r).flat_map(move |d| [(d, -r), (d, r), (-r, d), (r, d)])).map(|(dx, dy)| (home.0 + dx, home.1 + dy)).step_by(3).skip(nth % 97);
+    let mut n = 0;
+    loop {
+        let ty = troops[(nth + n) % troops.len()];
+        if *purse < Sparring::price(ty) { return (g, n); }
+        let Some((x, y)) = spots.find(|&(x, y)| (1..799).contains(&x) && (1..799).contains(&y) && ground(m, x, y) == open) else { return (g, n) };
+        *purse -= Sparring::price(ty);
+        n += 1;
+        let h = units::height(m, units::tile(m, x, y)) as i16;
+        let i = units::helpers::spawn(m, p, p as i16, (x * 8) as i16, (y * 8) as i16, h, ty);
+        groups::join(m, i, g);
+    }
+}
+
 /// A livelier stand-in for a person than the script of `talk`: he earns about what a decent player does and spends it in his
 /// own style, hires what he can when he sees David's army, and keeps coming. PROBE_STYLE: 0 turtle, 1 all-round, 2 rusher,
 /// 3 raider, 4 late bloomer, 5 sleeper (no soldiers before minute five). PROBE_SKILL (100): his income in percent.
@@ -1772,26 +1811,11 @@ impl Sparring {
         Sparring { style, skill, purse: [0; 3], spent: 0, next: [0, 0], garrison: 0, army: 0, waiting: 0, out: vec![], raiders: 0, hired: 0, alarm: false, peaceful: false, chest: 0 }
     }
 
-    /// `n` more men of the squad `g` (0: a new one) at his keep.
+    /// More men of the squad `g` (0: a new one) at his keep, for all the gold of that share.
     fn hire(&mut self, m: &mut Mem, g: i32, share: usize) -> i32 {
-        use shc_sim::{ai::groups, ext, units};
-        let home = ext::raid_home(m, 1).unwrap_or_default();
-        let ground = |m: &Mem, x: i32, y: i32| m.i16(0x1850ea620 + units::tile(m, x, y) as u64 * 2);
-        let open = ground(m, home.0, home.1);
-        let g = if g > 0 { g } else { groups::new_group_top(m, 1) };
-        let mut spots = (2..30).flat_map(|r| (-r..=r).flat_map(move |d| [(d, -r), (d, r), (-r, d), (r, d)])).map(|(dx, dy)| (home.0 + dx, home.1 + dy)).step_by(3).skip(self.hired % 97);
-        let troops = Self::STYLES[self.style].4;
-        loop {
-            let ty = troops[self.hired % troops.len()];
-            if self.purse[share] < Self::price(ty) { break; }
-            let Some((x, y)) = spots.find(|&(x, y)| (1..799).contains(&x) && (1..799).contains(&y) && ground(m, x, y) == open) else { break };
-            self.purse[share] -= Self::price(ty);
-            self.hired += 1;
-            let h = units::height(m, units::tile(m, x, y)) as i16;
-            let i = units::helpers::spawn(m, 1, 1, (x * 8) as i16, (y * 8) as i16, h, ty);
-            groups::join(m, i, g);
-            if share == 1 { self.waiting += 1; }
-        }
+        let (g, n) = recruits(m, 1, g, self.hired, Self::STYLES[self.style].4, &mut self.purse[share]);
+        self.hired += n;
+        if share == 1 { self.waiting += n as i32; }
         g
     }
 
@@ -2034,12 +2058,15 @@ fn david_study() {
     let kinds = |m: &Mem, q: i32, k: &[i32]| (1..b::SLOTS).filter(|&i| b::owner(m, i) == q && b::state(m, i) == 2 && k.contains(&b::kind(m, i))).count();
     let (mut march, mut state, mut last) = (vec![], 0, -1);
     let mut all: Vec<(i32, Person)> = vec![];
+    let states = std::env::var_os("PROBE_STATES").map(PathBuf::from);
     while matches!(&l.tap, Some(crate::game_replay::Tap::Play(p)) if !p.done()) {
         l.step();
         let t = l.tick();
         if t % 50 != 0 || t == last { continue; } // `last`: the game was paused
         last = t;
         let m = l.mem_ref();
+        // PROBE_STATES=FOLDER: the match at every minute, for `david sieges`. A recording is lost with the next David, these are not.
+        if let Some(to) = states.as_ref().filter(|_| t % 2400 == 0) { std::fs::write(to.join(format!("{}-{t:06}.state", path.file_stem().unwrap().to_string_lossy())), crate::game_replay::snapshot(m)).unwrap(); }
         if all.is_empty() { all = people(m).into_iter().map(|q| (q, Person::default())).collect(); }
         let f = ai::scout::look(m, david);
         let now = m.i32(player(david as u32) + 0x2ba4);
@@ -2489,6 +2516,9 @@ fn lindschied_duel() {
     let bytes = std::fs::read(map).unwrap();
     eprintln!("MAP checksum={}", crate::map_share::checksum(&bytes));
     shc_sim::setup::new_skirmish(&mut m, &setup, &bytes, 1, Some(lobby.seed));
+    // PROBE_SOLO=old: the David of the older commit plays (`david versus` builds such a harness)
+    #[cfg(feature = "rival")]
+    if std::env::var("PROBE_SOLO").as_deref() == Ok("old") { shc_sim::RIVALS.store(1 << pd, std::sync::atomic::Ordering::Relaxed); }
     let mut l = crate::live::Live::from_mem(m);
     headless(&mut l);
     let hp = |m: &Mem, p| {
@@ -2635,17 +2665,23 @@ fn david_versus() {
     crate::skirmish::set_test_profile(dir.clone());
     custom_lords::rescan();
     let lord = |name: &str| BASE + custom_lords::names().iter().position(|n| n == name).unwrap();
-    let (new, old) = if arg("PROBE_SWAP", 0) != 0 { (2, 1) } else { (1, 2) };
+    // PROBE_TWO=1..3: one David from that place against two allied older ones; PROBE_SOLO=old: he is an older one himself
+    let (two, solo_old) = (arg("PROBE_TWO", 0), std::env::var("PROBE_SOLO").as_deref() == Ok("old"));
+    let (new, old) = if two > 0 { (two, two % 3 + 1) } else if arg("PROBE_SWAP", 0) != 0 { (2, 1) } else { (1, 2) };
+    let ally = if two > 0 { 6 - new - old } else { old };
     let map = crate::skirmish::maps_dir().join(std::env::var("PROBE_MAP").unwrap_or("Edessa.map".into()));
-    let mut ais = vec![(lord(NAME), new), (lord("Rival"), old)];
+    let mut ais = vec![(lord(if solo_old { "Rival" } else { NAME }), new), (lord("Rival"), old)];
+    if two > 0 { ais.push((lord("Rival"), ally)); }
     ais.sort_by_key(|a| a.1);
-    let lobby = crate::skirmish::Lobby { ais, keeps: Some([0, 1, -10, -10, -10, -10, -10, -10]), seed: arg("PROBE_SEED", 1), goods: 1, outposts: false, ..crate::skirmish::Lobby::new(map.clone()) };
+    // the second number is the team
+    for a in &mut ais { a.1 = if a.1 == new { 1 } else { 2 }; }
+    let lobby = crate::skirmish::Lobby { ais, keeps: Some([0, 1, if two > 0 { 2 } else { -10 }, -10, -10, -10, -10, -10]), seed: arg("PROBE_SEED", 1), goods: 1, outposts: false, ..crate::skirmish::Lobby::new(map.clone()) };
     let mut setup = crate::skirmish::setup_at(&lobby, 1);
     setup.humans.clear();
     let mut m = Mem::default();
     shc_sim::terrain::init_static(&mut m);
     shc_sim::setup::new_skirmish(&mut m, &setup, &std::fs::read(map).unwrap(), 1, Some(lobby.seed));
-    shc_sim::RIVALS.store(1 << old, std::sync::atomic::Ordering::Relaxed);
+    shc_sim::RIVALS.store(1 << old | 1 << ally | (solo_old as u32) << new, std::sync::atomic::Ordering::Relaxed);
     let mut l = crate::live::Live::from_mem(m);
     headless(&mut l);
     let (limit, mut result, mut end, mut lessons, mut war) = (arg("PROBE_TICKS", 33_600), "open", 0, Lessons::default(), 0);
@@ -2660,12 +2696,82 @@ fn david_versus() {
         if t % 2400 == 0 {
             let side = |p: i32, lord: i32| format!("{} {} {} {}", m.i32(player(p as u32) + 0x2180), m.i32(player(p as u32) + 0x50c), ai::scout::look(m, p)[p as usize].all,
                 if lord == 0 { 0 } else { m.i32(units::u(lord) + 0x3c8) as i64 * 100 / m.i32(units::u(lord) + 0x3cc).max(1) as i64 });
-            println!("AT {} {} {}", t / 2400, side(new, lords[0]), side(old, lords[1]));
+            println!("AT {} {} {}{}", t / 2400, side(new, lords[0]), side(old, lords[1]), if two > 0 { format!(" {}", side(ally, ai::build::lord_unit(m, ally))) } else { String::new() });
         }
+        let lords = [lords[0], lords[1].max(ai::build::lord_unit(m, ally))];
         if lords.contains(&0) { result = match lords { [0, 0] => "open", [0, _] => "old", _ => "new" }; break; }
     }
     println!("VERSUS {result} tick={end}");
-    for p in [new, old] { custom_lords::set_in_game(p as usize, None); }
+    for p in [new, old, ally] { custom_lords::set_in_game(p as usize, None); }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// From the middle of a real match (PROBE_STATE, written by `david study --states`) the two versions of David go on: what
+/// becomes of castles that people have built? The people give no more orders, but as soon as his men come close they spend
+/// two thirds of their gold on guards. PROBE_SOLO=old: the older David plays him.
+#[cfg(feature = "rival")]
+#[test]
+#[ignore = "see viewer/src/bin/david/sieges.rs"]
+fn david_resumes() {
+    use shc_sim::{ext, game::player, units};
+    let arg = |key: &str, default| std::env::var(key).ok().map_or(default, |v| v.parse::<i32>().unwrap());
+    let dir = folder("resume", &[1, 2, 3, 4, 5, 6, 7, 8]);
+    crate::skirmish::set_test_profile(dir.clone());
+    let m = crate::game_replay::restore(&std::fs::read(std::env::var_os("PROBE_STATE").expect("PROBE_STATE=file.state")).unwrap());
+    custom_lords::restore(&m);
+    let david = (1..=8).find(|&p| custom_lords::in_game(p).is_some_and(|c| c.name == NAME)).expect("David is in it") as i32;
+    if std::env::var("PROBE_SOLO").as_deref() == Ok("old") { shc_sim::RIVALS.store(1 << david, std::sync::atomic::Ordering::Relaxed); }
+    let foes: Vec<i32> = people(&m).into_iter().filter(|&q| !ai::allied(&m, david, q)).collect();
+    let mut m = m;
+    // PROBE_ARMY=73:100,25:20: instead of his army these troops (type:number), and they march at once
+    if let Ok(army) = std::env::var("PROBE_ARMY") {
+        for i in 1..m.i32(units::OBJ) { let u = units::u(i); if m.i16(u + 0x96) as i32 == david && m.i16(u + 0x8c) == 2 && ai::scout::marches(m.i16(u + 0x42a)) { m.set_i16(u + 0x2c0, 0x6e); m.set_i16(u + 0x2a0, 1); } }
+        let (x, y) = (m.i32(player(david as u32) + 0x1d8), m.i32(player(david as u32) + 0x1dc));
+        let region = |m: &Mem, x: i32, y: i32| if (1..799).contains(&x) && (1..799).contains(&y) { m.i16(0x1850ea620 + units::tile(m, x, y) as u64 * 2) } else { 0 };
+        let ground = region(&m, x, y);
+        let spots: Vec<_> = (0..40).flat_map(|r| (-r..=r).flat_map(move |d| [(d, -r), (d, r), (-r, d), (r, d)])).map(|(dx, dy)| (x + dx, y + dy)).filter(|&(x, y)| region(&m, x, y) == ground).collect();
+        let men: Vec<i32> = army.split(',').filter_map(|a| a.split_once(':')).flat_map(|(ty, n)| vec![ty.parse().unwrap(); n.parse().unwrap()]).collect();
+        let fresh: Vec<_> = men.into_iter().zip(spots).map(|(ty, (x, y))| { let h = units::height(&m, units::tile(&m, x, y)) as i16; (units::helpers::spawn(&mut m, david, 1, (x * 8) as i16, (y * 8) as i16, h, ty), if ty == 73 { 12 } else { 16 }) }).collect();
+        for _ in 0..3 { shc_sim::core::tick(&mut m, true); }
+        for (i, role) in fresh { ai::army::enroll(&mut m, i, role); }
+        for f in [346, 347, 351, 370] { m.set_i32(ai::F + (david + 29) as u64 * ai::CFG_STRIDE as u64 + f * 4, 1); }
+        m.set_i32(player(david as u32) + 0x2ba4, 0);
+    }
+    let mut l = crate::live::Live::from_mem(m);
+    headless(&mut l);
+    let (first, r) = (l.tick(), player(david as u32));
+    let gap = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+    let army = |m: &Mem| (1..m.i32(units::OBJ)).map(units::u).filter(|&u| m.i16(u + 0x96) as i32 == david && m.i16(u + 0x8c) == 2 && m.i16(u + 0x2a0) == 0 && shc_sim::scenario::military(m.i16(u + 0x8e) as i32)).map(|u| (m.i16(u + 0xc4) as i32, m.i16(u + 0xc6) as i32)).collect::<Vec<_>>();
+    let (mut fell, mut alarm, mut hired, mut state) = (vec![], [false; 9], [0usize; 9], 0);
+    let probe = arg("PROBE_STEP", 0);
+    for t in 1..=arg("PROBE_TICKS", 28_800) {
+        l.step();
+        if t % 50 != 0 { continue; }
+        let m = l.mem();
+        for &q in &foes { if ai::build::lord_unit(m, q) == 0 && !fell.iter().any(|f: &(i32, i32)| f.0 == q) { fell.push((q, t)); } }
+        let war = m.i32(r + 0x2ba4);
+        if war != state { eprintln!("STATE {} {state}->{war} target={} field={} gold={}", l.tick(), l.mem_ref().i32(r + 0x2bd8), ai::scout::field(l.mem_ref(), david), l.mem_ref().i32(r + 0x50c)); state = war; }
+        let m = l.mem();
+        if probe > 0 && t % probe == 0 { eprintln!("PROBE {} {}\nSTRIKE {}", first + t, ai::scout::report(m, david), if war != 0 { ai::army::report(m, david) } else { String::new() }); }
+        if fell.len() == foes.len() || ai::build::lord_unit(m, david) == 0 { break; }
+        if t % 200 != 0 { continue; }
+        let (his, men) = (ext::raid_home(m, david).unwrap_or_default(), army(m));
+        for &q in foes.iter().filter(|q| !fell.iter().any(|f| f.0 == **q)) {
+            let home = ext::raid_home(m, q).unwrap_or_default();
+            let near = men.iter().filter(|&&a| gap(a, home) <= 80 && gap(a, home) < gap(a, his)).count();
+            if near >= 6 && !alarm[q as usize] {
+                let chest = player(q as u32) + 0x50c;
+                let mut purse = m.i32(chest).max(0) * 2 / 3;
+                m.set_i32(chest, m.i32(chest) - purse);
+                hired[q as usize] += recruits(m, q, 0, hired[q as usize], &[23, 22, 27], &mut purse).1;
+                m.set_i32(chest, m.i32(chest) + purse);
+            }
+            alarm[q as usize] = near >= 6 || near > 0 && alarm[q as usize];
+        }
+    }
+    let m = l.mem_ref();
+    println!("RESUMED from={first} ticks={} of={} fell={fell:?} alive={} people={} army={} hired={}", l.tick() - first, foes.len(), ai::build::lord_unit(m, david) != 0, m.i32(r + 0x2180), ai::scout::look(m, david)[david as usize].all, hired.iter().sum::<usize>());
+    custom_lords::set_in_game(david as usize, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

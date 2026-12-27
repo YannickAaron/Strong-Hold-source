@@ -14,6 +14,34 @@ impl Pane {
     fn sub(&self, x: f32, y: f32) -> Pane { Pane { o: self.at(x, y), s: self.s } }
 }
 
+/// The talk with David and the chat of a LAN game.
+const TALK_W: f32 = 620.0;
+const TALK_H: f32 = 372.0;
+const FAINT: [f32; 4] = [0.7, 0.68, 0.6, 1.0];
+const GOLD: [f32; 4] = [1.0, 0.843, 0.0, 1.0];
+
+/// What a click in the LAN chat hits: whom to write to (an index of ChatView::to), a page, a taunt, a player to mute, a checkbox
+/// (0 taunts, 1 their speech, 2 the chat), Send, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ChatHit { Panel, To(usize), Page(u8), Taunt(usize), Mute(i32), Check(usize), Send }
+
+/// What the LAN chat shows (`Ui::chat_panel`).
+pub(crate) struct ChatView {
+    /// whom you can write to: the name, a player's colour, whether he gets it
+    pub to: Vec<(String, Option<[f32; 4]>, bool, ChatHit)>,
+    /// 0 messages, 1 taunts, 2 mute
+    pub page: u8,
+    pub rows: Vec<crate::lan::ChatRow>,
+    /// lines scrolled up
+    pub back: usize,
+    pub muted: Vec<(i32, String, [f32; 4], bool)>,
+    pub checks: [bool; 3],
+    /// "To Ann:"
+    pub target: String,
+    pub line: String,
+    pub send: bool,
+}
+
 /// HUD_AlliesPanel's state: view 0 main, 1 orders, 2 send goods, 3 request goods; the ally shown (curr_ally), the goods
 /// picked and their amount (-1 = none yet), and whether Send opened on the ally's own request (req_goods_asked_for).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -351,34 +379,164 @@ impl Ui {
     /// The talk with Lord David while you write (david_chat.rs): his face and name, the last lines and yours below them.
     /// `rows` as `lan::chat_rows` takes them; bottom left, above the goods.
     pub(crate) fn talk_panel(&mut self, david: usize, kind: i32, rows: &[crate::lan::ChatRow], line: &str) -> Vec<HudTri> {
-        const W: f32 = 620.0;
-        const H: f32 = 372.0;
-        let mut out = vec![];
-        let p = Pane { o: [24.0 * self.s, self.h - (150.0 + H) * self.s], s: self.s };
-        self.frame2(&mut out, p, W, H, 0xf4);
+        let (mut out, p) = (vec![], self.talk_pane());
+        self.talk_frame(&mut out, p);
         self.lord_face(&mut out, p.r(16.0, 14.0, 56.0, 56.0), david, kind, true, 1.0);
         let lord = crate::custom_lords::by_kind(kind);
         self.top_text(&mut out, lord.as_ref().map_or("", |c| &c.name), p.at(86.0, 18.0), 20.0, 0.0, CREAM, true);
         let title = lord.as_ref().and_then(|c| crate::custom_lords::help_text(c, "TITLE")).unwrap_or_default();
-        self.top_text(&mut out, &title, p.at(86.0, 44.0), 14.0, 0.0, [0.7, 0.68, 0.6, 1.0], true);
-        // every message as many lines as it needs, the newest at the bottom
+        self.top_text(&mut out, &title, p.at(86.0, 44.0), 14.0, 0.0, FAINT, true);
+        self.talk_rows(&mut out, p, 84.0, rows, 0);
+        self.talk_field(&mut out, p, TALK_W - 28.0, "", line, "Write to David. Enter sends, Esc closes.");
+        out
+    }
+
+    /// The last messages while nobody writes, where the window opens: a block per message with the writer's colour at its edge.
+    pub(crate) fn chat_rows(&mut self, out: &mut Vec<HudTri>, rows: &[crate::lan::ChatRow]) {
+        let mut y = 1.0;
+        for (who, colour, text) in rows.iter().rev() {
+            let indent = if who.is_empty() { 0.0 } else { self.tw(&format!("{who}  "), 16.0) };
+            let lines = self.wrap(text, 16.0, TALK_W - 26.0 - indent);
+            let h = 21.0 * lines.len() as f32 + 6.0;
+            let w = lines.iter().map(|l| self.tw(l, 16.0)).fold(0.0, f32::max) + indent + 24.0;
+            y += h + 2.0;
+            let p = Pane { o: [24.0 * self.s, self.h - (150.0 + y) * self.s], s: self.s };
+            Self::fill(out, p.r(0.0, 0.0, w, h), [0.05, 0.035, 0.02, 0.88]);
+            Self::fill(out, p.r(0.0, 0.0, 3.0, h), *colour);
+            self.top_text(out, who, p.at(12.0, 3.0), 16.0, 0.0, *colour, true);
+            for (k, l) in lines.iter().enumerate() { self.top_text(out, l, p.at(12.0 + indent, 3.0 + 21.0 * k as f32), 16.0, 0.0, if who.is_empty() { *colour } else { [0.9, 0.9, 0.9, 1.0] }, true); }
+        }
+    }
+
+    /// The usual frame, but dark enough to read on over any ground.
+    fn talk_frame(&self, out: &mut Vec<HudTri>, p: Pane) {
+        Self::fill(out, p.r(2.0, 2.0, TALK_W - 4.0, TALK_H - 4.0), [0.05, 0.035, 0.02, 0.85]);
+        self.frame2(out, p, TALK_W, TALK_H, 0xaa);
+    }
+
+    /// Bottom left, above the goods.
+    fn talk_pane(&self) -> Pane { Pane { o: [24.0 * self.s, self.h - (150.0 + TALK_H) * self.s], s: self.s } }
+
+    /// From `top` on every message in as many lines as it needs, the newest at the bottom, `back` lines further up. Returns how
+    /// far up it goes.
+    fn talk_rows(&mut self, out: &mut Vec<HudTri>, p: Pane, top: f32, rows: &[crate::lan::ChatRow], back: usize) -> usize {
+        const SAID: [f32; 4] = [0.867, 0.867, 0.867, 1.0];
+        let fit = ((TALK_H - 48.0 - top) / 23.0) as usize;
         let mut lines: Vec<(String, [f32; 4], String)> = vec![];
         for (who, colour, text) in rows {
-            let indent = if who.is_empty() { 0.0 } else { self.text(&mut vec![], &format!("{who}  "), 0.0, 0.0, 16.0, 1.0, 0.0, 0.0, CREAM) };
-            for (k, part) in self.wrap(text, 16.0, (W - 40.0) * self.s - indent).into_iter().enumerate() {
-                lines.push((if k == 0 { who.clone() } else { String::new() }, if k == 0 || who.is_empty() { *colour } else { [0.867, 0.867, 0.867, 1.0] }, part));
+            let indent = if who.is_empty() { 0.0 } else { self.tw(&format!("{who}  "), 16.0) };
+            for (k, part) in self.wrap(text, 16.0, TALK_W - 46.0 - indent).into_iter().enumerate() {
+                lines.push((if k == 0 { who.clone() } else { String::new() }, if k == 0 || who.is_empty() { *colour } else { SAID }, part));
             }
         }
-        let first = lines.len().saturating_sub(10);
-        for (k, (who, colour, text)) in lines[first..].iter().enumerate() {
-            let at = p.at(20.0, 84.0 + 23.0 * k as f32);
-            let x = if who.is_empty() { at[0] } else { self.top_text(&mut out, &format!("{who}  "), at, 16.0, 0.0, *colour, true); at[0] + self.text(&mut vec![], &format!("{who}  "), 0.0, 0.0, 16.0, 1.0, 0.0, 0.0, CREAM) };
-            self.top_text(&mut out, text, [x, at[1]], 16.0, 0.0, if who.is_empty() { *colour } else { [0.867, 0.867, 0.867, 1.0] }, true);
+        let most = lines.len().saturating_sub(fit);
+        let first = most - back.min(most);
+        for (k, (who, colour, text)) in lines.iter().skip(first).take(fit).enumerate() {
+            let at = p.at(20.0, top + 23.0 * k as f32);
+            let x = if who.is_empty() { at[0] } else { self.top_text(out, &format!("{who}  "), at, 16.0, 0.0, *colour, true); at[0] + self.tw(&format!("{who}  "), 16.0) * self.s };
+            self.top_text(out, text, [x, at[1]], 16.0, 0.0, if who.is_empty() { *colour } else { SAID }, true);
         }
-        Self::fill(&mut out, p.r(14.0, H - 48.0, W - 28.0, 34.0), [0.0, 0.0, 0.0, 0.6]);
-        let (text, colour) = if line == "_" { ("_ Write to David. Enter sends, Esc closes.", [0.6, 0.58, 0.5, 1.0]) } else { (line, CREAM) };
-        self.top_text(&mut out, text, p.at(24.0, H - 41.0), 17.0, 0.0, colour, true);
-        out
+        if most > 0 {
+            let h = 23.0 * fit as f32;
+            let len = (h * fit as f32 / lines.len() as f32).max(18.0);
+            Self::fill(out, p.r(TALK_W - 16.0, top, 4.0, h), [1.0, 1.0, 1.0, 0.08]);
+            Self::fill(out, p.r(TALK_W - 16.0, top + (h - len) * first as f32 / most as f32, 4.0, len), [1.0, 0.843, 0.0, 0.6]);
+        }
+        most
+    }
+
+    /// The line you write, `w` wide: to whom, the end of it that fits with the caret, and `hint` as long as it is empty.
+    fn talk_field(&mut self, out: &mut Vec<HudTri>, p: Pane, w: f32, to: &str, line: &str, hint: &str) {
+        let y = TALK_H - 48.0;
+        Self::fill(out, p.r(14.0, y, w, 34.0), [1.0, 1.0, 1.0, 0.035]);
+        let mut x = 24.0;
+        if !to.is_empty() { self.top_text(out, to, p.at(x, y + 8.0), 15.0, 0.0, GOLD, true); x += self.tw(to, 15.0) + 8.0; }
+        let on = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() / 500 % 2) == 0;
+        let mut from = 0;
+        while self.tw(&line[from..], 17.0) > w - x - 8.0 { from += line[from..].chars().next().map_or(1, char::len_utf8); }
+        self.top_text(out, &line[from..], p.at(x, y + 7.0), 17.0, 0.0, CREAM, true);
+        let end = x + self.tw(&line[from..], 17.0);
+        if on { Self::fill(out, p.r(end + 1.0, y + 7.0, 1.5, 20.0), CREAM); }
+        if line.is_empty() { self.top_text(out, hint, p.at(end + 8.0, y + 8.0), 15.0, 0.0, FAINT, true); }
+    }
+
+    /// The chat of a LAN game while you write (lan.rs keeps its state), where the talk with David is in a solo game: whom you
+    /// write to, the messages, the taunts or whom you do not want to hear, and your line. Returns the click targets, too.
+    pub(crate) fn chat_panel(&mut self, v: &ChatView, cursor: [f32; 2]) -> (Vec<HudTri>, Vec<([f32; 4], ChatHit)>, usize) {
+        let (mut out, mut hits, p) = (vec![], vec![([0.0; 4], ChatHit::Panel)], self.talk_pane());
+        hits[0].0 = p.r(-18.0, -18.0, TALK_W + 36.0, TALK_H + 36.0);
+        self.talk_frame(&mut out, p);
+        // a word to click: gold while it is on, brighter under the cursor
+        let mut word = |ui: &mut Self, out: &mut Vec<HudTri>, text: &str, x: f32, y: f32, w: f32, dot: Option<[f32; 4]>, on: bool, hit: ChatHit| {
+            let r = p.r(x, y, w, 26.0);
+            let hot = Self::inside(r, cursor);
+            Self::fill(out, r, if on { [1.0, 0.843, 0.0, 0.2] } else if hot { [1.0, 1.0, 1.0, 0.16] } else { [1.0, 1.0, 1.0, 0.045] });
+            if on { Self::fill(out, p.r(x, y + 24.0, w, 2.0), GOLD); }
+            let mut tx = x + 9.0;
+            if let Some(c) = dot { Self::fill(out, p.r(tx, y + 8.0, 10.0, 10.0), c); tx += 16.0; }
+            ui.top_text(out, text, p.at(tx, y + 4.0), 15.0, 0.0, if on { GOLD } else { CREAM }, true);
+            hits.push((r, hit));
+        };
+        // the pages, from the right
+        let mut x = TALK_W - 14.0;
+        for (page, key) in [(2, "Mute"), (1, "Taunts"), (0, "Messages")] {
+            let w = self.tw(key, 15.0) + 18.0;
+            x -= w;
+            word(self, &mut out, key, x, 12.0, w, None, v.page == page, ChatHit::Page(page));
+            x -= 6.0;
+        }
+        // whom you write to: a group in the first row, or players one by one in the second, the long names cut if there are many
+        let (groups, players): (Vec<_>, Vec<_>) = v.to.iter().partition(|t| t.1.is_none());
+        for (list, y, left) in [(groups, 12.0, 0.0), (players, 46.0, 16.0)] {
+            let wide = |ui: &mut Self, name: &str| ui.tw(name, 15.0) + 18.0 + left;
+            let mut most = 160.0;
+            while list.iter().map(|t| wide(self, &t.0).min(most) + 6.0).sum::<f32>() > TALK_W - 22.0 && most > 40.0 { most -= 2.0; }
+            let mut x = 14.0;
+            for (name, dot, on, hit) in list {
+                let mut text = name.clone();
+                let mut keep = name.chars().count();
+                while wide(self, &text) > most && keep > 1 { keep -= 1; text = name.chars().take(keep).collect::<String>().trim_end().to_owned() + "…"; }
+                let w = wide(self, &text);
+                word(self, &mut out, &text, x, y, w, *dot, *on, *hit);
+                x += w + 6.0;
+            }
+        }
+        let top = if v.to.iter().any(|t| t.1.is_some()) { 84.0 } else { 54.0 };
+        let mut most = 0;
+        match v.page {
+            0 => most = self.talk_rows(&mut out, p, top, &v.rows, v.back),
+            1 => for n in 1..=20usize {
+                let text = self.text_of(&format!("TEXT_INSULTS_{:03}", n + 1));
+                let (col, row) = ((n - 1) / 10, (n - 1) % 10);
+                let (x, y) = (16.0 + 298.0 * col as f32, 82.0 + 23.0 * row as f32);
+                let r = p.r(x, y, 290.0, 23.0);
+                if Self::inside(r, cursor) { Self::fill(&mut out, r, [1.0, 1.0, 1.0, 0.16]); }
+                self.top_text(&mut out, &text, p.at(x + 8.0, y + 2.0), 16.0, 0.0, CREAM, true);
+                hits.push((r, ChatHit::Taunt(n)));
+            },
+            _ => {
+                let mut check = |ui: &mut Self, out: &mut Vec<HudTri>, text: &str, x: f32, y: f32, colour: [f32; 4], on: bool, hit: ChatHit| {
+                    let r = p.r(x, y, 290.0, 26.0);
+                    Self::checkbox(out, p.r(x, y + 3.0, 20.0, 20.0), on, Self::inside(r, cursor), false);
+                    ui.top_text(out, text, p.at(x + 30.0, y + 3.0), 16.0, 0.0, colour, true);
+                    hits.push((r, hit));
+                };
+                for (k, (q, name, colour, on)) in v.muted.iter().enumerate() {
+                    check(self, &mut out, name, 20.0 + 298.0 * (k % 2) as f32, 86.0 + 30.0 * (k / 2) as f32, *colour, *on, ChatHit::Mute(*q));
+                }
+                let y = 100.0 + 30.0 * v.muted.len().div_ceil(2) as f32;
+                for (k, (key, c)) in [("TEXT_NEW_CTEXT_416", 2), ("TEXT_NEW_CTEXT_267", 0), ("TEXT_NEW_CTEXT_268", 1)].into_iter().enumerate() {
+                    let text = self.text_of(key);
+                    check(self, &mut out, &text, 20.0, y + 30.0 * k as f32, CREAM, v.checks[c], ChatHit::Check(c));
+                }
+            }
+        }
+        self.talk_field(&mut out, p, TALK_W - 118.0, &v.target, &v.line, if v.checks[2] { "The chat is muted." } else if v.to.len() < 2 { "Enter sends, Esc closes." } else { "Enter sends, Tab changes to whom, Esc closes." });
+        let send = p.r(TALK_W - 98.0, TALK_H - 47.0, 84.0, 32.0);
+        let label = self.text_of("TEXT_MULTIPLAYER_CONNECTION_034");
+        self.text_button(&mut out, &label, send, Self::inside(send, cursor), false, v.send);
+        if v.send { hits.push((send, ChatHit::Send)); }
+        (out, hits, most)
     }
 
     /// HUD_AlliesPanel (700×320, top centre, margin 0,100): the allies' faces with their request / help / order icons,

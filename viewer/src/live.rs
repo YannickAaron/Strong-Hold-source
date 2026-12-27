@@ -172,7 +172,7 @@ mod sim {
 
         pub(super) fn save_snapshot(&self, save: crate::saves::Pending, auto_ms: Option<u32>) {
             let elapsed = auto_ms.unwrap_or_else(|| self.t0.elapsed().as_millis() as u32);
-            save.save(&self.m, elapsed, self.hill.clone(), self.mission, self.learning.as_ref().map(|s|s.snapshot()), auto_ms.is_some());
+            save.save(&self.m, elapsed, self.hill.clone(), self.mission, self.learning.as_ref().and_then(|s|s.snapshot()), auto_ms.is_some());
         }
 
         #[cfg(test)]
@@ -331,7 +331,7 @@ mod sim {
             // King of the Hill counts between ticks, after the tap: its end-of-game writes are recorded front-end
             // writes, which a replay plays back (it counts in its Player, koth.rs)
             crate::koth::after_tick(&mut self.hill, &mut self.m, true);
-            if step && self.net.is_none() && self.hill.is_none() && self.mission.is_none()
+            if step && self.hill.is_none() && self.mission.is_none()
                 && !self.tap.as_ref().is_some_and(|tap|tap.playing())
                 && self.learning.as_mut().is_some_and(|session| !session.step(&mut self.m)) {
                 self.learning=None;

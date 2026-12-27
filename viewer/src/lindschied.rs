@@ -10,8 +10,11 @@ pub(crate) const V16_CHECKSUM: u64 = 17084045399404188445;
 pub(crate) const V17_CHECKSUM: u64 = 7665664517318106139;
 pub(crate) const V20_CHECKSUM: u64 = 14971416520348099156;
 pub(crate) const V21_CHECKSUM: u64 = 14912183795598955306;
-pub(crate) const V23_CHECKSUM: u64 = 2063844772567824223; // and 2.4 and 2.5
+pub(crate) const V23_CHECKSUM: u64 = 2063844772567824223; // and 2.4 to 2.6
 
+/// i32 per player: buildings he destroyed (the statistics after a match).
+#[cfg(feature = "live")]
+pub(crate) const TORN_DOWN: u64 = 0x1887ebf30;
 pub const DIALOGUE: &str = "DavidLocalDialogue";
 pub const LEARN: &str = "DavidLocalLearning";
 pub const KEEP: &str = "DavidKeepMatches";
@@ -161,7 +164,6 @@ pub fn view(m: &shc_sim::mem::Mem, david: i32, me: i32) -> View {
     v.guest = (1..9).max_by_key(|&q| guests[q]).filter(|&q| guests[q] >= 8).unwrap_or(0) as i32;
     if friends { (v.at_his_gate, v.at_your_gate) = (0, 0); }
     for n in [&mut v.shooters, &mut v.armoured, &mut v.riders] { *n = *n * 1000 / v.army.max(1); }
-    const TORN_DOWN: u64 = 0x1887ebf30; // i32 per player: buildings he destroyed (the statistics after a match)
     (v.you_burnt, v.he_burnt) = (m.i32(TORN_DOWN + me as u64 * 4), m.i32(TORN_DOWN + david as u64 * 4));
     let health = |p| match ai::build::lord_unit(m, p) { 0 => 0, u => (m.i32(units::u(u) + 0x3c8) as i64 * 100 / m.i32(units::u(u) + 0x3cc).max(1) as i64) as i32 };
     (v.his_health, v.your_health) = (health(david), health(me));

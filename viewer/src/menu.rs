@@ -12,8 +12,6 @@ use std::time::Instant;
 // the Crusader Trail screens (Skirmish menu, trails, maps): a child module, it draws with this file's helpers
 #[path = "trail_menu.rs"]
 pub mod trail_menu;
-#[path = "chat_panel.rs"]
-pub mod chat_panel; // the LAN game's chat panel (lan.rs keeps its state)
 // the tutorial's panel over the game (HUD_Tutorial): a child module, it draws with this file's helpers
 #[path = "tutorial.rs"]
 pub mod tutorial;

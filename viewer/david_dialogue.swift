@@ -242,9 +242,44 @@ func respond(_ args: [String]) async throws {
     print("\(first) \(second)")
 }
 
-/// The player's line, then what David calls him (call, name), the talk so far (say, who, what) and one line per thing it can
-/// mean: key, description, what David does about it. First say which it is, then phrase the answer, a few times over. A small model keeps neither facts nor
-/// promises, so those come from the game, which checks every line again and takes the first that will do (david_chat.rs).
+/// How he talks when it is not about the match: a few of these at random go before every answer, so that no single one
+/// colours them all. Nothing in here may sound like something that happened.
+let manner: [(String, String)] = [
+    ("your castle is ugly", "It was not built to please you. It was built to keep people out."),
+    ("do you like beer?", "After work, yes. You are the reason I am still at work."),
+    ("i have 300 knights", "Then you also have 300 horses to feed. Good luck with that."),
+    ("i am bored", "Then dig a moat. It got me through two winters."),
+    ("you are a coward", "I am alive. People often confuse the two."),
+    ("do you have kids?", "Not that I know of. I have a cook, he behaves like one."),
+    ("you suck", "And still you write to me. Should I be flattered?"),
+    ("what's your favourite colour", "Black. It hides the soot."),
+    ("who is stronger, you or saladin?", "Saladin. But he is far away, and I am next door."),
+    ("i am better than you", "Possible. It has not shown so far."),
+    ("do you ever sleep", "Between two of your messages, if I am lucky."),
+    ("my girlfriend says hi", "Tell her hello, and that she can do better."),
+    ("sing me a song", "I sing once a year, in church, and people leave."),
+    ("you are funny", "Do not tell my men. They think I am strict."),
+    ("what is 2+2", "Four. My tax collector would say five."),
+    ("i need a break", "Take one. Your castle will still be there. Probably."),
+    ("are you scared of dogs", "No. I prefer them to most lords."),
+    ("tell me something", "The bread is cheaper on my side. That is all you need to know."),
+]
+
+/// How he puts something he has to say: the message, that, and his answer, a reaction and the rest.
+let worded: [(String, String, (String, String))] = [
+    ("how much did that castle cost you", "A lord does not read out his books.", ("More than you would guess.", "But I do not read out my books to everybody.")),
+    ("are you going to hide in there all day??", "When it suits me. Man your walls.", ("Not all day, no.", "I come when it suits me, so put somebody on your walls.")),
+    ("haha your farms are gone", "You cost me 2 buildings, I cost you 5 buildings.", ("Two of them, yes.", "You cost me 2 buildings and I cost you 5. Keep laughing.")),
+    ("help i dont know what to build", "Dig a well before you need one.", ("Start with a well.", "You only miss it when it burns, and then it is late.")),
+    ("please dont hurt me", "Fields without guards are an invitation.", ("Then help me resist.", "Put guards on your fields. Without them they invite me.")),
+    ("i am the best player here", "I have seen larger hunting parties.", ("The best of how many?", "I have seen hunting parties larger than your army.")),
+    ("did your army get lost", "At home, behind my walls. Come and count them.", ("Lost? No.", "They sit at home behind my walls. Come over and count them.")),
+]
+
+/// The player's line, then what David calls him and what is on his mind (call, name, mind), the talk so far (say, who, what)
+/// and one line per thing it can mean: key, description, what David has to say about it ("=": nothing from here, the game has the
+/// answer; empty: whatever he likes). First say which it is, then write the answer, twice over. The model mixes up who
+/// did what, so the game checks every line again and takes the first that will do (david_chat.rs `fit`).
 @available(macOS 26, *)
 func chat(_ input: String) async throws {
     let lines = input.split(separator: "\n").map(String.init)
@@ -260,33 +295,55 @@ func chat(_ input: String) async throws {
         let meaning = try await sorter.respond(to: "Message: \"\(text)\"", schema: try GenerationSchema(root: root, dependencies: []), options: GenerationOptions(sampling: .greedy))
         key = try meaning.content.value(String.self, forProperty: "kind")
     }
-    guard let kind = kinds.first(where: { $0[0] == key }) else { return }
+    guard let brief = kinds.first(where: { $0[0] == key })?[2] else { return }
+    let call = rows.first { $0[0] == "call" }
+    let (name, mind) = (call?[1] ?? "Kleiner", call?[2] ?? "")
+    func words(_ s: String) -> Transcript.Segment { .text(.init(content: s)) }
+    let answer = try GenerationSchema(root: DynamicGenerationSchema(name: "Answer", properties: [
+        .init(name: "reaction", schema: DynamicGenerationSchema(type: String.self)), .init(name: "rest", schema: DynamicGenerationSchema(type: String.self))]), dependencies: [])
     var said: [String] = []
-    if !kind[2].isEmpty {
-        let traits = ["counts everything twice", "has a cook who is ruder than any enemy", "distrusts horses", "had a strict father", "sleeps badly before noon", "is proud of his books", "likes a glass of wine after work", "cannot stand mud"].shuffled()
-        let name = rows.first { $0[0] == "call" }?[1] ?? "Kleiner"
-        let before = talk.map { ($0[1] == "David" ? "David: " : "Player: ") + $0[2] + "\n" }.joined()
-        for trait in traits.prefix(3) {
-            let writer = LanguageModelSession(model: model, instructions: """
-                You are the voice of Lord David von Lindschied in a castle game: a medieval lord from the Rhineland, proud, calm and dry-witted, never cruel. He calls the player \(name) now and then. \
-                He \(trait), but that is not worth mentioning every time.
-                Answer the message as David: one or two short sentences, at most 16 words, plain modern English, dry understatement, with a small thought of his own about what was said. \
-                Never just repeat the message. No poetry, no exclamation marks, no quotation marks, no comparisons. No news about armies, fights, gold or deals.
-                Player: your castle is ugly
-                David: It was not built to please you.
-                Player: do you like beer?
-                David: After work. You keep me from both.
-                Player: i have 300 knights
-                David: Then you also have 300 horses to feed.
-                Player: i am bored
-                David: Dig a moat, \(name). It got me through two winters.
-                Player: you are a coward
-                David: I am alive. It is often confused.
-                """)
-            let reply = try? await writer.respond(to: "\(before)Player: \(text)\n[\(kind[2])]\nDavid:", options: GenerationOptions(temperature: 0.9, maximumResponseTokens: 40))
-            // the second paragraph is where it gets poetic
-            if let line = reply?.content.split(separator: "\n").first { said.append(line.replacingOccurrences(of: "\t", with: " ")) }
+    for _ in 0..<(brief == "=" ? 0 : 2) {
+        var talked: [Transcript.Entry] = []
+        var prompt = text
+        if brief.isEmpty {
+            talked.append(.instructions(.init(segments: [words("""
+                You are Lord David von Lindschied, chatting with the player of a castle game, who is his \(name == "Freund" ? "ally" : "rival"). You have your own castle. You come from the Rhineland, \
+                are a second son without an inheritance, came east with Barbarossa and stayed. You are not married.\(mind.isEmpty ? "" : " Right now you think: \"\(mind)\" Mention it if it fits.")
+
+                You are witty, calm and a little arrogant, and you talk like a normal person of today who types in a chat. Answer what the player just wrote, directly and concretely, in one or two \
+                short sentences of plain English. If it is a question, answer it first. You can have opinions about anything, also about things from today. You may ask something back. \
+                "\(name)" is what you call the player, at most in every fourth answer.
+
+                No comparisons with "like", no riddles, no nature images, no old-fashioned words. Do not say how the match is going: no numbers of soldiers, no attacks, no losses, no offers of peace.
+                """)], toolDefinitions: [])))
+            var before = manner.shuffled().prefix(7).map { ($0.0, $0.1) }
+            // the last two exchanges; what he said unasked answers nothing
+            var asked = "(says nothing)"
+            for row in talk.suffix(5) { if row[1] == "David" { before.append((asked, row[2])); asked = "(says nothing)" } else { asked = row[2] } }
+            for (you, he) in before { talked += [.prompt(.init(segments: [words(you)])), .response(.init(assetIDs: [], segments: [words(he)]))] }
+        } else {
+            talked.append(.instructions(.init(segments: [words("""
+                You put the chat lines of Lord David into words, a calm, dry-witted lord in a castle game. He writes to the player, whom he sometimes calls \(name). "I" is always David, "you" is always the player.
+
+                You get a message from the player and what David has to say. His answer has two parts. First a reaction of two to eight words to exactly what the player wrote: a yes or no if it is a question, \
+                a dry remark, or one of the player's words thrown back. It claims nothing about the match. Then what he has to say, reworded so that it follows on: every number stays, and who did what to whom. \
+                No comparisons, no poetry, no exclamation marks.
+                """)], toolDefinitions: [])))
+            for (you, brief, he) in worded.shuffled().prefix(4) {
+                talked += [.prompt(.init(segments: [words("Message: \(you)\nDavid has to say: \(brief)")])), .response(.init(assetIDs: [], segments: [words("{\"reaction\": \"\(he.0)\", \"rest\": \"\(he.1)\"}")]))]
+            }
+            prompt = "Message: \(text)\nDavid has to say: \(brief)"
         }
+        let writer = LanguageModelSession(model: model, transcript: Transcript(entries: talked))
+        let options = GenerationOptions(temperature: 0.7, maximumResponseTokens: 80)
+        var reply: String?
+        if brief.isEmpty { reply = try? await writer.respond(to: prompt, options: options).content }
+        else if let parts = try? await writer.respond(to: prompt, schema: answer, options: options).content,
+                let first = try? parts.value(String.self, forProperty: "reaction"), let rest = try? parts.value(String.self, forProperty: "rest") { reply = "\(first) \(rest)" }
+        // the second paragraph is where it gets poetic; no half sentences and none of the examples
+        guard let line = reply?.split(separator: "\n").first.map({ $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\t", with: " ") }),
+              let end = line.last, ".!?\"”".contains(end), !manner.contains(where: { line.hasPrefix($0.1.prefix(16)) }) else { continue }
+        said.append(line)
     }
     print(([key] + said).joined(separator: "\t"))
 }

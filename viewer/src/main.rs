@@ -1596,7 +1596,7 @@ impl App {
         if !pressed || self.mods.super_key() { return false; } // releases still end held scroll keys
         if let Some(text) = p.chat.key(k, c) {
             let name = |q: usize| self.ui.as_ref().map_or(String::new(), |u| u.text_of(&hud.lords.who[q]));
-            let order = p.chat.send(&text, hud, name, lindschied::enabled(lindschied::DIALOGUE), Instant::now());
+            let order = p.chat.send(&text, hud, p.banter.diary(), name, lindschied::enabled(lindschied::DIALOGUE), Instant::now());
             if let (Some(o), Some(l)) = (order, &p.live) { l.send(live::Cmd::Action4(o)); }
         }
         true
@@ -1617,7 +1617,7 @@ impl App {
         for (text, to) in sent {
             if !p.chat.addressed(&text, hud, name, now) { continue; }
             p.talk = to;
-            if let Some(o) = p.chat.send(&text, hud, name, lindschied::enabled(lindschied::DIALOGUE), now) { live.send(live::Cmd::Action4(o)); }
+            if let Some(o) = p.chat.send(&text, hud, p.banter.diary(), name, lindschied::enabled(lindschied::DIALOGUE), now) { live.send(live::Cmd::Action4(o)); }
         }
         if let Some(said) = p.chat.poll(hud, p.banter.diary(), now) {
             p.banter.spoke(now);
@@ -2253,7 +2253,11 @@ impl App {
             // --live: right release (DLL_TroopSelection rightUp)
             WindowEvent::MouseInput { button: MouseButton::Right, state, .. } => self.right_button(state == ElementState::Pressed),
             WindowEvent::MouseWheel { delta, .. } if self.play.as_ref().is_some_and(|p| p.live.is_some()) => {
-                let dy = match delta { MouseScrollDelta::LineDelta(_, y) => y, MouseScrollDelta::PixelDelta(p) => p.y as f32 };
+                let (dy, lines) = match delta { MouseScrollDelta::LineDelta(_, y) => (y, 3.0 * y), MouseScrollDelta::PixelDelta(p) => (p.y as f32, p.y as f32 / 40.0) };
+                #[cfg(feature = "live")]
+                if self.lan_wheel(lines) { return; }
+                #[cfg(not(feature = "live"))]
+                let _ = lines;
                 self.wheel(dy);
             }
             WindowEvent::MouseWheel { delta, .. } => {

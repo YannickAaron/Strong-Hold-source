@@ -71,7 +71,22 @@ No match against David kept yet. Play one of at least two minutes.	Nie zachowano
 Press Enter to write to him	Naciśnij Enter, aby do niego napisać
 David is thinking…	David się zastanawia…
 David does not answer you for a while. An apology would help.	David przez jakiś czas nie będzie odpowiadać. Przeprosiny mogą pomóc.
-_ Write to David. Enter sends, Esc closes.	_ Napisz do Davida. Enter wysyła, Esc zamyka.
+Write to David. Enter sends, Esc closes.	Napisz do Davida. Enter wysyła, Esc zamyka.
+Enter sends, Esc closes.	Enter wysyła, Esc zamyka.
+Enter sends, Tab changes to whom, Esc closes.	Enter wysyła, Tab zmienia odbiorcę, Esc zamyka.
+Press Enter to write to the others	Naciśnij Enter, aby napisać do pozostałych
+The chat is muted.	Czat jest wyciszony.
+Nobody has written anything yet.	Nikt jeszcze nic nie napisał.
+Lord David reads along: write his name, and he answers.	Lord David czyta czat: napisz jego imię, a odpowie.
+Messages	Wiadomości
+Taunts	Zaczepki
+Mute	Wycisz
+Everyone	Wszyscy
+everyone	wszystkich
+your team	twojej drużyny
+the enemies	wrogów
+To {}:	Do {}:
+You to {}	Ty do {}
 Previous	Poprzednia
 Next	Następna
 Maps	Mapy

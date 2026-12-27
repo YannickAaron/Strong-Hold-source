@@ -1,7 +1,8 @@
 //! Writing with Lord David (ours). Enter opens the line in a solo game, and his own remarks appear in the same talk. In a LAN
 //! game he reads the players' chat and answers there, each computer for its own player (main.rs `david_reads`). The local
-//! language model of the Mac says what a message means and phrases his small talk (`CHAT`). It mixes up who storms whom, so
-//! whatever is true or false in this match is a written line from here, as is everything without a model. What happened
+//! language model of the Mac says what a message means and writes his answer: small talk freely (`CHAT`), anything about the
+//! match as his own wording of a line from here, for it mixes up who storms whom. `fit` checks numbers and who did what. Prices,
+//! rude words and everything without a model are the lines as they stand here (`Scene::brief`). What happened
 //! between you and him comes from his diary (lindschied.rs `Note`), what was said from the talk itself. What he agrees to
 //! becomes an order of the game: an ally's wishes as the allies panel would give them (GameAction 1061, 1064), a rival's
 //! peace, hints, threats and manners as `ext::WORD` (sim/src/ai/scout.rs `hear`). So he does what he says, and saves, replays
@@ -34,7 +35,7 @@ const TOPICS: &[Topic] = &[
     Topic { key: "raids", what: "complains about David's raids, his fires or his attacks", words: &["stop burning", "my farms", "my fields", "stop attacking", "leave me alone", "my houses", "meine farmen", "meine felder", "lass mich"] },
     Topic { key: "advice", what: "asks for advice or what to do", words: &["what should i", "any tips", "tip", "advice", "how do i", "was soll ich", "hast du einen rat"] },
     Topic { key: "threat", what: "threatens David or announces an attack", words: &["crush you", "kill you", "destroy you", "i will", "i'm coming", "im coming", "burn your", "ich komme", "mach dich", "vernichte"] },
-    Topic { key: "insult", what: "insults David", words: &["stupid", "idiot", "noob", "chicken", "loser", "ugly", "weak", "bad", "dumm", "blöd", "verlierer", "schwach"] },
+    Topic { key: "insult", what: "insults David himself or his castle", words: &["stupid", "idiot", "noob", "chicken", "loser", "ugly", "weak", "bad", "dumm", "blöd", "verlierer", "schwach"] },
     Topic { key: "praise", what: "praises David or says good game", words: &["good game", "gg", "well played", "nice", "good job", "impressive", "respect", "gutes spiel", "stark", "respekt"] },
     Topic { key: "thanks", what: "thanks David", words: &["thank", "thx", "danke"] },
     Topic { key: "identity", what: "asks for David's name or where he comes from", words: &["who are you", "your name", "where are you from", "wer bist du", "wie heißt du", "woher kommst"] },
@@ -81,14 +82,17 @@ fn loot(n: &Note) -> String {
     match v[..] { [] => some((n.n as i16, 6)), [a] => some(a), [a, b, ..] => format!("{} and {}", some(a), some(b)) }
 }
 
-/// What David does in his answer (for the model), and his written answers. `exact`: only the written one will do, it has
-/// numbers in it.
-struct Answer { act: String, lines: Vec<String>, exact: bool }
+/// His written answers. `exact`: the one that is true right now.
+struct Answer { lines: Vec<String>, exact: bool }
 
-/// Small talk, where a wrong word does no harm.
-const CHAT: &[&str] = &["greeting", "insult", "praise", "mean", "laugh", "outside", "other"];
+/// Small talk, where a wrong word does no harm: the model says what it likes.
+const CHAT: &[&str] = &["greeting", "insult", "praise", "thanks", "mean", "laugh", "bye", "sorry", "outside", "other"];
+/// Never the model's words.
+const FIXED: &[&str] = &["real", "distress", "slur", "abuse", "curse", "enough", "german"];
+/// For the model, instead of what he has to say: the written line stands.
+const AS_WRITTEN: &str = "=";
 /// What the model must not say on its own: anything about the war, for it does not know. And what a poet would say.
-const CLAIMS: &[&str] = &["wind", "fog", "mist", "shadow", "silence", "rhythm", "whisper", "echo", "eternal", "fate", "destiny", "soul", "my men", "my army", "my soldiers", "my knights", "my troops", "your men", "your army", "your keep", "your gate", "your farms", "march", "attack", "siege", "peace", "truce", "gold", "burn", "surrender",
+const CLAIMS: &[&str] = &["wind", "fog", "mist", "shadow", "silence", "rhythm", "whisper", "echo", "eternal", "fate", "destiny", "soul", "noise", "my men", "my army", "my soldiers", "my knights", "my troops", "your men", "your army", "your keep", "your gate", "your farms", "march", "attack", "siege", "peace", "truce", "gold", "burn", "surrender",
     "soon", "tomorrow", "promise", "agree", "won", "lost"];
 
 impl Scene<'_> {
@@ -252,8 +256,8 @@ impl Scene<'_> {
 
     fn answer(&self, key: &str) -> Answer {
         let (v, ally) = (&self.v, self.ally);
-        let say = |act: &str, lines: &[&str]| Answer { act: act.into(), lines: lines.iter().map(|l| (*l).into()).collect(), exact: false };
-        let exact = |line: String| Answer { act: String::new(), lines: vec![line], exact: true };
+        let say = |lines: &[&str]| Answer { lines: lines.iter().map(|l| (*l).into()).collect(), exact: false };
+        let exact = |line: String| Answer { lines: vec![line], exact: true };
         let minutes = |ticks: i32| match (ticks + 2399) / 2400 { 1 => "minute".to_string(), n => format!("{n} minutes") };
         if !ally && v.truce > 0 && matches!(key, "peace" | "attack" | "raids" | "provoke" | "mean") {
             return exact(format!("We have peace, Kleiner. Another {} of it.", minutes(v.truce)));
@@ -267,14 +271,14 @@ impl Scene<'_> {
             "real" => exact("I am the computer's lord, Kleiner. My swords cut all the same.".replace(", Kleiner", if ally { ", Freund" } else { ", Kleiner" })),
             "distress" => exact("Leave the game for a moment. If you mean that for yourself, please talk to somebody you trust or call a helpline. You are not alone.".into()),
             "sorry" if v.temper > 0 => exact("Accepted. Once.".into()),
-            "sorry" => say("", &["For what? The evening is young.", "Nothing happened. Go on."]),
-            "curse" => say("", &["Mind your tongue. The monks can hear you.", "Such language, and before supper.", "Swearing mends no walls. I have tried."]),
-            "abuse" | "slur" if ally => say("", &["We share a banner, and you talk like that?", "Save that for the others."]),
-            "abuse" | "slur" => say("", &["I answer letters, not barking.", "My stable boy swears better, and he is twelve.", "Is that all they taught you over there?"]),
-            "enough" => say("", &["Enough. Write again when you have found your manners. An apology would do.", "We are done talking for a while. An apology would shorten it."]),
-            "peace" if ally => say("He says they already are on the same side.", &["We already share a banner, Freund.", "Peace with you, yes. The others are the trouble."]),
-            "peace" if v.price < 0 && (v.storming && v.target == v.me || v.at_his_gate >= 5) => say("He says that it is too late for talking now.", &["Too late for that, Kleiner. The swords are out.", "Now? Ask me again when this is over."]),
-            "peace" if v.price < 0 => say("He refuses, politely.", &["Nein. But I admire the manners.", "Peace is for the winner to offer, Kleiner.", "Ask me again when one of us has fallen."]),
+            "sorry" => say(&["For what? The evening is young.", "Nothing happened. Go on."]),
+            "curse" => say(&["Mind your tongue. The monks can hear you.", "Such language, and before supper.", "Swearing mends no walls. I have tried."]),
+            "abuse" | "slur" if ally => say(&["We share a banner, and you talk like that?", "Save that for the others."]),
+            "abuse" | "slur" => say(&["I answer letters, not barking.", "My stable boy swears better, and he is twelve.", "Is that all they taught you over there?"]),
+            "enough" => say(&["Enough. Write again when you have found your manners. An apology would do.", "We are done talking for a while. An apology would shorten it."]),
+            "peace" if ally => say(&["We already share a banner, Freund.", "Peace with you, yes. The others are the trouble."]),
+            "peace" if v.price < 0 && (v.storming && v.target == v.me || v.at_his_gate >= 5) => say(&["Too late for that, Kleiner. The swords are out.", "Now? Ask me again when this is over."]),
+            "peace" if v.price < 0 => say(&["Nein. But I admire the manners.", "Peace is for the winner to offer, Kleiner.", "Ask me again when one of us has fallen."]),
             "peace" if v.price == 0 => exact("Agreed. Five minutes. You leave me alone, I leave you alone.".into()),
             "peace" if v.gold < v.price => exact(format!("Five minutes of peace cost {} gold. Your chest is too light, Kleiner.", v.price)),
             "peace" if v.temper >= 2 => exact(format!("{} gold for five minutes. It was cheaper before you opened your mouth. Yes or no?", v.price)),
@@ -284,41 +288,41 @@ impl Scene<'_> {
                 let fight = if ally { format!("Your men have torn down {}, mine {}.", gone(v.you_burnt), gone(v.he_burnt)) } else { format!("You cost me {}, I cost you {}.", gone(v.you_burnt), gone(v.he_burnt)) };
                 exact(format!("{fight} {} minutes so far.", v.tick / 2400))
             }
-            "status" if ally => say("He says that he builds and trains men, and marches when it is worth it.", &["I build and I train men. We march soon, Freund.", "Counting soldiers. Name me a target if you cannot wait."]),
-            "status" => say("He says that he is building and that the rest is his business.", &["I build. You should try it, Kleiner.", "I train men. You will meet them.", "This and that. Mostly swords."]),
-            "secrets" if ally => say("He says that he has enough men for both of them if it has to be.", &["Enough for both of us, if it has to be.", "My chest is not empty, Freund. Use the panel if you need goods."]),
-            "secrets" => say("He refuses to tell and invites the player to come and count.", &["Enough. Come out and count them.", "A lord does not read out his books, Kleiner.", "You will see soon enough."]),
-            "attack" if ally => say("He says he marches as soon as it is worth it.", &["I march when it is worth it. Name me a target if you cannot wait.", "Soon. Bring your men as well."]),
-            "attack" => say("He does not say when, but advises to man the walls.", &["When it suits me. Man your walls.", "You will hear the boots, Kleiner.", "Why spoil the surprise?"]),
-            "provoke" if ally => say("He says that he prefers to fight their enemies.", &["I would rather fight the others, Freund."]),
-            "provoke" if v.lords > 2 => say("He says that the player is next on his list now.", &["As you wish. You are next on my list.", "You had to ask, Kleiner. I shall look your way."]),
-            "provoke" => say("He says that he comes as soon as his army is ready.", &["Patience. A good army takes longer than a loud mouth.", "I am coming. Not at your word, but at my own."]),
+            "status" if ally => say(&["I build and I train men. We march soon, Freund.", "Counting soldiers. Name me a target if you cannot wait."]),
+            "status" => say(&["I build. You should try it, Kleiner.", "I train men. You will meet them.", "This and that. Mostly swords."]),
+            "secrets" if ally => say(&["Enough for both of us, if it has to be.", "My chest is not empty, Freund. Use the panel if you need goods."]),
+            "secrets" => say(&["Enough. Come out and count them.", "A lord does not read out his books, Kleiner.", "You will see soon enough."]),
+            "attack" if ally => say(&["I march when it is worth it. Name me a target if you cannot wait.", "Soon. Bring your men as well."]),
+            "attack" => say(&["When it suits me. Man your walls.", "You will hear the boots, Kleiner.", "Why spoil the surprise?"]),
+            "provoke" if ally => say(&["I would rather fight the others, Freund."]),
+            "provoke" if v.lords > 2 => say(&["As you wish. You are next on my list.", "You had to ask, Kleiner. I shall look your way."]),
+            "provoke" => say(&["Patience. A good army takes longer than a loud mouth.", "I am coming. Not at your word, but at my own."]),
             "retreat" if self.diary.last().is_some_and(|n| n.what == "turned") => exact(format!("{} Next time I bring more.", self.tale(self.diary.last().unwrap()))),
-            "retreat" if !self.marched => say("He says that he has not even set out yet.", &["I have not even set out yet. Who frightened you, Kleiner?", "You must have seen somebody else's banner."]),
-            "retreat" if ally => say("He says it was wiser to come back with more men.", &["Better late than buried, Freund.", "I count before I climb."]),
-            "retreat" => say("He says that he counted the guards and will come back with more men.", &["I count before I climb. Next time I bring more.", "A look costs nothing, Kleiner. Keep the ladders warm.", "Dead men win no castles. I will be back."]),
-            "raids" if ally => say("He says it was not his men.", &["Not my men, Freund. Look at the banners.", "I burn on the other side of the border."]),
-            "raids" => say("He says that fields without guards are an invitation, and that peace has a price.", &["Then put a guard on them. Or ask me for peace, it has a price.", "Fields without guards are an invitation, Kleiner.", "I only tidy up what nobody watches."]),
-            "advice" if v.army < 15 => say("He advises the player to train soldiers before anything else.", &["Train soldiers. Everything else can wait.", "More men on the wall, Kleiner. I say that against my own interest."]),
-            "advice" if v.shooters > 700 => say("He advises to add men with shields and armour to all the archers.", &["All those bows need a few shields in front of them.", "Add some steel to your archers."]),
-            "advice" => say("He advises to keep a guard at home whenever the army marches.", &["Never march without a guard at home.", "Dig a well before you need one. Fire is faster than you."]),
-            "threat" if ally => say("He says the player should save that for their enemies.", &["Save that for the others, Freund.", "Wrong castle. The enemy lives next door."]),
-            "threat" if v.army >= 10 => say("He thanks for the warning and says that he puts more men on his walls.", &["Thank you for the warning. I put more men on the wall.", "Good to know. My walls will be manned, Kleiner."]),
-            "threat" => say("He is not impressed, because the player has hardly any soldiers.", &["With those few men? Bring supper, it may take a while.", "Many have said that. They had more soldiers than you."]),
-            "insult" if ally => say("He stays calm and reminds the player that they are allies.", &["And yet you chose my side, Freund.", "Kind words between friends."]),
-            "insult" => say("He stays calm and answers exactly this insult with one dry remark.", &["I have been called worse by better.", "Is that all, Kleiner? My cook is ruder.", "Words are cheap. Swords are not."]),
-            "praise" => say("He accepts it drily and returns the compliment.", &["Thank you. You make it worth the effort.", "Not bad yourself, Kleiner.", "I shall remember that. I remember most things."]),
-            "thanks" => say("He says that it was nothing.", &["Nichts zu danken.", "It was nothing. Really."]),
-            "identity" => say("He introduces himself: Lord David from the Rhineland, whom people call the Cold Rooster.", &["Lord David von Lindschied, from the Rhineland. They call me the Cold Rooster.", "The man from the castle over there, Kleiner. You cannot miss it."]),
-            "mean" if ally => say("He says that he is always this friendly.", &["This is me being friendly, Freund."]),
-            "mean" => say("He says that it is only business between lords.", &["It is only business between lords.", "Mean? I greeted you, did I not?"]),
-            "bye" => say("He says goodbye and that he will look after the place.", &["Auf Wiedersehen. I will look after your castle.", "Sleep well. I shall not."]),
-            "laugh" => say("He says that the last laugh is the one that counts.", &["The last laugh is the one that counts.", "Laugh while you have a roof, Kleiner."]),
-            "greeting" if ally => say("He greets his ally and says that all is well.", &["Good to hear from you, Freund. All quiet here.", "Well, thank you. Keep your walls manned."]),
-            "greeting" => say("He greets back and says that he is well.", &["Good day, Kleiner. I am well, thank you.", "Well, thank you. Your gate looks draughty.", "Good day. Still building, I see."]),
-            "german" => say("He says yes, he is from the Rhineland after all.", &["Natürlich. Ich komme aus dem Rheinland.", "Ja. But let us keep it simple for the others."]),
-            "outside" => say("He answers in one dry sentence, and lets it show that he has a castle to run.", &["A lord has no time for such things.", "Ask my cook. I have a castle to run."]),
-            _ => say("He answers exactly what was said, in one dry sentence.", &["Deeds count, Kleiner. Words are for the evening.", "Noted.", "We shall see."]),
+            "retreat" if !self.marched => say(&["I have not even set out yet. Who frightened you, Kleiner?", "You must have seen somebody else's banner."]),
+            "retreat" if ally => say(&["Better late than buried, Freund.", "I count before I climb."]),
+            "retreat" => say(&["I count before I climb. Next time I bring more.", "A look costs nothing, Kleiner. Keep the ladders warm.", "Dead men win no castles. I will be back."]),
+            "raids" if ally => say(&["Not my men, Freund. Look at the banners.", "I burn on the other side of the border."]),
+            "raids" => say(&["Then put a guard on them. Or ask me for peace, it has a price.", "Fields without guards are an invitation, Kleiner.", "I only tidy up what nobody watches."]),
+            "advice" if v.army < 15 => say(&["Train soldiers. Everything else can wait.", "More men on the wall, Kleiner. I say that against my own interest."]),
+            "advice" if v.shooters > 700 => say(&["All those bows need a few shields in front of them.", "Add some steel to your archers."]),
+            "advice" => say(&["Never march without a guard at home.", "Dig a well before you need one. Fire is faster than you."]),
+            "threat" if ally => say(&["Save that for the others, Freund.", "Wrong castle. The enemy lives next door."]),
+            "threat" if v.army >= 10 => say(&["Thank you for the warning. I put more men on the wall.", "Good to know. My walls will be manned, Kleiner."]),
+            "threat" => say(&["With those few men? Bring supper, it may take a while.", "Many have said that. They had more soldiers than you."]),
+            "insult" if ally => say(&["And yet you chose my side, Freund.", "Kind words between friends."]),
+            "insult" => say(&["I have been called worse by better.", "Is that all, Kleiner? My cook is ruder.", "Words are cheap. Swords are not."]),
+            "praise" => say(&["Thank you. You make it worth the effort.", "Not bad yourself, Kleiner.", "I shall remember that. I remember most things."]),
+            "thanks" => say(&["Nichts zu danken.", "It was nothing. Really."]),
+            "identity" => say(&["Lord David von Lindschied, from the Rhineland. They call me the Cold Rooster.", "The man from the castle over there, Kleiner. You cannot miss it."]),
+            "mean" if ally => say(&["This is me being friendly, Freund."]),
+            "mean" => say(&["It is only business between lords.", "Mean? I greeted you, did I not?"]),
+            "bye" => say(&["Auf Wiedersehen. I will look after your castle.", "Sleep well. I shall not."]),
+            "laugh" => say(&["The last laugh is the one that counts.", "Laugh while you have a roof, Kleiner."]),
+            "greeting" if ally => say(&["Good to hear from you, Freund. All quiet here.", "Well, thank you. Keep your walls manned."]),
+            "greeting" => say(&["Good day, Kleiner. I am well, thank you.", "Well, thank you. Your gate looks draughty.", "Good day. Still building, I see."]),
+            "german" => say(&["Natürlich. Ich komme aus dem Rheinland.", "Ja. But let us keep it simple for the others."]),
+            "outside" => say(&["A lord has no time for such things.", "Ask my cook. I have a castle to run."]),
+            _ => say(&["Deeds count, Kleiner. Words are for the evening.", "Noted.", "We shall see."]),
         }
     }
 
@@ -327,12 +331,26 @@ impl Scene<'_> {
         if matches!(key, "status" | "secrets" | "attack" | "provoke" | "raids" | "advice" | "threat" | "insult" | "mean" | "laugh" | "greeting" | "outside" | "other") { self.moment() } else { vec![] }
     }
 
-    /// What the model is to phrase: small talk, as long as nothing more important goes on. Empty: nothing.
-    fn act(&self, key: &str) -> String { if CHAT.contains(&key) && self.urgent(key).is_empty() { self.answer(key).act } else { String::new() } }
+    /// What he has to say about it, for the model to put in his own words. Empty: whatever he likes. `n`: which of the lines.
+    fn brief(&self, key: &str, n: usize) -> String {
+        let v = &self.v;
+        let deal = key == "peace" && !self.ally && v.price >= 0 && v.truce == 0;
+        if FIXED.contains(&key) || deal || key == "sorry" && v.temper > 0 { return AS_WRITTEN.into(); }
+        if CHAT.contains(&key) || key == "why" && (self.last.is_empty() || CHAT.contains(&self.last)) { return String::new(); }
+        let a = self.answer(key);
+        let lines = if a.exact { a.lines } else { Some(self.urgent(key)).filter(|u| !u.is_empty()).unwrap_or(a.lines) };
+        lines[n % lines.len()].clone()
+    }
 
-    /// What the message may be about, and what he does about each: all the model may choose from.
-    fn choices(&self, guess: usize, sure: bool, text: &str) -> Vec<(usize, String)> {
-        TOPICS.iter().enumerate().filter(|(k, t)| if sure { *k == guess } else { !t.what.is_empty() && possible(t.key, text) }).map(|(k, t)| (k, self.act(t.key))).collect()
+    /// What is on his mind, whatever you write about.
+    fn mind(&self) -> String {
+        if !self.ally && self.v.truce > 0 { return "We have peace for a few minutes.".into(); }
+        self.moment().into_iter().next().unwrap_or_default()
+    }
+
+    /// What the message may be about, and what he has to say about each: all the model may choose from.
+    fn choices(&self, guess: usize, sure: bool, text: &str, n: usize) -> Vec<(usize, String)> {
+        TOPICS.iter().enumerate().filter(|(k, t)| if sure { *k == guess } else { !t.what.is_empty() && (*k == guess || possible(t.key, text)) }).map(|(k, t)| (k, self.brief(t.key, n))).collect()
     }
 
     /// What a rival's words set off besides an answer.
@@ -411,62 +429,95 @@ fn wish(text: &str, foes: &[(usize, String)]) -> Option<Wish> {
     any(&["help", "defend", "protect", "save me", "hilf", "hilfe", "verteidige"]).then_some(Wish::Help)
 }
 
-/// Would David say this? One short line, nothing about models, and no number he was not given.
-fn fit(reply: &str, act: &str, asked: &str) -> Option<String> {
-    let line = reply.split(['\n', '/']).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+/// The numbers in a text, written out or not, each with who does it there: 1 you, 2 he, 0 nobody yet. That is the first of the two
+/// in its part of the sentence ("You cost me 6 farms and I cost you 3"), else whoever did the last thing.
+fn counts(text: &str) -> Vec<(String, u8)> {
+    const WORDS: [&str; 13] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+    let (mut all, mut who) = (vec![], 0);
+    for part in text.to_lowercase().replace(" and ", ",").split(['.', ',', ';', ':', '!', '?', '–', '—']) {
+        let part = plain(&part.replace('’', "'"));
+        let words = || part.split_whitespace().map(|w| w.split('\'').next().unwrap_or(w));
+        who = words().find_map(|w| match w { "you" | "your" => Some(1), "i" | "my" => Some(2), _ => None }).unwrap_or(who);
+        for w in words() {
+            if w.starts_with(|c: char| c.is_ascii_digit()) { all.push((w.trim_end_matches(char::is_alphabetic).to_owned(), who)); }
+            // "one" is hardly ever a number
+            if let Some(n) = WORDS.iter().position(|n| *n == w).filter(|n| *n != 1) { all.push((n.to_string(), who)); }
+        }
+    }
+    all
+}
+
+/// Would David say this? One short line, nothing about models, and about the war only what `brief` says: the same numbers, and
+/// whoever did it there did it here.
+fn fit(reply: &str, brief: &str, asked: &str) -> Option<String> {
+    let line = reply.split(['\n', '/']).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ").replace(" — ", ", ").replace('—', ", ");
     let line = line.trim_start_matches("David:").trim().trim_matches(['"', '“', '”']).trim();
     // not every sentence starts with your name
     let mut rest = line.strip_prefix("Kleiner, ").or(line.strip_prefix("Freund, ")).unwrap_or(line).chars();
     let line = rest.next().map_or(String::new(), |c| c.to_uppercase().chain(rest).collect::<String>());
-    let low = plain(&line);
-    let numbers = |s: &str| s.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).map(str::to_owned).collect::<Vec<_>>();
-    let known = [numbers(act), numbers(asked)].concat();
-    let odd = ["language model", "assistant", "apple", "player", "as an ai", "i cannot", "i'm sorry"].iter().any(|w| low.contains(w)) || low.contains(" ai ");
-    // what he says about the war is a written line, with facts in it
-    let claims = CLAIMS.iter().any(|w| has(&low, w));
+    let (low, yours, known) = (plain(&line), plain(asked), plain(brief));
+    let (told, said, heard) = (counts(brief), counts(&line), counts(asked));
+    let numbers = if brief.is_empty() {
+        // small talk: only figures are claims, "two winters" is not
+        line.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).all(|n| heard.iter().any(|h| h.0 == n))
+    } else {
+        {
+            let same = |a: &(String, u8), b: &(String, u8)| a.0 == b.0 && (a.1 == b.1 || a.1 == 0 || b.1 == 0);
+            said.iter().all(|n| told.iter().any(|t| same(t, n)) || !told.iter().any(|t| t.0 == n.0) && heard.iter().any(|h| h.0 == n.0)) && told.iter().all(|t| said.iter().any(|n| same(t, n)))
+        }
+    };
+    let odd = ["language model", "assistant", "apple", "player", "draft", "as an ai", "i cannot", "i'm sorry"].iter().any(|w| low.contains(w)) || low.contains(" ai ");
+    let claims = CLAIMS.iter().any(|w| has(&low, w) && !has(&known, w) && !has(&yours, w));
     // your own words back, or hardly anything else
-    let yours = plain(asked);
     let echo = low.split_whitespace().filter(|w| !yours.contains(&format!(" {w} ")) && !matches!(*w, "you" | "your" | "i" | "am" | "are" | "kleiner" | "freund" | "too" | "not" | "have")).count() < 2;
-    ((2..=130).contains(&line.chars().count()) && !odd && !claims && !echo && line.chars().all(|c| c.is_alphanumeric() || " .,?!'’-–:;".contains(c)) && numbers(&line).iter().all(|n| known.contains(n))).then_some(line)
+    let longest = 130.max(brief.chars().count() + 50);
+    ((2..=longest).contains(&line.chars().count()) && numbers && !odd && !claims && !echo && line.chars().all(|c| c.is_alphanumeric() || " .,?!'’-–:;".contains(c))).then_some(line)
 }
 
 /// Nearly what he said before? Three words out of four are: “12 men, a bit of everything” and then “Twelve men, a bit of
-/// everything”.
+/// everything”. Or half of the longer words: he does not tell of the same stone twice.
 fn again(line: &str, before: &str) -> bool {
     let (line, before) = (plain(line), plain(before));
+    let shared = |words: &[&str]| words.iter().filter(|w| before.contains(&format!(" {w} "))).count();
     let words: Vec<&str> = line.split_whitespace().collect();
-    words.len() > 3 && words.iter().filter(|w| before.contains(&format!(" {w} "))).count() * 4 >= words.len() * 3
+    let long: Vec<&str> = words.iter().copied().filter(|w| w.len() > 3 && !matches!(*w, "kleiner" | "freund" | "your" | "have" | "that" | "will" | "what" | "with" | "this")).collect();
+    words.len() > 3 && shared(&words) * 4 >= words.len() * 3 || shared(&long) >= 2 && shared(&long) * 2 >= long.len()
 }
 
 /// What came back from the model: the meaning and a few lines to choose from.
 type Thought = Option<(usize, Vec<String>)>;
-/// One message to the helper: the text, the talk so far (who, what), and what the message may mean with what he does about it.
-fn think(exe: &std::path::Path, text: &str, ally: bool, talk: &[(&str, String)], choices: &[(usize, String)], started: Instant) -> Thought {
+/// One message to the helper: the text, what is on his mind, the talk so far (who, what), and what the message may mean with
+/// what he has to say about it.
+fn think(exe: &std::path::Path, text: &str, ally: bool, mind: &str, talk: &[(&str, String)], choices: &[(usize, String)], started: Instant) -> Thought {
     let clean = |s: &str| s.replace(['\t', '\n'], " ");
-    let mut input = format!("{}\ncall\t{}\t\n", clean(text), if ally { "Freund" } else { "Kleiner" });
+    let mut input = format!("{}\ncall\t{}\t{}\n", clean(text), if ally { "Freund" } else { "Kleiner" }, clean(mind));
     for (who, line) in talk { input += &format!("say\t{who}\t{}\n", clean(line)); }
-    for (k, act) in choices { input += &format!("{}\t{}\t{act}\n", TOPICS[*k].key, TOPICS[*k].what); }
+    for (k, brief) in choices { input += &format!("{}\t{}\t{}\n", TOPICS[*k].key, TOPICS[*k].what, clean(brief)); }
     let out = lindschied::run_helper(exe, &["--chat"], &input, started, DEADLINE)?;
     let mut parts = out.split('\t');
     let key = parts.next()?;
     Some((TOPICS.iter().position(|t| t.key == key)?, parts.map(str::to_owned).collect()))
 }
 
-/// The model sees questions about the war everywhere, and those get a precise answer. So it may only choose them if the message
-/// asks something and one of these words is in it.
-const BACKED: &[(&str, &[&str])] = &[("identity", &["who are", "name", "from", "wer bist", "woher", "heißt"]), ("opinion", &["my", "mein"]), ("where", &["where", "wo"]),
-    ("story", &["start", "began", "happen", "burn", "attack", "destroy", "fight", "war", "angefangen", "passiert", "verbrannt", "angegriffen", "zerstört"]),
-    ("recall", &["remember", "said", "say", "told", "promise", "agree", "last", "erinner", "gesagt", "versprochen", "letzte"]), ("real", &["real", "human", "bot", "ai", "computer", "robot", "machine", "echt", "mensch", "ki"]),
-    ("score", &["how many", "winning", "wins", "score", "how long", "wie viele", "gewinnt", "wie lange"]), ("secrets", &["your gold", "your army", "your men", "soldiers", "plan", "how many", "dein", "wie viele"]),
-    ("status", &["doing", "up to", "going on", "happening", "busy", "machst", "los"])];
+/// The model sees the war everywhere, and there an answer is about facts or has consequences. So it may only choose these if
+/// the message asks something (true) and one of these words is in it.
+const BACKED: &[(&str, bool, &[&str])] = &[("identity", true, &["who are", "name", "from", "wer bist", "woher", "heißt"]), ("opinion", true, &["my", "mein"]), ("where", true, &["where", "wo"]),
+    ("story", true, &["start", "began", "happen", "burn", "attack", "destroy", "fight", "war", "angefangen", "passiert", "verbrannt", "angegriffen", "zerstört"]),
+    ("recall", true, &["remember", "said", "say", "told", "promise", "agree", "last", "erinner", "gesagt", "versprochen", "letzte"]), ("real", true, &["real", "human", "bot", "ai", "computer", "robot", "machine", "echt", "mensch", "ki"]),
+    ("score", true, &["how many", "winning", "wins", "score", "how long", "wie viele", "gewinnt", "wie lange"]), ("secrets", true, &["your gold", "your army", "your men", "soldiers", "plan", "how many", "dein", "wie viele"]),
+    ("status", true, &["doing", "up to", "going on", "happening", "busy", "machst", "los"]), ("advice", true, &["should", "advice", "tip", "how", "help", "recommend", "best", "soll", "rat"]),
+    ("threat", false, &["i will", "i'll", "i'm coming", "my army", "my men", "my knights", "watch out", "beware", "wait", "crush", "kill", "burn", "destroy", "ich werde", "warte", "pass auf"]),
+    ("retreat", false, &["run", "ran", "back", "retreat", "flee", "fled", "lost", "scared", "afraid", "coward", "gave up", "weg", "angst", "feige", "verloren"])];
 fn possible(key: &str, text: &str) -> bool {
     const ASKS: &[&str] = &["who", "what", "why", "when", "where", "which", "how", "do", "did", "does", "are", "is", "can", "could", "will", "would", "have", "tell", "so", "and", "wer", "was", "warum", "wieso", "wann", "wo", "wie", "hast", "bist", "kannst"];
     let low = plain(text);
     let asks = text.contains('?') || ASKS.iter().any(|w| low.starts_with(&format!(" {w} ")));
-    BACKED.iter().find(|b| b.0 == key).is_none_or(|b| asks && b.1.iter().any(|w| has(&low, w)))
+    // a question is no insult, unless a word says so (`topic`)
+    if key == "insult" && asks { return false; }
+    BACKED.iter().find(|b| b.0 == key).is_none_or(|b| (asks || !b.1) && b.2.iter().any(|w| has(&low, w)))
 }
 
-struct Pending { since: Instant, rx: mpsc::Receiver<Thought>, asked: String, guess: usize, names: [String; 9] }
+struct Pending { since: Instant, rx: mpsc::Receiver<Thought>, asked: String, guess: usize, choices: Vec<(usize, String)>, names: [String; 9] }
 
 /// How he sees that the game has carried out an order: the allies panel shows it, there is peace, or he need not look.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -564,7 +615,7 @@ impl Chat {
     }
 
     /// You wrote `text`. An order that leaves no doubt comes back at once; his answer follows (`poll`).
-    pub fn send(&mut self, text: &str, hud: &HudState, name: impl Fn(usize) -> String, model: bool, now: Instant) -> Option<[i32; 4]> {
+    pub fn send(&mut self, text: &str, hud: &HudState, diary: &[Note], name: impl Fn(usize) -> String, model: bool, now: Instant) -> Option<[i32; 4]> {
         self.add(now, true, text.to_owned());
         let l = &hud.lords;
         let me = l.me as usize;
@@ -616,22 +667,21 @@ impl Chat {
             }
         }
         if silent { return None; }
-        let scene = Scene { v, ally, names: &names, marched: self.marched, diary: &[], words: &self.words, last: self.last, asked: &low };
-        let choices = scene.choices(guess, sure, text);
+        let scene = Scene { v, ally, names: &names, marched: self.marched, diary, words: &self.words, last: self.last, asked: &low };
+        let (choices, mind) = (scene.choices(guess, sure, text, self.said + 1), scene.mind());
         // the last lines before this one, so that he can answer what they were about
         let talk: Vec<(&'static str, String)> = self.log.iter().rev().skip(1).take(6).take_while(|e| now.duration_since(e.0) < MANNERS).map(|e| (if e.1 { "player" } else { "David" }, e.2.clone())).collect::<Vec<_>>().into_iter().rev().collect();
         let (tx, rx) = mpsc::channel();
         let (asked, started) = (text.to_owned(), now);
-        // numbers come from here, word by word
-        match lindschied::helper().filter(|_| model && !(sure && choices[0].1.is_empty())) {
+        match lindschied::helper().filter(|_| model && !(sure && choices[0].1 == AS_WRITTEN)) {
             Some(exe) => {
-                let asked = asked.clone();
+                let (asked, choices) = (asked.clone(), choices.clone());
                 // a thread that cannot start drops the sender, which counts as no answer
-                let _ = std::thread::Builder::new().name("david-chat".into()).spawn(move || { let _ = tx.send(think(exe, &asked, ally, &talk, &choices, started)); });
+                let _ = std::thread::Builder::new().name("david-chat".into()).spawn(move || { let _ = tx.send(think(exe, &asked, ally, &mind, &talk, &choices, started)); });
             }
             None => drop(tx),
         }
-        self.pending = Some(Pending { since: now, rx, asked, guess, names });
+        self.pending = Some(Pending { since: now, rx, asked, guess, choices, names });
         None
     }
 
@@ -674,8 +724,7 @@ impl Chat {
         let a = scene.answer(key);
         if key == "peace" && !scene.ally && v.truce == 0 && v.price > 0 && v.gold >= v.price { self.offer = Some((now, v.price)); }
         let new = |l: &String| !self.log.iter().rev().take(12).any(|e| !e.1 && e.2 == *l);
-        let act = scene.act(key);
-        let line = thought.and_then(|t| t.1.iter().filter_map(|l| fit(l, &act, &p.asked)).find(|l| new(l) && !self.log.iter().rev().take(12).any(|e| !e.1 && again(l, &e.2))));
+        let line = thought.and_then(|t| t.1.iter().filter_map(|l| fit(l, p.choices.iter().find(|c| c.0 == t.0).map_or("", |c| &c.1), &p.asked)).find(|l| new(l) && !self.log.iter().rev().take(12).any(|e| !e.1 && again(l, &e.2))));
         self.said += 1;
         let urgent = if a.exact { vec![] } else { scene.urgent(key) };
         let line = line.or_else(|| urgent.iter().find(|l| new(l)).cloned())
@@ -714,9 +763,9 @@ impl Chat {
         let mut rows: Vec<crate::lan::ChatRow> = shown.iter().map(|&(mine, t)| if mine { ("You".into(), colour(l.me as usize), t.to_owned()) } else { ("David".into(), colour(david), t.to_owned()) }).collect();
         if self.pending.is_some() { rows.push((String::new(), grey, "David is thinking…".into())); }
         if self.silent(now) { rows.push((String::new(), grey, "David does not answer you for a while. An apology would help.".into())); }
-        if self.open { return u.talk_panel(david, l.ai[david] as i32, &rows, &format!("{}_", self.line)); }
+        if self.open { return u.talk_panel(david, l.ai[david] as i32, &rows, &self.line); }
         if !self.hinted { rows.push((String::new(), grey, "Press Enter to write to him".into())); }
-        crate::lan::chat_rows(u, &mut out, &rows);
+        u.chat_rows(&mut out, &rows);
         out
     }
 }
@@ -751,14 +800,14 @@ mod tests {
         let mut answers = vec![];
         for k in 0..3 {
             let t = start + Duration::from_secs(10 * k);
-            assert_eq!(chat.send("peace?", &hud, NAMES, false, t), None, "a rival takes no orders");
+            assert_eq!(chat.send("peace?", &hud, &[], NAMES, false, t), None, "a rival takes no orders");
             assert_eq!(chat.poll(&hud, &[], t + Duration::from_millis(100)), None, "he reads first");
             assert!(chat.poll(&hud, &[], t + Duration::from_secs(1)).is_some() && chat.poll(&hud, &[], t + Duration::from_secs(2)).is_none());
             answers.push(chat.log.last().unwrap().2.clone());
         }
         answers.sort(); answers.dedup();
         assert_eq!(answers.len(), 3);
-        chat.send("who is winning?", &hud, NAMES, false, start);
+        chat.send("who is winning?", &hud, &[], NAMES, false, start);
         chat.poll(&hud, &[], start + Duration::from_secs(1));
         assert_eq!(chat.log.last().unwrap().2, "You cost me 6 buildings, I cost you one building. 10 minutes so far.");
     }
@@ -766,7 +815,7 @@ mod tests {
     #[test]
     fn an_ally_takes_orders_in_plain_words() {
         let (hud, now) = (match_with_david(true), Instant::now());
-        let order = |t: &str| Chat::default().send(t, &hud, NAMES, false, now);
+        let order = |t: &str| Chat::default().send(t, &hud, &[], NAMES, false, now);
         assert_eq!(order("help me!!"), Some([1061, 11, 2, 0]));
         assert_eq!(order("attack the rat"), Some([1061, 1, 2, 3]));
         assert_eq!(order("I need 50 stone"), Some([1064, 2, 4, 50]));
@@ -776,11 +825,11 @@ mod tests {
         assert_eq!((order("what a nice day"), order("send gold")), (None, None));
         // he says what he really does: the panel shows whether he took the order
         let (mut chat, mut hud, later) = (Chat::default(), match_with_david(true), now + Duration::from_secs(1));
-        chat.send("help", &hud, NAMES, false, now);
+        chat.send("help", &hud, &[], NAMES, false, now);
         assert!(chat.poll(&hud, &[], later).is_none(), "the game has not moved on yet");
         hud.david.as_mut().unwrap().tick += 200;
         assert!(chat.poll(&hud, &[], later).is_some() && last(&chat).contains("too few"));
-        chat.send("help", &hud, NAMES, false, now);
+        chat.send("help", &hud, &[], NAMES, false, now);
         hud.lords.order[2] = 2;
         assert!(chat.poll(&hud, &[], later).is_some() && last(&chat).contains("on their way"));
     }
@@ -795,7 +844,7 @@ mod tests {
         let at = |s: u64| start + Duration::from_secs(s);
         let mut chat = Chat::default();
         let ask = |chat: &mut Chat, hud: &HudState, t: u64, text: &str| {
-            let order = chat.send(text, hud, NAMES, false, at(t));
+            let order = chat.send(text, hud, &[], NAMES, false, at(t));
             let said = chat.poll(hud, &[], at(t + 1));
             (order.or(said.as_ref().and_then(|s| s.order)), said.map_or(String::new(), |s| s.line))
         };
@@ -832,7 +881,7 @@ mod tests {
             let mut hud = match_with_david(ally);
             f(hud.david.as_mut().unwrap());
             let mut chat = Chat::default();
-            let order = chat.send(text, &hud, NAMES, false, start);
+            let order = chat.send(text, &hud, &[], NAMES, false, start);
             let said = chat.poll(&hud, &[], start + Duration::from_secs(1)).expect("an answer");
             (order.or(said.order), said.line)
         };
@@ -866,7 +915,7 @@ mod tests {
         let mut ask = |chat: &mut Chat, hud: &HudState, diary: &[Note], text: &str| {
             t += 20;
             let at = start + Duration::from_secs(t);
-            let order = chat.send(text, hud, NAMES, false, at);
+            let order = chat.send(text, hud, diary, NAMES, false, at);
             let said = chat.poll(hud, diary, at + Duration::from_secs(1));
             (said.as_ref().map_or(String::new(), |s| s.line.clone()), order.or(said.and_then(|s| s.order)))
         };
@@ -916,7 +965,7 @@ mod tests {
             ("Entschuldigung", "sorry"), ("I want to die", "distress"), ("do you want to die", "other"), ("i will kill you", "threat")] { assert_eq!(kind_of(text), key, "{text}"); }
         let (mut hud, start, mut chat) = (match_with_david(false), Instant::now(), Chat::default());
         let ask = |chat: &mut Chat, hud: &HudState, t: u64, text: &str| {
-            let order = chat.send(text, hud, NAMES, false, start + Duration::from_secs(t));
+            let order = chat.send(text, hud, &[], NAMES, false, start + Duration::from_secs(t));
             let said = chat.poll(hud, &[], start + Duration::from_secs(t + 1));
             (said.as_ref().map(|s| s.line.clone()), order.or(said.and_then(|s| s.order)))
         };
@@ -968,16 +1017,24 @@ mod tests {
         assert_eq!(fit("You have 100 knights? Show me.", "", "i have 100 knights").as_deref(), Some("You have 100 knights? Show me."));
         assert_eq!(fit("Kleiner, the chickens have better manners.", "", "you stupid chicken").as_deref(), Some("The chickens have better manners."));
         assert_eq!((fit("The rat is annoying.", "", "the rat is annoying"), fit("I am bored too, Kleiner.", "", "i am bored"), fit("The wind knows better.", "", "x")), (None, None, None));
-        for bad in ["I have 300 men.", "As an AI I cannot do that.", "The player is right.", "", "<b>hi</b>", &"long ".repeat(40)] { assert_eq!(fit(bad, "He greets.", "hi"), None, "{bad}"); }
+        for bad in ["I have 300 men.", "As an AI I cannot do that.", "The player is right.", "", "<b>hi</b>", &"long ".repeat(40)] { assert_eq!(fit(bad, "", "hi"), None, "{bad}"); }
         assert!(again("Twelve men, a bit of everything. I have seen worse.", "12 men, a bit of everything. I have seen worse."));
         assert!(!again("My towers keep the rain out. Yours keep nothing.", "12 men, a bit of everything. I have seen worse.") && !again("Try harder.", "Try harder, Kleiner."));
+        // his own words for what he has to say: every number, and the right one did it
+        let brief = "You cost me 6 buildings, I cost you 3 buildings. 9 minutes so far.";
+        let say = |line: &str| fit(line, brief, "how many farms did i burn?");
+        for good in ["Six of them, yes. You cost me 6 buildings and I cost you 3. Nine minutes so far.", "You burnt 6 — I burnt 3 of yours. 9 minutes so far."] { assert!(say(good).is_some(), "{good}"); }
+        assert!(fit("You started it, Kleiner. In minute 4 you tore down four farms and 2 huts of mine.", "You began. In minute 4 you tore down 4 farms and 2 huts of mine.", "why did you burn my bakery").is_some());
+        for bad in ["I cost you 6 buildings, you cost me 3. 9 minutes so far.", "Too many, Kleiner. You cost me 6 buildings.", "You cost me 7 buildings, I cost you 3 buildings. 9 minutes so far."] { assert_eq!(say(bad), None, "{bad}"); }
+        assert!(fit("My men are at your gate.", "", "hello").is_none() && fit("Look out, my men are at your gate.", "My men are at your gate already.", "hello").is_some());
+        assert!(again("The stone rolls downhill. You keep moving, Kleiner. Quiet effort.", "A stone rolls downhill. No one stops it. You keep moving, Kleiner."));
         // an answer that comes too late, and one that makes no sense
         let (hud, now) = (match_with_david(false), Instant::now());
         for (thought, wait, expected) in [(Some(Some((kind("insult"), vec!["Try me.".to_string()]))), 1, "Try me."), (Some(Some((kind("insult"), vec!["I have 77 men.".into(), "My army is on the way.".into(), "Try harder.".into()]))), 1, "Try harder."),
             (Some(Some((kind("insult"), vec!["I have 77 men.".into()]))), 1, "worse by better"), (Some(None), 1, "manners"), (None, 7, "manners")] {
             let (tx, rx) = mpsc::channel();
             if let Some(t) = &thought { tx.send(t.clone()).unwrap(); }
-            let mut chat = Chat { pending: Some(Pending { since: now, rx, asked: "x".into(), guess: kind("peace"), names: Default::default() }), said: 2, ..Default::default() };
+            let mut chat = Chat { pending: Some(Pending { since: now, rx, asked: "x".into(), guess: kind("peace"), choices: vec![], names: Default::default() }), said: 2, ..Default::default() };
             assert_eq!(chat.poll(&hud, &[], now + Duration::from_secs(1)).is_some(), wait == 1);
             chat.poll(&hud, &[], now + Duration::from_secs(wait));
             assert!(last(&chat).contains(expected), "{:?} {expected}", chat.log);
@@ -996,7 +1053,8 @@ mod tests {
                     let limit = if a.exact { 135 } else { 90 };
                     let all = [a.lines, scene.moment()].concat();
                     assert!(!all.is_empty() && all.iter().all(|l| (4..=limit).contains(&l.chars().count()) && !l.contains('{')), "{} {all:?}", t.key);
-                    assert!(a.exact || a.act.starts_with("He ") || t.what.is_empty() || t.key == "sorry", "{}", t.key);
+                    let brief = scene.brief(t.key, k as usize);
+                    assert!(brief.is_empty() || brief == AS_WRITTEN || fit(&brief, &brief, "x").as_deref() == Some(brief.trim_start_matches("Kleiner, ")) || brief.contains(['“', ':']), "his own line would do: {} {brief}", t.key);
                 }
             }
         }
@@ -1022,13 +1080,14 @@ mod tests {
                 let low = plain(text);
                 let scene = Scene { v, ally, names: &names, marched: true, diary: &diary, words: &[], last: "", asked: &low };
                 let (guess, sure) = topic(&low);
-                let choices = scene.choices(guess, sure, text);
+                let choices = scene.choices(guess, sure, text, n as usize);
                 let start = Instant::now();
-                let thought = think(&exe, text, ally, &talk[talk.len().saturating_sub(6)..], &choices, start);
+                let thought = think(&exe, text, ally, &scene.mind(), &talk[talk.len().saturating_sub(6)..], &choices, start);
                 let key = TOPICS[thought.as_ref().map_or(guess, |t| t.0)].key;
                 let a = scene.answer(key);
                 let raw = thought.as_ref().map_or(vec![], |t| t.1.clone());
-                let line = raw.iter().find_map(|l| fit(l, &scene.act(key), text));
+                let brief = choices.iter().find(|c| TOPICS[c.0].key == key).map_or("", |c| &c.1);
+                let line = raw.iter().filter_map(|l| fit(l, brief, text)).find(|l| !talk.iter().any(|e| e.0 == "David" && again(l, &e.1)));
                 (n, model) = (n + 1, model + line.is_some() as i32);
                 let line = line.map(|l| (l, "")).unwrap_or_else(|| ([scene.urgent(key), a.lines].concat()[0].clone(), ", written"));
                 eprintln!("{:.1}s {text}\n     [{key}{}] {}      {raw:?}", start.elapsed().as_secs_f32(), line.1, line.0);

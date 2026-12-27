@@ -290,10 +290,10 @@ impl Memory {
         self.games = self.games.saturating_add(1).min(1_000_000);
     }
 
-    /// Every 400 ticks: what this match shows.
-    fn watch(&mut self, m: &Mem, david: i32, contact: bool, tick: i32) {
+    /// Every 400 ticks: what this match shows of the player `me`.
+    fn watch(&mut self, m: &Mem, david: i32, me: i32, contact: bool, tick: i32) {
         let look = ai::scout::look(m, david);
-        let you = look[1];
+        let you = look[me as usize];
         if contact && self.first == 0 {
             self.first = tick;
         }
@@ -304,8 +304,9 @@ impl Memory {
         if you.all > 0 {
             self.armour += (you.armour * 1000 / you.all - self.armour) / 8;
         }
-        self.raids = self.raids.max(ai::scout::losses(m, david));
-        self.care = ai::scout::care(m, david, 1);
+        // he counts what he lost to anybody: a friend's raids are not yours
+        self.raids = self.raids.max(ai::scout::losses(m, david).min(m.i32(crate::lindschied::TORN_DOWN + me as u64 * 4)));
+        self.care = ai::scout::care(m, david, me);
     }
 }
 
@@ -421,10 +422,25 @@ pub fn progress() -> (u32, u32) {
     (p.games, p.reviews)
 }
 
-/// Only created by the single-player skirmish loader. The simulation sees
+/// Is `p` Lord David, playing against `me`?
+fn rival(m: &Mem, me: i32, p: i32) -> bool {
+    (1..=8).contains(&p)
+        && side(m, me) != side(m, p)
+        && crate::custom_lords::in_game(p as usize).is_some_and(|c| {
+            c.name == crate::lindschied::NAME
+                && c.config.get(304) == Some(&4)
+                && m.i32(player(p as u32) + ai::P_LORD) == p + 30
+        })
+}
+
+/// Created by the single-player skirmish loader and, `lan`, for a new LAN match. The simulation sees
 /// just the lookout slot. The replay recorder captures changes to that byte.
 pub struct Session {
     brain: Learner,
+    /// the player he learns from: the one at this computer
+    me: i32,
+    /// Every computer learns about its own player there, so nothing may reach the match: it would run apart.
+    lan: bool,
 }
 
 impl Session {
@@ -432,15 +448,7 @@ impl Session {
         if !crate::lindschied::enabled(crate::lindschied::LEARN) || m.i32(ext::HILL_TILE) != 0 {
             return None;
         }
-        let eligible = |p: i32| {
-            (2..=8).contains(&p)
-                && side(m, 1) != side(m, p)
-                && crate::custom_lords::in_game(p as usize).is_some_and(|c| {
-                    c.name == crate::lindschied::NAME
-                        && c.config.get(304) == Some(&4)
-                        && m.i32(player(p as u32) + ai::P_LORD) == p + 30
-                })
-        };
+        let eligible = |p: i32| rival(m, 1, p);
         let brain = if new_game {
             let david = (2..=8).find(|&p| eligible(p))?;
             let profile = profile();
@@ -480,11 +488,26 @@ impl Session {
             b
         };
         m.set_u8(ext::WATCH + brain.david as u64, brain.watch as u8);
-        Some(Self { brain })
+        Some(Self { brain, me: 1, lan: false })
     }
 
-    pub fn snapshot(&self) -> String {
-        encode(&self.brain)
+    /// A new LAN match, which he only watches: what he learns counts from the next solo match on.
+    pub fn watch(m: &Mem, me: i32) -> Option<Self> {
+        if !crate::lindschied::enabled(crate::lindschied::LEARN) || m.i32(ext::HILL_TILE) != 0 || !(1..=8).contains(&me) {
+            return None;
+        }
+        let david = (1..=8).find(|&p| rival(m, me, p))?;
+        let profile = profile();
+        Some(Self { brain: Learner { david, profile, saved_reviews: profile.reviews, ..Default::default() }, me, lan: true })
+    }
+
+    /// For the save beside it. None in a LAN match: loaded alone it would go on as a solo match against player 1.
+    pub fn snapshot(&self) -> Option<String> {
+        (!self.lan).then(|| encode(&self.brain))
+    }
+
+    fn warn(&self, m: &mut Mem, of: i32) {
+        if !self.lan { m.set_u8(ext::WATCH + self.brain.david as u64, of as u8); }
     }
 
     #[cfg(test)]
@@ -513,12 +536,11 @@ impl Session {
 
     pub fn step(&mut self, m: &mut Mem) -> bool {
         let tick = m.i32(shc_sim::core::TICK_COUNTER);
-        let p = self.brain.david;
-        let at = ext::WATCH + p as u64;
+        let (p, me) = (self.brain.david, self.me);
         if tick < 800 {
             return true;
         }
-        let ended = [1, p].into_iter().any(|q| {
+        let ended = [me, p].into_iter().any(|q| {
             let r = player(q as u32);
             m.i32(r + 0x2244) != 0 || m.i32(r + 0x2210) != 0
         });
@@ -526,23 +548,25 @@ impl Session {
             return true;
         }
         if !crate::lindschied::enabled(crate::lindschied::LEARN) {
-            m.set_u8(at, 0);
+            self.warn(m, 0);
             return false;
         }
         if ended {
-            m.set_u8(at, 0);
-            if let Err(e) = self.finish(m.i32(player(1) + 0x2244) == 1) {
+            self.warn(m, 0);
+            // his lord falls a tick before the game names the winner: you won if you still stand
+            let you = player(me as u32);
+            if let Err(e) = self.finish(m.i32(you + 0x2210) == 0 && m.i32(you + 0x2244) != 2) {
                 eprintln!("David learning: {e}");
             }
             return false;
         }
-        if let Some((_, contact, _)) = self.brain.observe(m, p, 1, tick, true) {
+        if let Some((_, contact, _)) = self.brain.observe(m, p, me, tick, true) {
             if ai::strategy::revision(m, p) == 4 {
-                self.brain.seen.watch(m, p, contact, tick);
+                self.brain.seen.watch(m, p, me, contact, tick);
             }
-            m.set_u8(at, self.brain.watch as u8);
+            self.warn(m, self.brain.watch);
         } else {
-            m.set_u8(at, 0);
+            self.warn(m, 0);
         }
         true
     }
@@ -593,7 +617,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("david-forecast-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         crate::skirmish::set_test_profile(dir.clone());
-        let mut session = Session { brain: Default::default() };
+        let mut session = Session { brain: Default::default(), me: 1, lan: false };
         for i in 0..60 {
             let mut x = [0; 56];
             let contact = i % 12 == 8;
@@ -611,6 +635,28 @@ mod tests {
         assert_eq!(profile().games, 1);
         assert_eq!(memory().games, 1, "one match, whatever is reloaded");
         assert_ne!(profile(), branch.profile);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Player 2 of a LAN match beats him: it counts, he knows who won, and not a byte of the match changes.
+    #[test]
+    fn a_lan_match_is_only_watched() {
+        let dir = std::env::temp_dir().join(format!("david-lan-test-{}", std::process::id()));
+        crate::skirmish::set_test_profile(dir.clone());
+        let mut m = Mem::default();
+        m.set_i32(shc_sim::core::TICK_COUNTER, 4001);
+        m.set_i32(player(3) + 0x2210, 1);
+        m.set_u8(ext::WATCH + 3, 7);
+        for (lan, games, watch) in [(true, 1, 7), (false, 2, 0)] {
+            fs::create_dir_all(&dir).unwrap();
+            let known = profile();
+            let mut session = Session { brain: Learner { david: 3, profile: known, saved_reviews: known.reviews, ..Default::default() }, me: 2, lan };
+            assert_eq!(session.snapshot().is_none(), lan);
+            for _ in 0..=HORIZON { session.brain.advance(&[0; 56], false, true); }
+            assert!(!session.step(&mut m), "his lord is dead: over");
+            assert_eq!((progress().0, memory().games, m.u8(ext::WATCH + 3)), (games, games as i32, watch));
+            assert_eq!(fs::read_to_string(last_path()).unwrap(), "1", "you still stand");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 }
