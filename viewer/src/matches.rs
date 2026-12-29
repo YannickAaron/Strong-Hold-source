@@ -87,6 +87,7 @@ pub(crate) mod tests {
         crate::skirmish::set_test_profile(home.clone());
         crate::custom_lords::rescan();
         assert!(dir().starts_with(&home), "never among the player's own saves");
+        #[cfg(target_os = "macos")]
         assert!(share().is_err(), "nothing kept yet");
         std::fs::create_dir_all(dir()).unwrap();
         for k in 0..KEPT { std::fs::write(dir().join(format!("Old-{k}.shcreplay")), b"x").unwrap(); }
@@ -117,8 +118,11 @@ pub(crate) mod tests {
         start.view = UNSEEN;
         for _ in 0..900 { start.step(); }
         assert_eq!(crate::lindschied_check::people(start.mem_ref()), [1], "the player is in it");
-        let (zip, url) = share().unwrap();
-        assert!(zip.exists() && url.contains("issues/new?") && url.contains("Crater%20Lake"));
+        #[cfg(target_os = "macos")]
+        {
+            let (zip, url) = share().unwrap();
+            assert!(zip.exists() && url.contains("issues/new?") && url.contains("Crater%20Lake"));
+        }
         crate::custom_lords::set_in_game(2, None);
         std::fs::remove_dir_all(home).unwrap();
     }

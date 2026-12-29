@@ -144,7 +144,7 @@ impl Menu {
             Act::LoadList => Some(None),
             Act::TeamsOpen | Act::TeamsClose => None, // a client looks, the host seats
             // Browsing is local. Only the host can pick a map or change the game rules.
-            Act::Lobby(lobby::A::ModsOpen | lobby::A::ModsClose | lobby::A::Search | lobby::A::ClearSearch
+            Act::Lobby(lobby::A::Search | lobby::A::ClearSearch
                 | lobby::A::Sort(_) | lobby::A::Filter(_) | lobby::A::Choose(..) | lobby::A::Fits | lobby::A::Reset
                 | lobby::A::Scroll(_) | lobby::A::Thumb) => None,
             _ if !net.is_host() => Some(None),
@@ -464,9 +464,8 @@ fn lan_lobby_menus() {
     let mut client = join.join().unwrap();
     assert!(client.mp.net.is_some(), "client: {:?}", client.error);
     if let Screen::Lobby(l) = &mut host.screen { l.ais.push((4, 0)); } // the host adds Saladin
-    // the host picks King of the Hill, Long on the Mods page
+    // the host picks King of the Hill, Long
     let act = |m: &mut Menu, a: Act| { m.hits = vec![([0.0, 0.0, 1.0, 1.0], a)]; m.click([0.5, 0.5]) };
-    act(&mut host, Act::Lobby(lobby::A::ModsOpen));
     act(&mut host, Act::Lobby(lobby::A::ModePick(crate::koth::TARGETS[2])));
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(6) {
@@ -479,11 +478,9 @@ fn lan_lobby_menus() {
     let Screen::Lobby(cl) = &client.screen else { panic!("client left the lobby") };
     assert_eq!(cl.ais, vec![(4, 0)], "client mirrors the host's AI");
     assert_eq!(cl.hill, 600, "and its mode");
-    // a client opens the page to read the rules, but can't pick
-    act(&mut client, Act::Lobby(lobby::A::ModsOpen));
+    // a client reads the mode, but can't pick
     act(&mut client, Act::Lobby(lobby::A::ModePick(0)));
-    assert!(client.lst.mods && matches!(&client.screen, Screen::Lobby(l) if l.hill == 600), "client: read-only page");
-    assert!(client.back().is_none() && !client.lst.mods, "Esc closes it");
+    assert!(matches!(&client.screen, Screen::Lobby(l) if l.hill == 600), "client: read-only mode");
     assert_eq!(client.mp_humans(), 2);
     // Two humans on a three-keep map: drag the host to the empty keep, then the guest to the first.
     let map = host.files.iter().position(|p| p.ends_with("A Layered Approach.map")).unwrap();

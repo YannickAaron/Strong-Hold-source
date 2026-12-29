@@ -34,6 +34,11 @@ pub fn import(zip: &Path) -> bool {
     ours
 }
 
+/// The zip from the file picker; another one is refused in the mod's row.
+pub fn chosen(zip: &Path) {
+    if !import(zip) { STATUS.lock().unwrap().error = Some("This is not Lionbanner's Building Interiors.".into()); }
+}
+
 /// Downloads his release in the background and installs it.
 pub fn get() {
     if STATUS.lock().unwrap().getting.replace(0.0).is_some() { return; }

@@ -319,7 +319,7 @@ fn export(d: &Design) -> Result<(), String> {
     let dir = crate::skirmish::profile_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     image::save_buffer(dir.join("Coat Of Arms.png"), &px, N as u32, N as u32, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())?;
-    let _ = std::process::Command::new("open").arg(&dir).spawn();
+    crate::update::open_url(&dir);
     Ok(())
 }
 

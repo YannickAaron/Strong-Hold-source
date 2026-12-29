@@ -169,9 +169,22 @@ pub fn import_ui(file: &Path, replace: bool) {
     *MESSAGE.lock().unwrap() = Some(msg);
 }
 
-/// macOS: the file picker for a .zip (`what`: the line above it).
+/// The desktop's file picker for a .zip (`what`: the line above it), then `take` with the file. Linux: on a thread of its own,
+/// for a window that stops answering is reported as hung.
+/// shortcut: the dialog doesn't know our window; pass it (rfd set_parent) if it ever opens behind the full screen.
+pub fn pick_zip(what: &str, take: impl FnOnce(PathBuf) + Send + 'static) {
+    #[cfg(target_os = "linux")]
+    {
+        let what = what.to_string();
+        std::thread::spawn(move || if let Some(f) = rfd::FileDialog::new().set_title(what).add_filter("zip", &["zip", "ZIP"]).pick_file() { take(f) });
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(f) = pick(what) { take(f) }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = (what, take);
+}
 #[cfg(target_os = "macos")]
-pub fn pick_zip(what: &str) -> Option<PathBuf> {
+fn pick(what: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SHC_PICK") { return Some(p.into()); } // scripted runs: the file the picker would return
     use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
     let mtm = objc2_foundation::MainThreadMarker::new()?;
@@ -185,8 +198,6 @@ pub fn pick_zip(what: &str) -> Option<PathBuf> {
     if unsafe { p.runModal() } != NSModalResponseOK { return None; }
     unsafe { p.URL() }.and_then(|u| unsafe { u.path() }).map(|s| PathBuf::from(s.to_string()))
 }
-#[cfg(not(target_os = "macos"))]
-pub fn pick_zip(_: &str) -> Option<PathBuf> { None }
 
 // ---- online lords
 

@@ -8,8 +8,9 @@
 //! unpacks the .app next to the running one (hidden ".<name> update"), checks its version and signature, then
 //! "Restart to update" swaps the folders and starts the new app once this one is gone. The DMG stays the first
 //! install only. ponytail: trust = GitHub over TLS + its SHA-256; with a Developer ID, also check the Team ID.
-//! Elsewhere (Windows / Linux, the app run from the DMG or Gatekeeper's translocated copy, a folder we may not write)
-//! the button opens the releases page as before.
+//! Linux: the same with the one file the app is there, Strong-Hold-x86_64.AppImage (bundle_linux.sh).
+//! Elsewhere (Windows, a Linux build that is no AppImage, the app run from the DMG or Gatekeeper's translocated copy, a
+//! folder we may not write) the button opens the releases page as before.
 
 use std::sync::Mutex;
 
@@ -161,13 +162,22 @@ pub fn click() -> bool {
 }
 
 /// The running .app, when this build can replace itself: macOS, started from a bundle that is not Gatekeeper's
-/// translocated (read-only) copy nor on the DMG, in a folder we may write.
+/// translocated (read-only) copy nor on the DMG, in a folder we may write. Linux: the AppImage file we run from.
 pub fn bundle() -> Option<std::path::PathBuf> {
+    if cfg!(target_os = "linux") {
+        let var = |k| std::env::var_os(k).map(std::path::PathBuf::from);
+        return appimage(&std::env::current_exe().ok()?, &var("APPDIR")?, var("APPIMAGE")?);
+    }
     if !cfg!(target_os = "macos") { return None; }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let app = exe.ancestors().nth(3)?; // <x>.app/Contents/MacOS/shc-viewer
     let ok = app.extension().is_some_and(|e| e == "app") && !app.to_string_lossy().contains("/AppTranslocation/") && writable(app) && writable(app.parent()?);
     ok.then(|| app.to_path_buf())
+}
+
+/// `file`, if it is ours to replace: a program started by another AppImage inherits that one's APPDIR and APPIMAGE.
+fn appimage(exe: &std::path::Path, dir: &std::path::Path, file: std::path::PathBuf) -> Option<std::path::PathBuf> {
+    (exe.starts_with(dir) && file.is_file() && writable(&file) && writable(file.parent()?)).then_some(file)
 }
 
 #[cfg(unix)]
@@ -187,6 +197,8 @@ fn beside(app: &std::path::Path, what: &str) -> std::path::PathBuf {
 /// The release's update archive: the .app without DepotDownloader (pinned, 85 MB, the same in every release; the
 /// running app's copy goes back in, and the signature check proves it's the one the build sealed).
 const ARCHIVE: &str = "Strong-Hold-update.tar.gz";
+/// The whole app for Linux, for the first install and every update.
+const APPIMAGE: &str = "Strong-Hold-x86_64.AppImage";
 
 /// Gets the latest release's app to `beside(app, "update")`, checked: the small archive, else (an older release, a
 /// new DepotDownloader) the DMG. Returns the tag.
@@ -197,6 +209,12 @@ fn stage(app: &std::path::Path) -> Result<String, String> {
     let dir = crate::paths::app_data().join("update");
     let staged = beside(app, "update");
     let _ = std::fs::remove_dir_all(&dir);
+    if cfg!(target_os = "linux") {
+        let done = list.iter().find(|a| a.file == APPIMAGE).ok_or_else(|| format!("release {tag} has no {APPIMAGE}")).and_then(|a| from_appimage(a, &dir, &staged));
+        let _ = std::fs::remove_dir_all(&dir);
+        if done.is_err() { let _ = std::fs::remove_file(&staged); }
+        return done.map(|_| tag);
+    }
     let small = list.iter().find(|a| a.file == ARCHIVE).ok_or_else(|| "no update archive".to_string())
         .and_then(|a| from_archive(a, app, &dir, &staged)).and_then(|_| verify(&staged, &tag));
     let done = small.or_else(|e| {
@@ -235,6 +253,16 @@ fn from_dmg(a: &Asset, dir: &std::path::Path, staged: &std::path::Path) -> Resul
     copied
 }
 
+/// Its SHA-256 is the one GitHub lists for this release (`download`): nothing else to check in a single file.
+fn from_appimage(a: &Asset, dir: &std::path::Path, staged: &std::path::Path) -> Result<(), String> {
+    let file = dir.join(&a.file);
+    download(a, &file, &|p| set(Install::Busy("Downloading".into(), p)))?;
+    set(Install::Busy("Installing".into(), -1.0));
+    #[cfg(unix)]
+    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())?;
+    std::fs::copy(&file, staged).map(|_| ()).map_err(|e| format!("{}: {e}", staged.display()))
+}
+
 /// The .app in folder `d`.
 fn app_in(d: &std::path::Path) -> Result<std::path::PathBuf, String> {
     std::fs::read_dir(d).map_err(|e| e.to_string())?.flatten().map(|e| e.path())
@@ -254,16 +282,24 @@ fn apply() -> Result<(), String> {
     let app = bundle().ok_or("can't replace the app where it is")?;
     let old = swap(&app)?;
     let pid = std::process::id().to_string();
-    std::process::Command::new("/bin/sh")
-        .args(["-c", r#"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; rm -rf "$1"; open "$2""#, &pid])
-        .arg(&old).arg(&app).spawn().map_err(|e| e.to_string())?;
+    let start = if cfg!(target_os = "linux") { "exec" } else { "open" };
+    let mut c = std::process::Command::new("/bin/sh");
+    c.args(["-c", &format!(r#"while kill -0 "$0" 2>/dev/null; do sleep 0.2; done; rm -rf "$1"; {start} "$2""#), &pid]).arg(&old).arg(&app);
+    // the AppImage stays mounted as long as anybody holds the files it was started with: the new one lets go of them
+    #[cfg(target_os = "linux")]
+    {
+        use std::{os::unix::process::CommandExt, process::Stdio};
+        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        unsafe { c.pre_exec(|| { for fd in 3..256 { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); } Ok(()) }) };
+    }
+    c.spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
 
 /// `beside(app, "update")` becomes `app`; the old one moves to `beside(app, "old")`, returned.
 fn swap(app: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let (new, old) = (beside(app, "update"), beside(app, "old"));
-    if !new.join("Contents/Info.plist").exists() { return Err("the downloaded update is gone; try again".into()); }
+    if !new.is_file() && !new.join("Contents/Info.plist").exists() { return Err("the downloaded update is gone; try again".into()); }
     let _ = std::fs::remove_dir_all(&old);
     std::fs::rename(app, &old).map_err(|e| format!("{}: {e}", app.display()))?;
     if let Err(e) = std::fs::rename(&new, app) {
@@ -344,7 +380,8 @@ pub fn sha256(f: &std::path::Path) -> Option<String> {
 
 /// Opens the releases page in the browser.
 pub fn open_page() { open_url(PAGE) }
-pub fn open_url(url: &str) {
+/// A page in the browser, a folder in the file manager.
+pub fn open_url(url: impl AsRef<std::ffi::OsStr>) {
     let cmd = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
     let _ = std::process::Command::new(cmd).arg(url).spawn();
 }
@@ -419,6 +456,24 @@ fn swap_bundles() {
     assert_eq!(std::fs::read_to_string(old.join("Contents/Info.plist")).unwrap(), "old");
     assert!(!new.exists());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Linux: only the AppImage this program runs from is replaced, and the swap works on a single file.
+#[cfg(unix)]
+#[test]
+fn swap_appimage() {
+    let d = std::env::temp_dir().join(format!("shc-update-appimage-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let (app, mount) = (d.join(APPIMAGE), std::path::Path::new("/tmp/.mount_StrongX"));
+    std::fs::write(&app, "old").unwrap();
+    assert_eq!(appimage(&mount.join("usr/bin/shc-viewer"), mount, app.clone()), Some(app.clone()));
+    assert_eq!(appimage(std::path::Path::new("/usr/bin/shc-viewer"), mount, app.clone()), None, "another program's AppImage");
+    assert_eq!(appimage(&mount.join("usr/bin/shc-viewer"), mount, d.join("gone")), None);
+    assert!(swap(&app).is_err(), "nothing downloaded");
+    std::fs::write(beside(&app, "update"), "new").unwrap();
+    let old = swap(&app).unwrap();
+    assert_eq!((std::fs::read_to_string(&app).unwrap(), std::fs::read_to_string(old).unwrap()), ("new".into(), "old".into()));
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 /// The whole install against the real latest release (network, ~50 MB): download, SHA-256, DMG, copy, version and

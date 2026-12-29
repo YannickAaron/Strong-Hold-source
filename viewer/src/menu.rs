@@ -387,6 +387,11 @@ impl Menu {
     /// Back from a sub-screen: the pause menu in game, else the main menu.
     fn home(&self) -> Self { if self.in_game { Self::pause(self.can_restart) } else { Self::main() } }
     pub fn is_pause(&self) -> bool { matches!(self.screen, Screen::Pause) }
+    /// The window's close button in a running game (ux.rs `quit`): the pause menu with Exit Crusader's question.
+    #[cfg(not(target_os = "macos"))]
+    pub fn ask_to_leave(&mut self, can_restart: bool) { *self = Menu { confirm: Some(Confirm::Leave(true)), ..Self::pause(can_restart) } }
+    #[cfg(not(target_os = "macos"))]
+    pub fn asks_to_leave(&self) -> bool { self.is_pause() && matches!(self.confirm, Some(Confirm::Leave(true))) }
     #[cfg(target_os = "macos")]
     pub fn diagnostic_screen(&self) -> &'static str {
         use Screen::*;
@@ -453,7 +458,7 @@ impl Menu {
 
     /// Escape: back one screen. None = close the menu (in-game) / nothing (main menu).
     pub fn back(&mut self) -> Option<Go> {
-        if matches!(self.screen, Screen::Lobby(_) | Screen::Solo(_)) && self.lobby_back() { return None; } // the search box, the Advanced popup, the Mods page
+        if matches!(self.screen, Screen::Lobby(_) | Screen::Solo(_)) && self.lobby_back() { return None; } // the search box, the Advanced popup
         match self.screen {
             Screen::Pause if self.confirm.is_some() => { self.confirm = None; None } // Esc = No: back to Game Options
             Screen::Pause => Some(Go::Resume),
@@ -777,7 +782,7 @@ impl Menu {
             (Screen::Options(_), Act::OptFolder) => {
                 let dir = skirmish::profile_dir();
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = std::process::Command::new("open").arg(&dir).spawn(); // Application.OpenURL("file://" + persistentDataPath)
+                crate::update::open_url(&dir); // Application.OpenURL("file://" + persistentDataPath)
             }
             (Screen::Options(op), Act::ScreenMode) => op.mode = (op.mode + 1) % 3,
             // Resolution (windowed): the next size that fits the screen
@@ -1054,7 +1059,7 @@ impl Menu {
             else { *self = Menu { screen: Screen::Extras(Default::default()), ..Self::main() }; }
         }
         // FRONT_Multiplayer is a 1366×768 grid in its own Viewbox; everything else 1920×1080
-        let (dw, dh) = match self.screen { Screen::Lobby(_) if self.lst.mods => (1920.0, 1080.0), Screen::Lobby(_) | Screen::Solo(_) => (1366.0, 768.0), Screen::Briefing(..) => (1365.0, 768.0), _ => (1920.0, 1080.0) };
+        let (dw, dh) = match self.screen { Screen::Lobby(_) | Screen::Solo(_) => (1366.0, 768.0), Screen::Briefing(..) => (1365.0, 768.0), _ => (1920.0, 1080.0) };
         self.s = (w / dw).min(h / dh);
         self.o = [(w - dw * self.s) / 2.0, (h - dh * self.s) / 2.0];
         // HUD_Options: its 800×600 grid at (320, 60) ×1.6 over the front end (Viewbox 836k, k = 1.6 at UIScale 1), at
@@ -1144,7 +1149,7 @@ impl Menu {
                 self.credits_screen(ui, out, &c, w, h, cursor);
             }
             Screen::Lobby(l) => {
-                if self.lst.mods { self.mods_page(ui, out, &l, Act::Lobby(lobby::A::ModsClose), cursor) } else { self.lobby(ui, out, &l, cursor) } // extras.rs
+                self.lobby(ui, out, &l, cursor);
                 self.screen = Screen::Lobby(l);
             }
             Screen::Help(mut hp) => {
@@ -2593,6 +2598,14 @@ fn leave_asks_first() {
     assert!(matches!(press(&mut m, Act::Yes), Some(Go::ToMenu)) && m.confirm.is_none());
     press(&mut m, Act::Quit);
     assert!(matches!(press(&mut m, Act::Yes), Some(Go::Quit)));
+    // the window's close button, from any screen over the game
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut m = Menu { screen: Screen::Sandbox, ..Menu::pause(true) };
+        assert!(!m.asks_to_leave());
+        m.ask_to_leave(true);
+        assert!(m.asks_to_leave() && m.can_restart && press(&mut m, Act::No).is_none() && m.is_pause() && !m.asks_to_leave(), "No: the pause menu stays");
+    }
 }
 
 #[test]

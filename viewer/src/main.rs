@@ -2130,6 +2130,8 @@ impl ApplicationHandler for App {
         // the menu bar and the window title in whenever the cursor reaches the top edge, where edge scrolling lives)
         #[cfg(target_os = "macos")]
         let attrs = { use winit::platform::macos::WindowAttributesExtMacOS; attrs.with_borderless_game(true) };
+        #[cfg(target_os = "linux")]
+        let attrs = paths::named(attrs);
         let fixed = std::env::var_os("SHC_SHOT").is_some() || self.sheet;
         let attrs = match std::env::var("SHC_WINDOW").ok().as_deref().map(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))) {
             Some(Some((w, h))) => attrs.with_inner_size(LogicalSize::new(w, h)).with_position(LogicalPosition::new(0, 0)),
@@ -2721,19 +2723,27 @@ impl App {
     }
 }
 
-async fn init_gfx(window: Arc<Window>, atlases: &[Atlas], with_hud: bool) -> Gfx {
+/// The graphics card for `window`, with what the game asks of it; ends the app with a message if there is none.
+async fn open_gpu(window: &Arc<Window>) -> (wgpu::Surface<'static>, wgpu::Adapter, wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
-    let surface = instance.create_surface(window.clone()).unwrap();
+    let no_gpu = |e: &dyn std::fmt::Display| -> ! {
+        paths::fatal(&lang::trf("Strong Hold needs a graphics driver with Vulkan that can read BC textures ({}). Install your graphics card's driver, then start again.", &[e]))
+    };
+    let surface = instance.create_surface(window.clone()).unwrap_or_else(|e| no_gpu(&e));
     let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
         compatible_surface: Some(&surface), power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
-    }).await.unwrap();
+    }).await.unwrap_or_else(|e| no_gpu(&e));
     println!("adapter: {:?}", adapter.get_info().name);
     let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: texfmt::features(&adapter).unwrap_or_else(|e| panic!("{e}")), // BC, or the IPA builder's ASTC
+        required_features: texfmt::features(&adapter).unwrap_or_else(|e| if cfg!(target_os = "linux") { no_gpu(&adapter.get_info().name) } else { panic!("{e}") }), // BC, or the IPA builder's ASTC
         required_limits: adapter.limits(),
         ..Default::default()
     }).await.unwrap();
+    (surface, adapter, device, queue)
+}
 
+async fn init_gfx(window: Arc<Window>, atlases: &[Atlas], with_hud: bool) -> Gfx {
+    let (surface, adapter, device, queue) = open_gpu(&window).await;
     let size = crate::win_size(&window);
     let caps = surface.get_capabilities(&adapter);
     let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
@@ -2899,7 +2909,12 @@ fn draw(g: &Gfx, cam: &Cam, tris: &[Tri], rows: &[i32], hud: &[hud::HudTri], sho
     let t_acq = Instant::now();
     let frame = match &g.offscreen {
         Some(_) => None,
-        None => match g.surface.get_current_texture() { Ok(f) => Some(f), Err(_e) => { input_log!("surface_error {_e:?}"); return } },
+        None => match g.surface.get_current_texture() { Ok(f) => Some(f), Err(e) => {
+            input_log!("surface_error {e:?}");
+            // Vulkan: the window changed under it (size, screen, driver reset); the next frame draws again
+            if matches!(e, wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) { g.surface.configure(&g.device, &g.config); }
+            return;
+        } },
     };
     let target = frame.as_ref().map_or_else(|| g.offscreen.as_ref().unwrap(), |f| &f.texture);
     TRACE_ACQ.store(t_acq.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);

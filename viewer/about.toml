@@ -2,6 +2,7 @@
 # (LICENSE + PATENTS of libvpx 1.16.0, Homebrew's; refresh it when libvpx's major version changes).
 accepted = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "ISC",
     "Unicode-3.0", "CC0-1.0", "Unlicense", "0BSD",
+    "BSL-1.0", # clipboard-win (the Windows part of arboard, Linux' clipboard): in the lock file, never built
     "CDLA-Permissive-2.0"] # webpki-roots (iroh): the list of web certificates
 ignore-build-dependencies = false
 ignore-dev-dependencies = true

@@ -4,9 +4,10 @@
 //!   in app_data() too, so the OS never purges them.
 //! - macOS: else the game in CrossOver's "Steam" bottle; our files in ~/Library/Application Support.
 //! - Linux: the game in Steam (it runs through Proton, app 3024040: install under steamapps/common, its LocalLow folder
-//!   in the Proton prefix); our files in $XDG_CACHE_HOME / $XDG_DATA_HOME (~/.cache, ~/.local/share).
+//!   in the Proton prefix), in any of Steam's libraries (another drive, the Steam Deck's SD card); our files in
+//!   $XDG_DATA_HOME (~/.local/share).
 //! - Windows: Steam's default library, the real LocalLow; our files in %APPDATA%.
-//! ponytail: Steam libraries on other drives (libraryfolders.vdf) aren't searched: set SHC_GAME.
+//! shortcut: Windows and macOS look into Steam's main folder only, not into its other libraries: set SHC_GAME.
 
 use std::path::PathBuf;
 
@@ -47,8 +48,22 @@ fn steam_roots() -> Vec<PathBuf> {
     #[cfg(windows)]
     let roots = vec![PathBuf::from(r"C:\Program Files (x86)\Steam"), PathBuf::from(r"C:\Program Files\Steam")];
     #[cfg(not(any(target_os = "macos", windows)))]
-    let roots = { let h = home(); vec![h.join(".steam/steam"), h.join(".local/share/Steam"), h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")] };
+    let roots = {
+        let main = [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam", "snap/steam/common/.local/share/Steam"].map(|d| home().join(d));
+        // ~/.steam/steam is a link to one of the others: each folder once
+        let mut all: Vec<PathBuf> = vec![];
+        for r in main.iter().cloned().chain(main.iter().flat_map(|r| libraries(&std::fs::read_to_string(r.join("steamapps/libraryfolders.vdf")).unwrap_or_default()))) {
+            if let Some(r) = r.canonicalize().ok().filter(|r| !all.contains(r)) { all.push(r); }
+        }
+        if all.is_empty() { main.into() } else { all }
+    };
     roots
+}
+
+/// The library folders in Steam's libraryfolders.vdf: its `"path"  "/run/media/deck/SD"` lines.
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+fn libraries(vdf: &str) -> Vec<PathBuf> {
+    vdf.lines().filter_map(|l| Some(l.trim().strip_prefix("\"path\"")?.trim().strip_prefix('"')?.strip_suffix('"')?.replace("\\\\", "\\").into())).collect()
 }
 
 /// The game's install folder: SHC_GAME, else the setup's download, else Steam's (CrossOver's on macOS).
@@ -77,8 +92,13 @@ pub fn game_user() -> PathBuf {
     return home().join("Library/Application Support/CrossOver/Bottles/Steam/drive_c/users/crossover").join(tail);
     #[cfg(windows)]
     return home().join(tail);
+    // Proton's folder for the game isn't always in the library that holds the game
     #[cfg(not(any(target_os = "macos", windows)))]
-    return steam().join(format!("steamapps/compatdata/{STEAM_APP}/pfx/drive_c/users/steamuser")).join(tail);
+    {
+        let prefix = format!("steamapps/compatdata/{STEAM_APP}/pfx");
+        let root = steam_roots().into_iter().find(|r| r.join(&prefix).is_dir()).unwrap_or_else(steam);
+        return root.join(prefix).join("drive_c/users/steamuser").join(tail);
+    }
 }
 
 /// Our export folder `name` (shc-viewer, shc-audio): written once by the first-run setup.
@@ -129,24 +149,56 @@ pub fn app_bundle_start() {
         unsafe { dup2(f.as_raw_fd(), 1); dup2(f.as_raw_fd(), 2); } // the fds stay open after `f` drops
     }
 }
-/// iOS: saves in the app's own container (HOME is the sandbox there).
-#[cfg(target_os = "ios")]
+/// iOS: saves in the app's own container (HOME is the sandbox there). Linux: in our own folder, not among the original's.
+#[cfg(any(target_os = "ios", target_os = "linux"))]
 pub fn app_bundle_start() {
     if std::env::var_os("SHC_SAVES").is_none() { std::env::set_var("SHC_SAVES", app_data().join("Saves")); }
     let _ = std::fs::create_dir_all(std::env::var_os("SHC_SAVES").unwrap());
-    // stdout/stderr (panics included) go nowhere on iOS: into app_data()/Strong Hold.log, like the Mac app's log
+    // stdout/stderr (panics included) go nowhere on iOS and from a Linux desktop: into app_data()/Strong Hold.log, like the
+    // Mac app's log. A terminal, or a file or pipe somebody chose, keeps them.
+    #[cfg(target_os = "linux")]
+    {
+        use std::{io::IsTerminal, os::unix::fs::FileTypeExt};
+        let nowhere = |fd: &str| std::fs::metadata(fd).is_ok_and(|m| m.file_type().is_socket() || m.file_type().is_char_device());
+        if std::io::stdout().is_terminal() || !nowhere("/proc/self/fd/1") { return; }
+    }
     use std::os::fd::AsRawFd;
-    if let Ok(f) = std::fs::File::create(app_data().join("Strong Hold.log")) {
+    if let Ok(f) = std::fs::File::create(log_file()) {
         unsafe extern "C" { fn dup2(from: i32, to: i32) -> i32; }
         unsafe { dup2(f.as_raw_fd(), 1); dup2(f.as_raw_fd(), 2); }
     }
 }
-#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
 pub fn app_bundle_start() {}
+#[cfg(any(target_os = "ios", target_os = "linux"))]
+pub fn log_file() -> PathBuf { app_data().join("Strong Hold.log") }
+
+/// The name of bundle_linux.sh's desktop entry, by which the desktop finds a window's icon.
+#[cfg(target_os = "linux")]
+pub fn named(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+    winit::platform::wayland::WindowAttributesExtWayland::with_name(a, "strong-hold", "strong-hold") // X11's too
+}
+
+/// The app can't go on: says why and ends. Linux: in a dialog of the desktop too, whichever it has (no window of ours works here).
+pub fn fatal(why: &str) -> ! {
+    eprintln!("{why}");
+    #[cfg(target_os = "linux")]
+    for (tool, args) in [("zenity", &["--error", "--no-markup", "--text"][..]), ("kdialog", &["--error"]), ("notify-send", &["Strong Hold"])] {
+        if std::process::Command::new(tool).args(args).arg(why).status().is_ok() { break; }
+    }
+    std::process::exit(1)
+}
 
 /// Tests: a save of the real game's (e.g. "Crater Lake-1test.sav").
 #[allow(dead_code)]
 pub fn test_save(name: &str) -> String { game_user().join("Saves").join(name).to_string_lossy().into_owned() }
+
+#[test]
+fn steam_libraries() {
+    let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"/home/deck/.local/share/Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"/run/media/deck/SD card\"\n\t\t\"apps\"\n\t\t{\n\t\t\t\"3024040\"\t\t\"6200000000\"\n\t\t}\n\t}\n}\n";
+    assert_eq!(libraries(vdf), [PathBuf::from("/home/deck/.local/share/Steam"), PathBuf::from("/run/media/deck/SD card")]);
+    assert!(libraries("").is_empty());
+}
 
 /// macOS keeps today's paths exactly.
 #[test]

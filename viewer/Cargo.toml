@@ -1,6 +1,6 @@
 [package]
 name = "shc-viewer"
-version = "0.25.20"
+version = "0.25.21"
 edition = "2021"
 default-run = "shc-viewer"
 publish = false # ours: about.toml skips it (no licence scan of target/)
@@ -54,6 +54,11 @@ objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSMenu", "NSM
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.5.2"
 objc2-foundation = { version = "0.2.2", features = ["NSString"] }
+
+# ux.rs: the clipboard (invite codes); lord_share.rs, setup/first_start.rs: the desktop's own file dialog
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 # setup/mod.rs: free disk space (statvfs)
 [target.'cfg(unix)'.dependencies]

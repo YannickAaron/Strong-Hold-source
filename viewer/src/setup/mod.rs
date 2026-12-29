@@ -1,10 +1,13 @@
 //! First run: make sure the game's data is here before anything loads it. The app carries none of Firefly's files:
 //! it reads the user's own copy (CrossOver/Steam install, a chosen folder, or a fresh download from Steam with their
 //! account, steam.rs) and exports what the viewer, audio and sim read (extract/, ~3 min). macOS: a setup window
-//! (window.rs), then the app restarts itself into the game. Elsewhere: the export runs in the terminal.
+//! (window.rs), Linux: a smaller one for the copy Steam installed there (first_start.rs); then the app restarts itself into
+//! the game. Windows: the export runs in the terminal.
 pub mod steam;
 #[cfg(target_os = "macos")]
 pub mod window;
+#[cfg(target_os = "linux")]
+mod first_start;
 
 use std::path::{Path, PathBuf};
 use crate::paths;
@@ -63,13 +66,17 @@ fn ensure_exports(d: &Dirs) {
         eprintln!("setup: finished but the data still isn't complete ({}); giving up", d.cache.display());
         std::process::exit(1);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        if !window::run(d, None) { std::process::exit(0); }
-        // a fresh process for the game: winit starts its own NSApplication launch cleanly
+        #[cfg(target_os = "macos")]
+        let ready = window::run(d, None);
+        #[cfg(target_os = "linux")]
+        let ready = first_start::run(d);
+        if !ready { std::process::exit(0); }
+        // a fresh process for the game: winit starts its own NSApplication launch cleanly, and allows one event loop per process
         restart("SHC_SETUP_DONE", Some("1"));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let Some(g) = find_game() else {
             eprintln!("Stronghold Crusader: Definitive Edition not found. Install it with Steam (or set SHC_GAME to its folder), then start again.");
@@ -85,7 +92,7 @@ fn ensure_exports(d: &Dirs) {
 }
 
 /// This process again, with env `k` set to `v` (None: removed).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn restart(k: &str, v: Option<&str>) -> ! {
     use std::os::unix::process::CommandExt;
     let mut c = std::process::Command::new(std::env::current_exe().unwrap());
@@ -155,6 +162,9 @@ fn install_pack(staging: &Path, destination: &Path, code: &str) -> Result<(), St
 pub fn start_language() {
     #[cfg(target_os = "macos")]
     restart("SHC_SETUP_UPDATE", Some(&crate::lang::locale()));
+    // Steam itself runs here: the language is one of the game's properties there
+    #[cfg(target_os = "linux")]
+    crate::update::open_url(format!("steam://gameproperties/{}", steam::APP));
 }
 
 /// None when the game comes from elsewhere (CrossOver, a chosen folder, SHC_GAME: those have every file) or is complete.

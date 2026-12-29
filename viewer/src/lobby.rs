@@ -5,7 +5,7 @@ use crate::skirmish::{MapInfo, ADV};
 
 /// The lobby's own clicks.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum A { Extreme(u8), Extended, AdvOpen, AdvClose, AdvEnable, Adv(usize), Remember, Sort(u8), Include(u8), Search, ClearSearch, ModsOpen, ModsClose, ModePick(i32), Completed, Competitive,
+pub enum A { Extreme(u8), Extended, AdvOpen, AdvClose, AdvEnable, Adv(usize), Remember, Sort(u8), Include(u8), Search, ClearSearch, Koth, ModePick(i32), Completed, Competitive,
     Filter(Filter), Choose(Filter, i32), Fits, Reset, Scroll(i32), Thumb }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -71,15 +71,15 @@ impl MapFilters {
 
 /// The map list: every skirmish map found (path, info, user map), the search text (`typing`: the box has the
 /// keyboard), the sort (FileListHeaderClickedHandler: 0 name, 1 date, 2 players, 3 size, 5 balanced; ascending?),
-/// the include boxes (user, built-in), `adv` = the Advanced popup is open, `mods` = Extras' Mods page is up instead of the lobby. `dirty`:
+/// the include boxes (user, built-in), `adv` = the Advanced popup is open. `dirty`:
 /// re-sort by the shown (translated) names at the next draw. The Sandbox screen: `solo` = its maps (the include boxes
 /// applied), `completed` = Show Completed (Custom Scenarios: the type icon says won / not won).
 pub struct List { all: Vec<(PathBuf, MapInfo, skirmish::MapSrc)>, pub filter: String, sort: u8, asc: bool, include: [bool; 3], pub typing: bool, pub dirty: bool, pub adv: bool,
-    pub mods: bool, pub solo: Vec<(PathBuf, skirmish::SoloInfo)>, pub completed: bool,
+    pub solo: Vec<(PathBuf, skirmish::SoloInfo)>, pub completed: bool,
     filters: MapFilters, needed: i32, wheel: f32, grab: Option<f32> }
 
 impl Default for List {
-    fn default() -> Self { List { all: vec![], filter: String::new(), sort: 0, asc: true, include: [true; 3], typing: false, dirty: false, adv: false, mods: false, solo: vec![], completed: false,
+    fn default() -> Self { List { all: vec![], filter: String::new(), sort: 0, asc: true, include: [true; 3], typing: false, dirty: false, adv: false, solo: vec![], completed: false,
         filters: MapFilters::default(), needed: 2, wheel: 0.0, grab: None } }
 }
 impl List {
@@ -227,7 +227,6 @@ impl Menu {
         if self.lst.filters.popup.take().is_some() { return true; }
         if self.lst.typing { self.lst.typing = false; return true; }
         if self.lst.adv { self.lst.adv = false; return true; }
-        if self.lst.mods { self.lst.mods = false; return true; }
         false
     }
 
@@ -290,15 +289,14 @@ impl Menu {
                 self.lst.include[k as usize] = !self.lst.include[k as usize];
                 self.lst.dirty = true;
             }
-            // Extras' Mods page (extras.rs) over the lobby; a LAN client only reads it (mp_menu.rs lets just open / close by)
-            A::ModsOpen => self.lst.mods = true,
-            A::ModsClose => self.lst.mods = false,
+            // Extras' Mods page: King of the Hill on / off; the lobby then offers the mode
+            A::Koth => { l.koth = !l.koth; l.hill = if l.koth { crate::koth::TARGETS[1] } else { 0 }; }
             A::ModePick(hill) => l.hill = hill,
             A::Extended => l.extended = !l.extended,
             // the start (ours): the lobby's starting goods or the competitive start (skirmish::competitive_start)
             A::Competitive => l.competitive = !l.competitive,
         }
-        if matches!(a, A::ModePick(_) | A::Extended | A::Competitive) {
+        if matches!(a, A::Koth | A::ModePick(_) | A::Extended | A::Competitive) {
             if let Err(e) = l.remember_mods() { self.error = Some(format!("settings.cfg: {e}")); }
         }
         None
@@ -306,7 +304,7 @@ impl Menu {
 
     pub fn browsing_maps(&self) -> bool {
         matches!(self.screen, Screen::Solo(_)) ||
-            (matches!(self.screen, Screen::Lobby(_)) && !self.add_ai && !self.teams_open && !self.lst.adv && !self.lst.mods)
+            (matches!(self.screen, Screen::Lobby(_)) && !self.add_ai && !self.teams_open && !self.lst.adv)
     }
 
     pub(super) fn map_grid(&self) -> MapGrid { if matches!(self.screen, Screen::Solo(_)) { SOLO_GRID } else { LOBBY_GRID } }
@@ -519,11 +517,11 @@ impl Menu {
     /// The options panel's toggles: Extreme Troops, Extreme Powers, Extreme Powers near the Lord (50 % without the
     /// powers), Allow Outposts (maps with outposts), the Advanced Skirmish Options button and, with them in use,
     /// "Advanced Options Enabled" above it. A LAN lobby: shown, not changeable (the LAN lobby does not carry them).
-    /// Ours: the "Rules" heading over them and the Mods button.
+    /// Ours: the "Rules" heading over them and the game mode.
     pub(super) fn lobby_toggles(&mut self, ui: &mut Ui, out: &mut Vec<HudTri>, l: &Lobby, outposts: bool, cursor: [f32; 2]) {
         let lan = self.mp.net.is_some();
         let tick = |on: bool| if on { "UI-Buttons S100" } else { "UI-Buttons S043" };
-        // two groups (ours): the mods bottom left, the game's own switches under a "Rules" heading
+        // two groups (ours): the game mode bottom left, the game's own switches under a "Rules" heading
         self.small_caps(ui, out, "Rules", 1156.0, 411.0, 16.0, [0.0, 0.0, 0.0, 1.0]);
         let dy = 40.0;
         for (k, key) in ["TEXT_SKIRMISH_MISC_018", "TEXT_SKIRMISH_MISC_017", "TEXT_SKIRMISH_MISC_015"].into_iter().enumerate() {
@@ -535,9 +533,17 @@ impl Menu {
             self.glow(ui, out, &ui.text_of("TEXT_SKIRMISH_MISC_019"), 1016.0, 419.0 + dy * 3.0, 280.0, Some(tick(l.outposts)), Some(Act::Outposts), cursor);
         }
         if l.advanced_on() { self.label(ui, out, &ui.text_of("TEXT_NEW_CTEXT_432"), 1156.0, 580.0, 14.0, 0.5, [0.0, 0.0, 0.0, 1.0]); }
-        // the mods that are on (ours); a click opens their page (extras.rs), so a LAN host needn't leave his guests for it
-        self.glow(ui, out, "", 657.0, 613.0, 345.0, None, Some(Act::Lobby(A::ModsOpen)), cursor);
-        self.label(ui, out, &l.mods_label(), 669.0, 628.0, 16.0, 0.0, [0.905, 0.73, 0.402, 1.0]);
+        // the game mode (ours), only with King of the Hill on under Extras → Mods: a click picks the next one. A LAN
+        // client reads it when his host picked the hill
+        if l.koth || l.hill > 0 {
+            let next = crate::koth::TARGETS.into_iter().find(|&t| t > l.hill).unwrap_or(0);
+            let a = self.mp.net.as_ref().is_none_or(|n| n.is_host()).then_some(Act::Lobby(A::ModePick(next)));
+            self.glow(ui, out, "", 657.0, 613.0, 345.0, None, a, cursor);
+            let mut text = crate::lang::trf("Mode: {}", &[&crate::koth::mode_name(l.hill)]);
+            if l.hill > 0 { text = format!("{text} · {}", crate::lang::trf("{} points", &[&l.hill])); }
+            let size = 16.0 * (321.0 / ui.tw(&text, 16.0)).min(1.0);
+            self.label(ui, out, &text, 669.0, 628.0, size, 0.0, [0.905, 0.73, 0.402, 1.0]);
+        }
         self.glow(ui, out, &ui.text_of("TEXT_NEW_CTEXT_396"), 1016.0, 589.0, 280.0, None, (!lan).then_some(Act::Lobby(A::AdvOpen)), cursor);
     }
 
@@ -694,8 +700,8 @@ fn map_scroll_wheel_keys_and_drag() {
 }
 
 /// The lobby: the search narrows the list (any case, by the shown name), the Name header flips the order, the
-/// toggles and the Advanced popup edit the lobby (Remember stores them), Esc leaves the box, then the popup; the Mods
-/// page's choices come back in the next lobby, not in a trail's, and no other setting's save drops them.
+/// toggles and the Advanced popup edit the lobby (Remember stores them), Esc leaves the box, then the popup; the mods
+/// and the picked mode come back in the next lobby, not in a trail's, and no other setting's save drops them.
 #[test]
 fn lobby_list_and_options() {
     let dir = std::env::temp_dir().join(format!("shc-lobby-{}", std::process::id()));
@@ -735,30 +741,49 @@ fn lobby_list_and_options() {
     let Screen::Lobby(l) = &m.screen else { panic!() };
     assert_eq!((l.extreme, l.advanced, l.adv[8], l.adv[12], l.advanced_on()), ([false, true, true], true, 2, 1, true), "around the lord needs the powers");
     assert_eq!(Lobby::from_settings(PathBuf::new()).adv, l.adv, "remembered");
-    assert_eq!(l.mods_label(), crate::lang::tr("Mods: none"));
+    assert_eq!((l.koth, l.hill), (false, 0), "no mods yet");
     assert!(m.lst.adv && m.back().is_none() && !m.lst.adv, "Esc closes the popup");
-    // the Mods page: King of the Hill, Long; Esc closes the page, not the lobby
-    act(&mut m, Act::Lobby(A::ModsOpen));
-    act(&mut m, Act::Lobby(A::ModePick(crate::koth::TARGETS[2])));
-    assert!(m.lst.mods && matches!(&m.screen, Screen::Lobby(l) if l.hill == 600), "King of the Hill, Long");
+    // King of the Hill and the Knight on (Extras → Mods), then the lobby's mode: a click picks the next one
+    let mode = |m: &Menu| match &m.screen { Screen::Lobby(l) => (l.koth, l.hill), _ => panic!() };
     act(&mut m, Act::Lobby(A::Extended));
-    assert!(m.back().is_none() && !m.lst.mods && matches!(m.screen, Screen::Lobby(_)), "Esc closes the page first");
-    let mode = crate::lang::tr("King of the Hill");
-    let length = crate::lang::tr("Long");
-    assert_eq!(crate::koth::mode_name(600), format!("{mode} · {length}"));
+    act(&mut m, Act::Lobby(A::Koth));
+    assert_eq!(mode(&m), (true, 300));
+    if let Some(mut u) = Ui::load(&crate::cache_dir().join("ui")) { // needs the exported UI
+        let shown = |m: &Menu| m.hits.iter().find_map(|h| if let Act::Lobby(A::ModePick(t)) = h.1 { Some((t, h.0)) } else { None });
+        for hill in [600, 0, 180, 300] {
+            m.draw(&mut u, 1366.0, 768.0, [0.0; 2]);
+            let (next, r) = shown(&m).expect("the mode");
+            assert_eq!(next, hill);
+            m.click([(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]);
+            assert_eq!(mode(&m), (true, hill), "Conquest leaves the mod on");
+        }
+        act(&mut m, Act::Lobby(A::Koth));
+        m.draw(&mut u, 1366.0, 768.0, [0.0; 2]);
+        assert!(mode(&m) == (false, 0) && shown(&m).is_none(), "off: the lobby shows no mode");
+        act(&mut m, Act::Lobby(A::Koth));
+    }
+    act(&mut m, Act::Lobby(A::ModePick(0)));
+    let l = Lobby::new(PathBuf::new()).with_mods();
+    assert_eq!((l.koth, l.hill), (true, 0), "Conquest is remembered, the mod stays on");
+    act(&mut m, Act::Lobby(A::ModePick(crate::koth::TARGETS[2])));
+    assert_eq!(crate::koth::mode_name(600), format!("{} · {}", crate::lang::tr("King of the Hill"), crate::lang::tr("Long")));
     // the mute boxes save settings.cfg too: not from the copy read before the mods were picked
     set_opt("MuteInsults", true).unwrap();
     let mut m = Menu::main();
     act(&mut m, Act::Skirmish);
     let Screen::Lobby(l) = &m.screen else { panic!() };
-    assert_eq!((l.hill, l.extended, l.competitive, l.mods_label()), (600, true, false, crate::lang::trf("Mods: {}", &[&format!("{mode} · {length} +1")])), "remembered");
+    assert_eq!((l.koth, l.hill, l.extended, l.competitive), (true, 600, true, false), "remembered");
     let l = Lobby::from_settings(PathBuf::new());
-    assert_eq!((l.hill, l.extended), (0, false), "a trail's Customize starts without");
+    assert_eq!((l.koth, l.hill, l.extended), (false, 0, false), "a trail's Customize starts without");
     let mut cfg = skirmish::Settings::load();
+    cfg.set("NativeMods", "180,0,1");
+    cfg.save().unwrap();
+    let l = Lobby::new(PathBuf::new()).with_mods();
+    assert_eq!((l.koth, l.hill, l.extended, l.competitive), (true, 180, false, true), "a line from 0.25.20");
     cfg.set("NativeMods", "7,x");
     cfg.save().unwrap();
     let l = Lobby::new(PathBuf::new()).with_mods();
-    assert_eq!((l.hill, l.extended, l.competitive), (0, false, false), "an unreadable line: none");
+    assert_eq!((l.koth, l.hill, l.extended, l.competitive), (false, 0, false, false), "an unreadable line: none");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

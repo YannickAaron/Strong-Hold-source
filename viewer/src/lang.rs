@@ -161,7 +161,7 @@ fn translation_tables() {
     assert_eq!(fill(de["Version {} is available."], &[&"0.23.0"]), "Version 0.23.0 ist verfügbar.");
     assert_eq!(name("deDE"), "Deutsch");
     assert_eq!(pl["Back"], "Wstecz");
-    assert_eq!(fill(pl["{}: {} points"], &[&"Krótka", &300]), "Krótka: 300 pkt");
+    assert_eq!(fill(pl["{} points"], &[&300]), "300 pkt");
     for (code, table, title, download) in [
         ("plPL", pl, "Pakiet językowy · Polski", "Pobierz ze Steam"),
         ("deDE", de, "Sprachpaket · Deutsch", "Von Steam herunterladen"),

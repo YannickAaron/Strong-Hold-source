@@ -273,11 +273,12 @@ Default folders are in `src/paths.rs` (the SHC_* env vars still win; SHC_GAME = 
 
 | | Linux | Windows |
 |---|---|---|
-| game | `~/.steam/steam/steamapps/common/Stronghold Crusader Definitive Edition` (also `~/.local/share/Steam`, Flatpak Steam; other libraries: SHC_GAME) | `C:\Program Files (x86)\Steam\steamapps\common\…` |
+| game | `~/.steam/steam/steamapps/common/Stronghold Crusader Definitive Edition` (also `~/.local/share/Steam`, Flatpak and Snap Steam, and every library in Steam's `libraryfolders.vdf`) | `C:\Program Files (x86)\Steam\steamapps\common\…` |
 | the game's saves / settings | Proton prefix `steamapps/compatdata/3024040/pfx/drive_c/users/steamuser/AppData/LocalLow/Firefly Studios/…` | `%USERPROFILE%\AppData\LocalLow\Firefly Studios\…` |
 | exports (first start) | `~/.local/share/Strong Hold/shc-viewer`, `…/shc-audio` | `%APPDATA%\Strong Hold\shc-viewer`, `…\shc-audio` |
 | own settings / progress / saves | `~/.local/share/Strong Hold` | `%APPDATA%\Strong Hold` |
 
 Linux, from a Steam (Proton) install: `sudo apt install libasound2-dev pkg-config libvpx-dev` (sound, videos), then
-`VPX_LIB_DIR=/usr/lib/x86_64-linux-gnu cargo run --release`: the first start exports from the Steam copy in the terminal.
+`VPX_LIB_DIR=/usr/lib/x86_64-linux-gnu cargo run --release`: the first start shows a small window (`src/setup/first_start.rs`) and exports from the Steam copy.
+From a Mac: `scripts/build_linux.sh` builds and tests for x86-64 Linux in Docker; the plan and what is still missing: `docs/LINUX.md`.
 

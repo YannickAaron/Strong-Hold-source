@@ -377,6 +377,8 @@ pub struct Lobby {
     pub extreme_trail: bool,
     /// The game mode (ours): 0 = conquest, else King of the Hill to this many points (koth.rs; the sim never sees it)
     pub hill: i32,
+    /// King of the Hill is on under Extras → Mods: the lobby offers `hill`
+    pub koth: bool,
     /// Extended rules (ours, shc_sim::ext): the Sassanid Stable and Knight
     pub extended: bool,
     /// The competitive start (ours, `competitive_start`): the humans' keeps hold 100 wood and 100 bread, speed 50
@@ -392,7 +394,7 @@ pub const ADV: [(usize, Option<&str>, usize); 14] = [
     (0x1f, Some("TEXT_NEW_CTEXT_412"), 7), (0x22, Some("TEXT_NEW_CTEXT_435"), 10), (0x23, Some("TEXT_NEW_CTEXT_450"), 11),
     (0x24, Some("TEXT_NEW_CTEXT_452"), 12),
 ];
-/// settings.cfg: the lobby's mods, "hill,extended,competitive" (`Lobby::with_mods`).
+/// settings.cfg: the mods, "hill,extended,competitive,koth" (`Lobby::with_mods`).
 const MODS: &str = "NativeMods";
 /// The defaults (initMultiplayerGame): everything off, enemy HP 100 %.
 pub const ADV_DEFAULT: [i32; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0];
@@ -401,7 +403,7 @@ impl Lobby {
     pub fn new(map: PathBuf) -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_secs() as i32);
         Lobby { map, lord_kind: -1, team: 0, ais: vec![(0, 0)], fairness: 3, goods: 1, outposts: true, seed, colour: 0, extreme: [false; 3],
-            advanced: false, adv: ADV_DEFAULT, buildings: [1; 13], keeps: None, aivs: [-1; 8], extreme_trail: false, hill: 0, extended: false, competitive: false }
+            advanced: false, adv: ADV_DEFAULT, buildings: [1; 13], keeps: None, aivs: [-1; 8], extreme_trail: false, hill: 0, koth: false, extended: false, competitive: false }
     }
     /// FRONT_Multiplayer.doOpen(skirmishSetup): your colour from Options, the Advanced Settings remembered
     /// (Settings_SkirmishPresets, the popup's Remember).
@@ -419,23 +421,13 @@ impl Lobby {
         let mut next = || v.next().unwrap_or(0);
         self.hill = Some(next()).filter(|h| crate::koth::TARGETS.contains(h)).unwrap_or(0);
         (self.extended, self.competitive) = (next() == 1, next() == 1);
+        self.koth = next() == 1 || self.hill > 0; // up to 0.25.20 there was no fourth number
         self
     }
     pub fn remember_mods(&self) -> std::io::Result<()> {
         let mut cfg = Settings::load();
-        cfg.set(MODS, format!("{},{},{}", self.hill, self.extended as i32, self.competitive as i32));
+        cfg.set(MODS, format!("{},{},{},{}", self.hill, self.extended as i32, self.competitive as i32, self.koth as i32));
         cfg.save()
-    }
-    /// The Mods button's text: the first mod that is on and how many more there are.
-    pub fn mods_label(&self) -> String {
-        use crate::lang::{tr, trf};
-        let on: Vec<String> = [(self.hill > 0).then(|| crate::koth::mode_name(self.hill)), self.extended.then(|| tr("Sassanid Knight").into()),
-            self.competitive.then(|| tr("Competitive Start").into())].into_iter().flatten().collect();
-        match on.as_slice() {
-            [] => tr("Mods: none").into(),
-            [one] => trf("Mods: {}", &[one]),
-            [first, more @ ..] => trf("Mods: {}", &[&format!("{first} +{}", more.len())]),
-        }
     }
     /// MultiplayerSetupData.ToStringCustomSkirmish (version -4).
     pub fn presets(&self) -> String {

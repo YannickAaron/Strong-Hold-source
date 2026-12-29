@@ -370,6 +370,12 @@ impl App {
                 let was = self.set_playing(false);
                 if self.gfx.as_ref().is_some_and(|g| crate::macos::ask_quit(&g.window)) { self.ux.asking = Some(was || std::mem::take(&mut self.ux.auto_paused)); return; }
             }
+            // elsewhere the pause menu's own question; closing the window once more answers it
+            #[cfg(not(target_os = "macos"))]
+            if !self.menu.as_ref().is_some_and(|m| m.asks_to_leave()) {
+                let again = self.can_restart();
+                return self.open_menu(|m| m.ask_to_leave(again));
+            }
         }
         el.exit();
     }
@@ -581,6 +587,23 @@ fn focus_pause() {
 
 // ---- the clipboard (invite codes, mp_menu.rs); a scripted run beside the user's work leaves theirs alone
 
+/// Linux: whoever copied something hands it out himself, so this lives as long as the app.
+#[cfg(target_os = "linux")]
+fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<R, arboard::Error>) -> Option<R> {
+    static BOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+    let mut board = BOARD.lock().unwrap();
+    if board.is_none() { *board = arboard::Clipboard::new().inspect_err(|e| eprintln!("clipboard: {e}")).ok(); }
+    f(board.as_mut()?).inspect_err(|e| eprintln!("clipboard: {e}")).ok()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "takes the clipboard; needs a screen (xvfb-run)"]
+fn clipboard_round_trip() {
+    copy("shc-code");
+    assert_eq!(clipboard().as_deref(), Some("shc-code"));
+}
+
 /// The text in the clipboard.
 pub fn clipboard() -> Option<String> {
     if crate::headless() { return std::env::var("SHC_CLIPBOARD").ok(); }
@@ -596,7 +619,9 @@ pub fn clipboard() -> Option<String> {
         let text: Option<Retained<objc2_foundation::NSString>> = msg_send_id![board, string];
         text.map(|s| s.to_string())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(target_os = "linux")]
+    return with_clipboard(|b| b.get_text());
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
     None
 }
 
@@ -615,6 +640,8 @@ pub fn copy(text: &str) {
         let board: *mut AnyObject = msg_send![class!(UIPasteboard), generalPasteboard];
         let _: () = msg_send![board, setString: &*objc2_foundation::NSString::from_str(text)];
     }
+    #[cfg(target_os = "linux")]
+    if with_clipboard(|b| b.set_text(text)).is_some() { return; }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     println!("invite code: {text}");
 }
